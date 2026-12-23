@@ -1,0 +1,247 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "3a1f11226ef0e89025fc740e37cf7465ee325c7e9d5fa1594312781445442a62",
+  "provenance": {
+    "badgrCommit": "09bf8f7edf1d5b4720d30a36d7d6f1ea7cf0f804",
+    "evidence": "completed-guarded-lifecycle",
+    "artifactCheck": "sha256-verified-by-workflow",
+    "modelMetadata": "operator-declared-public-revision"
+  },
+  "hardware": {
+    "kind": "dedicated-gpu",
+    "platform": "linux",
+    "architecture": "x64",
+    "device": "NVIDIA GeForce RTX 2060 SUPER",
+    "deviceMemoryBytes": 8589934592,
+    "systemMemoryBytes": 7721418752
+  },
+  "model": {
+    "repository": "Xylolabs/Mistral-7B-v0.3-GGUF",
+    "revision": "e7584d2aade614045b927e43d58d2f0581e67346",
+    "quantization": "IQ1_M",
+    "artifactSha256": "c2603d23e2a5138b4e70b8246b19ba4b4b8c2531abe721ea738387a2effb0c8f"
+  },
+  "runtime": {
+    "backend": "llama.cpp-cuda",
+    "version": "0.7.0-dev-b12178-03ec60072",
+    "contextTokens": 2048,
+    "cacheTypeK": "f16",
+    "cacheTypeV": "f16",
+    "flashAttention": null,
+    "batchSize": null,
+    "microbatchSize": 512,
+    "threads": null,
+    "optimization": "none"
+  },
+  "memory": {
+    "scope": "cuda-process-vram",
+    "peakBytes": 2371878912,
+    "ceilingBytes": 8589934592,
+    "hostReserveBytes": 1073741824,
+    "gpuReserveBytes": 268435456,
+    "minHostAvailableBytes": 5187981312,
+    "minGpuFreeBytes": 5789188096,
+    "samples": 133,
+    "samplingIntervalMs": 200
+  },
+  "results": [
+    {
+      "kind": "performance",
+      "protocol": {
+        "version": "runtime-smoke-v1",
+        "suite": "runtime-smoke",
+        "caseSetSha256": "528df9a97ab9a9f1cce5d1fc7ad44bf48b51035284539d0b9427560f594b431d",
+        "samples": 3,
+        "seed": 42,
+        "contextTokens": 2048,
+        "maxTokens": 128,
+        "timeoutMs": null,
+        "requestTimeoutMs": 30000,
+        "repetitions": 1,
+        "warmups": 0,
+        "framework": null,
+        "frameworkVersion": null,
+        "temperature": 0.2,
+        "topP": 0.95,
+        "topK": 20,
+        "thinking": false
+      },
+      "protocolSha256": "ea9e14f01afd2743d3f0766a8edb534830989bc3fc595e7f58b0ea1b69f956f1",
+      "comparable": false,
+      "metrics": {
+        "completed": 3,
+        "generationTokensPerSecond": 58.92643403001566,
+        "promptTokensPerSecond": 309.1467549563206,
+        "ttftMs": 119.06611200002953,
+        "endToEndOutputTokensPerSecond": 55.647269961087915
+      }
+    },
+    {
+      "kind": "agent",
+      "protocol": {
+        "version": "badgr-agent-case-v1",
+        "suite": "quick",
+        "caseSetSha256": "60b6a272c59cb13d32541554dd9376b2e909d375e1aeb73b6a34ce5871d49790",
+        "samples": 4,
+        "seed": 42,
+        "contextTokens": 2048,
+        "maxTokens": 256,
+        "timeoutMs": 60000,
+        "requestTimeoutMs": 30000,
+        "repetitions": 1,
+        "warmups": 0,
+        "framework": "reference",
+        "frameworkVersion": null,
+        "temperature": null,
+        "topP": null,
+        "topK": null,
+        "thinking": null
+      },
+      "protocolSha256": "59a64fb5bb6aeed81a29eab2b0d1563fc3596d20191aa835217a5fe3771f6368",
+      "comparable": true,
+      "metrics": {
+        "measured": 4,
+        "strictSuccesses": 0,
+        "functionalSuccesses": 0,
+        "elapsedSeconds": 18.128746021999977
+      },
+      "domainScorecard": {
+        "protocol": "domain-scorecard-v1",
+        "scope": "legacy-partial",
+        "fingerprint": "88eee9d3e93f7ed4c4f4389f11cd40705551905f981a48e307cda91b82ddfda7",
+        "seed": null,
+        "rows": [
+          {
+            "domain": "python_coding",
+            "status": "not_measured",
+            "expected": 0,
+            "requested": 0,
+            "measured": 0,
+            "strictSuccesses": null,
+            "elapsedSeconds": null,
+            "strictSuccessRate": null,
+            "correctTasksPerMinute": null,
+            "fingerprint": null,
+            "plannedFingerprint": null,
+            "observedFingerprint": null
+          },
+          {
+            "domain": "programming",
+            "status": "not_measured",
+            "expected": 0,
+            "requested": 0,
+            "measured": 0,
+            "strictSuccesses": null,
+            "elapsedSeconds": null,
+            "strictSuccessRate": null,
+            "correctTasksPerMinute": null,
+            "fingerprint": null,
+            "plannedFingerprint": null,
+            "observedFingerprint": null
+          },
+          {
+            "domain": "terminal",
+            "status": "not_measured",
+            "expected": 0,
+            "requested": 0,
+            "measured": 0,
+            "strictSuccesses": null,
+            "elapsedSeconds": null,
+            "strictSuccessRate": null,
+            "correctTasksPerMinute": null,
+            "fingerprint": null,
+            "plannedFingerprint": null,
+            "observedFingerprint": null
+          },
+          {
+            "domain": "mathematics",
+            "status": "partial",
+            "expected": 1,
+            "requested": 1,
+            "measured": 1,
+            "strictSuccesses": 0,
+            "elapsedSeconds": 4.517942904999945,
+            "strictSuccessRate": 0,
+            "correctTasksPerMinute": 0,
+            "fingerprint": null,
+            "plannedFingerprint": "955e1b2aadc4ca72938d13181fac093f26fb93f916b080f0d0ec42bc9bd1ad6d",
+            "observedFingerprint": "dcfd520fddff695e3f83d81b05113901848f07db9b2dc8c300c6c5c32cbf607b"
+          },
+          {
+            "domain": "science",
+            "status": "not_measured",
+            "expected": 0,
+            "requested": 0,
+            "measured": 0,
+            "strictSuccesses": null,
+            "elapsedSeconds": null,
+            "strictSuccessRate": null,
+            "correctTasksPerMinute": null,
+            "fingerprint": null,
+            "plannedFingerprint": null,
+            "observedFingerprint": null
+          },
+          {
+            "domain": "web",
+            "status": "not_measured",
+            "expected": 0,
+            "requested": 0,
+            "measured": 0,
+            "strictSuccesses": null,
+            "elapsedSeconds": null,
+            "strictSuccessRate": null,
+            "correctTasksPerMinute": null,
+            "fingerprint": null,
+            "plannedFingerprint": null,
+            "observedFingerprint": null
+          },
+          {
+            "domain": "engineering",
+            "status": "not_measured",
+            "expected": 0,
+            "requested": 0,
+            "measured": 0,
+            "strictSuccesses": null,
+            "elapsedSeconds": null,
+            "strictSuccessRate": null,
+            "correctTasksPerMinute": null,
+            "fingerprint": null,
+            "plannedFingerprint": null,
+            "observedFingerprint": null
+          },
+          {
+            "domain": "design_functional",
+            "status": "not_measured",
+            "expected": 0,
+            "requested": 0,
+            "measured": 0,
+            "strictSuccesses": null,
+            "elapsedSeconds": null,
+            "strictSuccessRate": null,
+            "correctTasksPerMinute": null,
+            "fingerprint": null,
+            "plannedFingerprint": null,
+            "observedFingerprint": null
+          },
+          {
+            "domain": "office",
+            "status": "not_measured",
+            "expected": 0,
+            "requested": 0,
+            "measured": 0,
+            "strictSuccesses": null,
+            "elapsedSeconds": null,
+            "strictSuccessRate": null,
+            "correctTasksPerMinute": null,
+            "fingerprint": null,
+            "plannedFingerprint": null,
+            "observedFingerprint": null
+          }
+        ],
+        "requested": 1,
+        "expected": 1,
+        "complete": false
+      }
+    }
+  ]
+}
