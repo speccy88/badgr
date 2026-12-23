@@ -1,14 +1,9 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import { openStore } from './store.js';
-import { distribution } from './statistics.js';
-const assets=new Map([['/','index.html'],['/app.js','app.js'],['/style.css','style.css']]);
+const assets=new Map([['/','index.html'],['/app.js','app.js'],['/presentation.js','presentation.js'],['/style.css','style.css']]);
 const types={html:'text/html; charset=utf-8',js:'application/javascript; charset=utf-8',css:'text/css; charset=utf-8'};
 const enc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function quantileSummary(records){
-  const rows=records.filter(r=>r.kind==='performance');
-  return {performanceRuns:rows.length,span:distribution(rows.map(r=>r.payload.elapsedSeconds).filter(Number.isFinite))};
-}
 export function csvRecords(records){
   const cell=v=>{
     let s=typeof v==='object'?JSON.stringify(v):String(v??'');
@@ -48,7 +43,7 @@ export async function createDashboard({dir,port=8765}={}){
       if(url.pathname==='/api/records'){
         const kind=url.searchParams.get('kind');
         const records=store.list({kind,limit:1000});
-        return reply(200,'application/json',JSON.stringify({schema:1,records,summary:quantileSummary(records)}));
+        return reply(200,'application/json',JSON.stringify({schema:1,records,summary:store.countSummary(),historyLimit:1000}));
       }
       if(url.pathname==='/api/recommend'){
         const {recommendRuns}=await import('./recommendation.js');

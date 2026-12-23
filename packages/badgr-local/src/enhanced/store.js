@@ -66,13 +66,18 @@ export async function openStore(dir = defaultEnhancedHome()) {
       const sql = 'SELECT id,kind,at,schema,payload FROM records ' + (kind ? 'WHERE kind=? ' : '') + 'ORDER BY at DESC,id LIMIT ?';
       return db.prepare(sql).all(...(kind ? [kind,limit] : [limit])).map(r=>({...r,payload:JSON.parse(r.payload)}));
     }
+    function countSummary() {
+      const grouped=db.prepare("SELECT kind, COUNT(*) AS records, SUM(CASE WHEN json_extract(payload,'$.kind')='trial' THEN 1 ELSE 0 END) AS trials FROM records GROUP BY kind").all();
+      const count=(kind)=>grouped.find(r=>r.kind===kind)??{records:0,trials:0};
+      return {hardwareProfiles:count('hardware').records,catalogSnapshots:count('catalog').records,performanceRuns:count('performance').records-count('performance').trials,performanceTrials:count('performance').trials,agentRuns:count('agent').records-count('agent').trials,agentTrials:count('agent').trials};
+    }
     function ingest(records) {
       if (!Array.isArray(records) || records.length > 10000) throw new Error('Expected at most 10000 versioned records');
       db.exec('BEGIN IMMEDIATE');
       try { const n=records.reduce((count,row)=>count+Number(add(row)),0); db.exec('COMMIT'); return n; }
       catch(e) { db.exec('ROLLBACK'); throw e; }
     }
-    return {file,add,list,ingest,close:()=>db.close()};
+    return {file,add,list,countSummary,ingest,close:()=>db.close()};
   } catch(e) { db.close(); throw e; }
 }
 /** Exclusive local lock; recovery requires explicit command and only releases demonstrably dead PIDs. */

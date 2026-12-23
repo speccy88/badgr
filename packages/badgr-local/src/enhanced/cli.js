@@ -107,18 +107,18 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     const backend=createBackend(c.backend);const hardware=await profile(),runId=randomUUID();
     const result=await benchmarkBackend(backend,{...c.benchmark,signal:abort.signal,
       onTrial:row=>store.add(envelope('performance',safePayload({kind:'trial',runId,model:c.backend.model,servedModel:backend.model,backend:backend.kind,hardware,artifactId:c.artifactId??null,config:c.benchmark?.config??{},trial:row})))});
-    persist('performance',result,{kind:'run',runId,hardware,model:c.backend.model,servedModel:result.model,artifactId:c.artifactId??null});
+    persist('performance',result,{kind:'run',runId,hardware,model:c.backend.model,servedModel:result.model,runtimeKind:result.kind,artifactId:c.artifactId??null});
     if(result.loadFailure||result.cleanupFailure||result.summary?.infrastructureFailures) return 1;break;
   }
   case 'native-bench':{
-    const {runLlamaBench}=await import('./llama-bench.js');const r=await runLlamaBench({...c,signal:abort.signal});persist('performance',r,{kind:'native-bench',model:c.model??'local artifact',artifactId:c.artifactId??null,hardware:await profile()});break;
+    const {runLlamaBench}=await import('./llama-bench.js');const r=await runLlamaBench({...c,signal:abort.signal});persist('performance',r,{kind:'native-bench',runtimeKind:r.kind,model:c.model??'local artifact',artifactId:c.artifactId??null,hardware:await profile()});break;
   }
   case 'native-mlx':{
-    const {runMlxNative}=await import('./mlx-native.js');const r=await runMlxNative({...c,signal:abort.signal});persist('performance',r,{kind:'native-mlx',model:c.model??'local artifact',artifactId:c.artifactId??null,hardware:await profile()});break;
+    const {runMlxNative}=await import('./mlx-native.js');const r=await runMlxNative({...c,signal:abort.signal});persist('performance',r,{kind:'native-mlx',runtimeKind:r.kind,model:c.model??'local artifact',artifactId:c.artifactId??null,hardware:await profile()});break;
   }
   case 'tune':{
     const {tuneBackend}=await import('./tune.js');const r=await tuneBackend({...c,signal:abort.signal});
-    persist('tuning',r,{hardware:await profile()});break;
+    persist('tuning',r,{hardware:await profile(),model:c.backendOptions?.model??null,runtimeKind:c.backendOptions?.kind??null});break;
   }
   case 'agent':{
     const {createOpenAIAdapter,PodmanSandbox,runSuite}=await import('./agent.js');
