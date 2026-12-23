@@ -127,8 +127,8 @@ test('same local path changed content creates new exact identity and distinct re
 
 test('automatic selection tests the highest capacity eligible candidate, not the first or smallest',()=>exchange(async(home,store)=>{
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,maxCandidates:1,retention:'delete-after-test'}});
- const small={...model('a',buffers.a),totalParameters:1_000_000_000,downloads:1_000_000};
- const strong={...model('b',buffers.b),totalParameters:7_000_000_000,downloads:10_000};
+ const small={...model('a',buffers.a),totalParameters:10,downloads:1_000_000};
+ const strong={...model('b',buffers.b),totalParameters:100,downloads:10_000};
  const {deps,counters}=fixtureDeps(store,[small,strong]);
  const r=await runAutomation({home,store,deps});
  assert.equal(r.status,'completed');assert.equal(r.results[0].model,'fixture/b');assert.equal(r.results[0].selection.policy,'capacity-and-precision-v1');
