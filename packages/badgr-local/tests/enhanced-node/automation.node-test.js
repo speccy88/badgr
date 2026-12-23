@@ -60,7 +60,7 @@ test('disabled, no-candidates, preview, cadence and matching historical results 
  assert.equal((await runAutomation({home,store,deps,dryRun:true})).status,'preview');assert.equal(store.countSummary().catalogSnapshots,0);
  const catalog=await previewAutomation({home,store,refresh:true,deps});assert.equal(catalog.candidates[0].eligible,true);
  // Same artifact, benchmark profile, model test scope, hardware and runtime version.
- const old=envelope('agent',{kind:'run',level:'quick',model:'fixture/a',artifactId:'sha256:'+hash(buffers.a),runtimeKind:'llama.cpp-cpu',hardware:hw,profileConfig:{budget:{context:4096},seed:42},summary:{measured:4,attempted:4,strictSuccessRate:1,correctTasksPerMinute:2}});
+ const old=envelope('agent',{kind:'run',level:'quick',model:'fixture/a',artifactId:'sha256:'+hash(buffers.a),runtimeKind:'llama.cpp-cpu',hardware:hw,profileConfig:{budget:{context:4096,maxTokens:256,timeoutMs:60000,requestTimeoutMs:30000},launchConfig:{gpuLayers:0,contextTokens:4096},seed:42},summary:{measured:4,attempted:4,strictSuccessRate:1,correctTasksPerMinute:2,timeouts:0}});
  store.add(old);
  const r=await runAutomation({home,store,deps,modelId:'a'});assert.equal(r.results[0].status,'skipped');assert.equal(counters().executions,0);assert.ok(fs.existsSync(local));
  configureAutomation({home,updates:{enabled:true}});
@@ -102,4 +102,25 @@ test('store paginates archived run records beyond a page and excludes trial rows
  const first=store.list({runsOnly:true,limit:10,offset:0}),second=store.list({runsOnly:true,limit:10,offset:10});
  assert.equal(first.length,10);assert.equal(second.length,6);assert.ok([...first,...second].every(r=>r.payload.kind==='run'));assert.equal(new Set([...first,...second].map(r=>r.id)).size,16);
  assert.deepEqual(store.get(first[0].id),first[0]);assert.throws(()=>store.list({offset:-1}),/Offset/);
+}));
+
+test('keep-best removes earlier weaker owned weights, preserves best archive, never evicts unknown files',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-best',maxCandidates:2}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a),model('b',buffers.b)]);
+ const r=await runAutomation({home,store,deps});
+ assert.equal(r.best.model,'fixture/b');assert.equal(r.status,'completed');
+ assert.equal(fs.existsSync(join(home,'managed-models','a.gguf')),false);assert.equal(fs.existsSync(join(home,'managed-models','b.gguf')),true);
+ assert.equal(getAutomationStatus({home,store}).completed,2);
+ await runAutomation({home,store,deps,force:true});assert.equal(counters().downloads,2);assert.equal(counters().executions,2);
+}));
+test('same local path changed content creates new exact identity and distinct results, no preexisting deletion',()=>exchange(async(home,store)=>{
+ const root=join(home,'existing');mkdirSync(root);const local=join(root,'a.gguf');writeFileSync(local,buffers.a);
+ configureAutomation({home,updates:{enabled:true,retention:'delete-after-test',modelRoots:[root],localOnly:true}});
+ const variant=model('a',buffers.a,local);
+ const {deps,counters}=fixtureDeps(store,[variant]);
+ await runAutomation({home,store,deps});
+ writeFileSync(local,buffers.b);
+ await runAutomation({home,store,deps,force:true});
+ assert.equal(counters().executions,2);assert.equal(getAutomationStatus({home,store}).completed,2);
+ assert.deepEqual(fs.readFileSync(local),buffers.b);
 }));

@@ -36,7 +36,7 @@ export function readAutomationSettings(home){return check({...defaults,...read(c
 function stateAt(home){const s=read(stateFile(home),emptyState());if(s.schema!==1||!s.attempts||!s.owned||typeof s.failures!=='number')throw Error('Unsupported automation state');return s;}
 export function configureAutomation({home,updates={}}){
  const release=acquireLock(home);
- try{const p=check({...readAutomationSettings(home),...updates});atomicPrivateJson(configFile(home),p);return p;}finally{release();}
+ try{const prior=readAutomationSettings(home),p=check({...prior,...updates});atomicPrivateJson(configFile(home),p);if(prior.intervalHours!==p.intervalHours){const s=stateAt(home);if(s.lastFinishedAt){s.nextDueAt=new Date(Date.parse(s.lastFinishedAt)+(s.failures?Math.min(p.intervalHours,2**Math.min(s.failures,6)):p.intervalHours)*HOUR).toISOString();atomicPrivateJson(stateFile(home),s);}}return p;}finally{release();}
 }
 const nowISO=now=>new Date(now()).toISOString();
 const hardwareIdentity=h=>({platform:h.platform,architecture:h.architecture,cpu:h.cpu?.model,ram:h.memory?.totalBytes,unified:h.memory?.unified,gpus:(h.gpus??[]).map(g=>({name:g.name,vendor:g.vendor,totalBytes:g.totalBytes}))});
@@ -64,7 +64,7 @@ function candidateView(v,h,r,p,scope,state){
  else if(!installed&&(v.source!=='huggingface'||v.gated===true||!REV.test(v.revision??'')||!sha))reason='Public immutable revision and publisher SHA-256 required';
  else if(!installed&&!p.allowDownloads)reason='Automatic downloads disabled; enable bounded verified downloads';
  else if(!installed&&bytes>p.maxDownloadGiB*GIB)reason='Outside download budget';
- const known=sha?state.attempts[artifactKey(scope,sha)]:null;
+ const known=sha&&!installed?state.attempts[artifactKey(scope,sha)]:null;
  if(!reason&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
  return {id:v.id,model:v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,eligible:!reason,reason:reason||null,variant:v};
 }
@@ -148,7 +148,7 @@ function previousComparable(store,scope,sha,runtime,context){
   const p=r.payload;
   if(p.kind!=='run'||p.level!=='quick'||p.artifactId!=='sha256:'+sha||p.summary?.measured!==4||p.summary?.attempted!==4||p.summary?.infrastructureFailures||p.summary?.disabled||p.summary?.cancelled||!Number.isFinite(p.summary?.strictSuccessRate)||!Number.isFinite(p.summary?.correctTasksPerMinute)||p.runtimeKind!==runtime||!p.hardware?.runtimes?.[runtime]?.version)return false;
   const cfg=p.profileConfig;
-  return cfg?.budget?.context===context&&cfg.seed===42&&scopeFor(p.hardware,runtime,{contextTokens:context})===scope;
+  return cfg?.budget?.context===context&&cfg.budget.maxTokens===256&&cfg.budget.timeoutMs===60000&&cfg.budget.requestTimeoutMs===30000&&cfg.seed===42&&cfg.launchConfig?.gpuLayers===(runtime==='llama.cpp-cpu'?0:99)&&cfg.launchConfig?.contextTokens===context&&p.summary?.timeouts===0&&scopeFor(p.hardware,runtime,{contextTokens:context})===scope;
  });if(found)return found;if(rows.length<1000)return null;offset+=1000;}
 }
 function archiveCompletion(store,key){return store.findCompletedAutomation(key);}
