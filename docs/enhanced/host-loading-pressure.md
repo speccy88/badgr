@@ -79,3 +79,50 @@ owned load and no score. Additional tests cover higher-RAM/unified/CPU
 unchanged, stable-window enforcement, changed available headroom,
 configurable conservative margin and distinct exact archival evidence.
 These are not real model benchmarks.
+
+## Adaptive recent-contention caution
+
+A smaller file can also coincide with global swap movement before full GPU
+residency. A separate **24-hour** caution may strengthen the existing screen
+only when two distinct exact immutable artifacts in the same local
+hardware/runtime binary/version, fit policy, memory ceiling and benchmark
+scope have matching archive-backed facts:
+
+* Actual stable prelaunch interval with unchanged swap counters.
+* Confirmed global swap-out movement during owned loading before full GPU
+  residency, own process swap zero, no benchmark reports.
+* Owned child termination and cleanup confirmed.
+
+The two latest distinct validated archives provide a bounded expiration time
+(the older timestamp plus 24 hours). Old records remain in history and weak
+ranking; the time-bounded adaptive gate does not persist as a permanent
+blacklist. Exact references, configuration scopes, archive identity, runtime,
+hardware profile, engine/version, fit limits, current workload/context and
+timestamps are independently revalidated before managed launch. Mismatched,
+missing or expired evidence reverts to the existing 65% rule, never to a looser
+rule.
+
+This risk temporarily lowers the weight-file size threshold from 65% to 50%
+of physical host RAM on the same <=16 GiB Linux single-discrete CUDA class.
+The conservative file-staging formula and configurable 512–4096 MiB margin
+are unchanged. A screened model remains admissible only if fresh host
+availability clears that budget and every other guard. The prelaunch counter
+and loading-headroom stability window becomes at least 30 seconds, without
+exceeding the configured maximum wait/job budget. Insufficient time produces
+a no-child deferral, not a shortened window. If final native confirmation
+raises either the headroom floor or the minimum stable interval, restart the
+complete stable window under the stronger condition.
+
+The archive labels global swap movement as **unattributed**: own process swap
+zero does not prove another process is responsible, and early RSS/GPU usage
+does not prove the model caused global swap. No additional process identification
+or host modification is made. Existing watchdog evidence stays immutable and
+every existing global swap breach still stops loading.
+
+Cycle summaries report the number and examples of currently eligible
+alternatives, the loading deferrals, risk expiry, and retry condition (fresh
+headroom and stable counters). A 4.373 GB model with an 8 GiB host, 5.94 GB
+available, 1 GiB host reserve and 512 MiB staging margin has an estimated
+5.984 GB required staging budget, and can therefore be temporarily held while
+the caution is valid; this is not a measured physical impossibility. Smaller
+eligible candidates continue normally.

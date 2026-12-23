@@ -1,14 +1,16 @@
 // Local archive-backed discovery preference only. Never modifies admission,
 // hardware limits, native arguments, retry policy, or a benchmark score.
 import {configurationScope,researchArtifactKey} from './config-research.js';
+import {stableHash} from './store.js';
 const SHA=/^[a-f0-9]{64}$/;
+export const CONTENTION_MAX_AGE_MS=24*3600000;
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const positive=x=>finite(x)&&x>0;
 const clean=x=>typeof x==='string'?x.toLowerCase():null;
 const family=v=>clean(typeof v?.baseModel==='string'?v.baseModel:Array.isArray(v?.baseModel)&&v.baseModel.length===1?v.baseModel[0]:v?.repo);
 const fresh=c=>c.eligible&& !c.selection?.backoffActive&&!c.installed&&!c.acquired?.owned&&!c.acquired?.resumeBytes;
 export function hostLoadEvidence({state,store,hardware,runtime,scope,settings,scopeFor,now=Date.now()}={}){
- const evidence={policy:'host-load-ranking-v2',identityQuality:'local-owned-artifact-publisher-sha + exact archive key + detected hardware/version + configured binary path and launch scope (not executable hash)',status:'insufficient-matched-evidence',observations:[],counts:{guardedSuccess:0,telemetryDeadline:0,confirmedGlobalSwap:0,corroboratedArtifacts:0,corroboratedConfigurations:0},corroboratedArtifacts:[],successfulMaxBytes:null,repeatedPressureMinBytes:null,exploration:false,admissionOverride:false,crossArtifactPressure:null};
+ const evidence={policy:'host-load-ranking-v2',identityQuality:'local-owned-artifact-publisher-sha + exact archive key + detected hardware/version + configured binary path and launch scope (not executable hash)',status:'insufficient-matched-evidence',observations:[],counts:{guardedSuccess:0,telemetryDeadline:0,confirmedGlobalSwap:0,corroboratedArtifacts:0,corroboratedConfigurations:0},corroboratedArtifacts:[],successfulMaxBytes:null,repeatedPressureMinBytes:null,exploration:false,admissionOverride:false,crossArtifactPressure:null,adaptiveContentionRisk:null};
  const version=hardware?.runtimes?.[runtime]?.version;
  if(runtime!=='llama.cpp-cuda'||hardware.platform!=='linux'||settings?.researchMode!=='balanced'||typeof version!=='string'||!version.trim()||!store?.listScheduledAutomation||!scopeFor)return evidence;
  const seen=new Set();
@@ -35,7 +37,7 @@ export function hostLoadEvidence({state,store,hardware,runtime,scope,settings,sc
     loadingMinHostAvailableBytes:m.minHostAvailableBytes,peakHostRssBytes:m.peakRssBytes,peakGpuProcessBytes:m.peakGpuProcessBytes,
     ownSwapBytes:m.peakSwapBytes,globalSwapoutDeltaPages:m.swapoutDelta,processSamples:m.processSamples,ownedCleanupConfirmed:true
    }:null;
-   seen.add(row.id);evidence.observations.push({archiveId:row.id,artifactId:p.artifactId,configurationId:a.configuration.id??null,scope:expected,bytes:owned.size,family:family(v),outcome,...(loadingCounters?{loadingCounters}:{})});
+   seen.add(row.id);evidence.observations.push({archiveId:row.id,artifactId:p.artifactId,configurationId:a.configuration.id??null,scope:expected,observedAt:row.at,configuration:{launchConfig:a.configuration.launchConfig,...(a.configuration.studyIdentity?{studyIdentity:a.configuration.studyIdentity}:{})},bytes:owned.size,family:family(v),outcome,...(loadingCounters?{loadingCounters}:{})});
   }
  }
  const success=evidence.observations.filter(o=>o.outcome==='guarded-load-success');
@@ -49,6 +51,15 @@ export function hostLoadEvidence({state,store,hardware,runtime,scope,settings,sc
  const cross=swaps.filter(o=>o.loadingCounters);
  const distinctCross=[...new Map(cross.map(o=>[o.artifactId,o])).values()];
  if(distinctCross.length>=2)evidence.crossArtifactPressure={schema:1,category:'matched-distinct-artifact-global-swap-loading-risk',evidenceQuality:'local-association-not-causal-memory-proof',minimumPressureWeightBytes:Math.min(...distinctCross.map(o=>o.bytes)),distinctArtifacts:distinctCross.length,successfulMaxWeightBytes:success.length?Math.max(...success.map(o=>o.bytes)):null,observations:distinctCross.map(o=>({archiveId:o.archiveId,artifactId:o.artifactId,bytes:o.bytes,...o.loadingCounters})),admissionOverride:false,permanentExclusion:false};
+ // A short-lived admission caution is distinct from the 30-day weak
+ // ranking association. Require two different recent artifacts, not two
+ // retries of the same model or a timeout without confirmed swap movement.
+ const recent=[...new Map(cross.filter(o=>now-Date.parse(o.observedAt)<=CONTENTION_MAX_AGE_MS).sort((a,b)=>Date.parse(a.observedAt)-Date.parse(b.observedAt)).map(o=>[o.artifactId,o])).values()].sort((a,b)=>Date.parse(b.observedAt)-Date.parse(a.observedAt)).slice(0,2);
+ if(recent.length===2){
+  const expiresAt=new Date(Math.min(...recent.map(o=>Date.parse(o.observedAt)))+CONTENTION_MAX_AGE_MS).toISOString();
+  evidence.adaptiveContentionRisk={schema:1,category:'recent-matched-distinct-artifact-host-contention',scope,hostEngineKey:hostEngineSafetyKey(hardware,runtime,settings.binary),runtime,benchmarkMode:settings.benchmarkMode,fitPolicy:settings.fitPolicy,contextTokens:settings.contextTokens,seed:42,maxMemoryBytes:Math.floor(settings.maxMemoryGiB*2**30),expiresAt,
+   observations:recent.map(o=>({archiveId:o.archiveId,artifactId:o.artifactId,configurationScope:o.scope,configuration:o.configuration,observedAt:o.observedAt})),causation:'unattributed-global-host-swap',permanentExclusion:false,admissionOverride:false};
+ }
  const byArtifact=new Map();
  for(const o of [...deadlines,...swaps]){
   const group=byArtifact.get(o.artifactId)??{artifactId:o.artifactId,bytes:o.bytes,family:o.family,deadlineScopes:new Set(),swapScopes:new Set()};
@@ -106,4 +117,31 @@ export function applyHostLoadRanking(candidates,evidence,fitPolicy){
 export function preserveHostLoadOrder(candidates){
  const ranked=candidates.filter(c=>fresh(c)&&c.selection?.hostLoad).sort((a,b)=>a.selection.hostLoad.tier-b.selection.hostLoad.tier);
  let i=0;return candidates.map(c=>fresh(c)&&c.selection?.hostLoad?ranked[i++]:c);
+}
+
+export function hostEngineSafetyKey(h,runtime,binary){
+ return stableHash({platform:h?.platform,architecture:h?.architecture,cpu:h?.cpu?.model,ram:h?.memory?.totalBytes,unified:h?.memory?.unified,gpus:(h?.gpus??[]).map(g=>({name:g.name,vendor:g.vendor,totalBytes:g.totalBytes})),runtime,version:h?.runtimes?.[runtime]?.version,binary});
+}
+/** Independently verify bounded exact archive references. A supplied risk
+ * object can never relax the default loading policy; malformed/expired context
+ * reverts to the existing 65% screen, not a looser one.
+ */
+export function verifyAdaptiveContentionRisk(risk,{store,hardware,runtime,binary,benchmarkMode,fitPolicy,contextTokens,seed=42,maxMemoryBytes,scope,ssdMode='off',now=Date.now()}={}){
+ const no=reason=>({verified:false,reason});
+ if(!risk)return no('no-recent-correlated-contention-evidence');
+ if(risk.schema!==1||risk.category!=='recent-matched-distinct-artifact-host-contention'||risk.runtime!==runtime||runtime!=='llama.cpp-cuda'||risk.hostEngineKey!==hostEngineSafetyKey(hardware,runtime,binary)||risk.benchmarkMode!==benchmarkMode||risk.fitPolicy!==fitPolicy||risk.contextTokens!==contextTokens||risk.seed!==seed||ssdMode!=='off'||risk.maxMemoryBytes!==maxMemoryBytes||!SHA.test(scope??'')||risk.scope!==scope||!Number.isFinite(now)||!Array.isArray(risk.observations)||risk.observations.length!==2||!store?.get)return no('host-engine-or-benchmark-safety-scope-mismatch');
+ const total=hardware?.memory?.totalBytes;
+ if(hardware?.platform!=='linux'||!positive(total)||total>16*2**30||hardware.memory?.unified===true||(hardware.gpus??[]).filter(g=>g.vendor==='nvidia'&&g.unified!==true).length!==1)return no('adaptive-contention-policy-not-applicable');
+ const seen=new Set(),rows=[];
+ for(const o of risk.observations){
+  if(typeof o?.artifactId!=='string'||!(/^sha256:[a-f0-9]{64}$/).test(o.artifactId)||seen.has(o.artifactId)||!SHA.test(o.configurationScope??'')||!o.configuration?.launchConfig||typeof o.archiveId!=='string'||configurationScope(risk.scope,{binary,version:hardware.runtimes?.[runtime]?.version,fitPolicy,configuration:o.configuration})!==o.configurationScope)return no('invalid-distinct-artifact-proof');
+  let row;try{row=store.get(o.archiveId);}catch{return no('archive-unavailable');}
+  const p=row?.payload,m=p?.memorySafety,z=p?.stabilization,at=Date.parse(row?.at);
+  if(!Number.isFinite(at)||at>now||now-at>CONTENTION_MAX_AGE_MS||row.at!==o.observedAt)return no('contention-evidence-expired-or-time-mismatch');
+  if(row.kind!=='plan'||p?.kind!=='scheduled-result'||p.artifactId!==o.artifactId||p.automationIdentity!==researchArtifactKey(o.configurationScope,o.artifactId.slice(7))||p.benchmarkMode!==benchmarkMode||hostEngineSafetyKey(p.hardware,runtime,binary)!==risk.hostEngineKey||p.completed!==false||p.stage!=='load'||m?.kind!==runtime||m.ceilingBytes!==maxMemoryBytes||m.breach?.code!=='host_swap_pressure'||m.breach?.phase!=='loading'||m.residency==='gpu-reported-full'||m.peakSwapBytes!==0||!Number.isSafeInteger(m.baselineSwapouts)||m.baselineSwapouts<0||!Number.isSafeInteger(m.swapoutDelta)||m.swapoutDelta<=0||!positive(m.processSamples)||!positive(m.minHostAvailableBytes)||!positive(m.peakRssBytes)||!positive(m.peakGpuProcessBytes)||m.killRequested!==true||m.killAccepted!==true||m.cleanup?.attempted!==true||m.cleanup.confirmed!==true||!Array.isArray(p.reportIds)||p.reportIds.length!==0||z?.status!=='stable'||!Number.isSafeInteger(z.samples)||z.samples<2||!positive(z.stableWindowMs)||z.swapCounterChanges!==0||!positive(z.minHostAvailableBytes)||!positive(z.minGpuFreeBytes))return no('archive-does-not-prove-matched-cleaned-loading-swap-breach');
+  seen.add(o.artifactId);rows.push({archiveId:row.id,artifactId:o.artifactId,at:row.at,ownSwapBytes:m.peakSwapBytes,globalSwapoutDeltaPages:m.swapoutDelta,loadingMinHostAvailableBytes:m.minHostAvailableBytes,peakHostRssBytes:m.peakRssBytes,peakGpuProcessBytes:m.peakGpuProcessBytes,prelaunchStableSamples:z.samples,prelaunchStableWindowMs:z.stableWindowMs,prelaunchMinHostAvailableBytes:z.minHostAvailableBytes});
+ }
+ const expires=Math.min(...rows.map(o=>Date.parse(o.at)))+CONTENTION_MAX_AGE_MS;
+ if(Date.parse(risk.expiresAt)!==expires||now>=expires)return no('contention-evidence-expired-or-time-mismatch');
+ return {verified:true,reason:'recent-matched-distinct-artifact-host-contention',expiresAt:new Date(expires).toISOString(),observations:rows,causation:'unattributed-global-host-swap',minimumWeightFraction:.50,minimumStableWindowMs:30000,permanentExclusion:false,admissionOverride:false};
 }

@@ -347,3 +347,15 @@ test('opt-in ordinary quick capture and exclusive reserved practical follow-up d
 
  }finally{await clean(f)}
 });
+
+test('adaptive 30-second loading stability cannot be silently shortened to user job wait; archive no-child deferral',async()=>{
+ const f=await fixture();let launched=0,stabilized=0;
+ try{
+  const config={...f.config,benchmarkMode:'inference',sandboxImage:undefined,stabilization:{stableMs:1000,maxWaitMs:1500,intervalMs:100},candidates:[{...f.config.candidates[0],backend:{kind:'llama.cpp-cuda',binary,config:{gpuLayers:10000}}}]};
+  const hostLoading={schema:1,applicable:true,allowed:true,requiredHostBytes:6*2**30,minimumStableWindowMs:30000,adaptiveRisk:{causation:'unattributed-global-host-swap'},physicalImpossibilityProven:false,measured:false};
+  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:async()=>({allowed:true,hostLoading,hardware:{source:'synthetic'}}),thermal:safeThermal,stabilize:async()=>{stabilized++;throw Error('must not shorten stability')},backendFactory:()=>{launched++;throw Error('must not launch')}});
+  assert.equal(launched,0);assert.equal(stabilized,0);
+  const life=f.store.get(r.results[0].resultId).payload;assert.equal(life.completed,false);assert.equal(life.memorySafety,null);assert.deepEqual(life.reportIds,[]);
+  assert.equal(life.resourceDeferral.reason,'adaptive-stable-window-time-budget');assert.equal(life.resourceDeferral.runtimeStarted,false);assert.equal(life.hostLoading.measured,false);
+ }finally{await clean(f);}
+});

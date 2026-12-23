@@ -26,6 +26,7 @@ import {detectHardware,parseLinuxMem,parseMacVm} from './hardware.js';
 import {readGgufMetadata,fromGguf} from './gguf.js';
 import {standaloneModelRole} from './compatibility.js';
 import {hostLoadingAdmission} from './host-loading-admission.js';
+import {verifyAdaptiveContentionRisk} from './host-load-ranking.js';
 import {fitReserves,evaluateFitPolicy} from './fit-policy.js';
 import {createBackend,BackendError} from './runtime.js';
 import {createMemoryWatchdog,sampleMemoryTelemetry,timedTelemetryProbe,DEFAULT_MAX_MEMORY_BYTES} from './memory-watchdog.js';
@@ -161,7 +162,7 @@ async function temperatures(){
  }catch{}}
  return temps;
 }
-async function preflightDefault(c,info,config,s,home){
+async function preflightDefault(c,info,config,s,home,{store,now=Date.now}={}){
  const metadata=await readGgufMetadata(info.actual,{maxBytes:64*2**20}),shape=fromGguf(metadata);
  const modelRole=standaloneModelRole(shape);
  if(modelRole.standaloneEligible===false)return {allowed:false,reason:modelRole.reason,modelRole};
@@ -172,7 +173,8 @@ async function preflightDefault(c,info,config,s,home){
  if(!Number.isFinite(hw.disk?.freeBytes)||hw.disk.freeBytes<s.minDiskBytes+(c.backend.optimization?.maxBytes??0))return {allowed:false,reason:'Insufficient disk headroom including opted-in SSD optimization budget'};
  const cacheBudget=c.backend.optimization?.maxBytes??0;
  if(!Number.isFinite(hw.memory?.availableBytes)||hw.memory.availableBytes<s.minRamBytes+cacheBudget)return {allowed:false,deferable:true,reason:'Insufficient host RAM headroom including opted-in SSD lookup cache budget'};
- const hostLoading=hostLoadingAdmission({hardware:hw,runtime:c.backend.kind,weightBytes:info.size,hostReserveBytes:s.minRamBytes,cacheBytes:cacheBudget,loaderMarginBytes:s.cudaLoadMarginBytes});
+ const adaptiveRisk=verifyAdaptiveContentionRisk(config.hostLoadingRisk,{store,hardware:hw,runtime:c.backend.kind,binary:c.backend.binary,benchmarkMode:config.benchmarkMode??'agent',fitPolicy:s.fitPolicy,contextTokens:s.contextTokens,seed:s.seed,maxMemoryBytes:s.maxMemoryBytes,scope:config.hostLoadingScope,ssdMode:c.backend.optimization?'enabled':'off',now:now()});
+ const hostLoading={...hostLoadingAdmission({hardware:hw,runtime:c.backend.kind,weightBytes:info.size,hostReserveBytes:s.minRamBytes,cacheBytes:cacheBudget,loaderMarginBytes:s.cudaLoadMarginBytes,adaptiveRisk}),adaptiveRiskReview:adaptiveRisk.reason};
  if(hostLoading.allowed===false)return {allowed:false,deferable:true,reason:hostLoading.reason,hostLoading,hardware:hw};
  if(cacheBudget>s.maxMemoryBytes)return {allowed:false,reason:'SSD lookup cache budget exceeds configured host memory ceiling'};
  let modelBudget=info.size*1.2+GIB; // safe-fit conservative coarse gate
@@ -287,7 +289,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   try{
    const c=byKey.get(id);if(!c)return {allowed:false};
    const info=await inspectFile(c,config.modelRoots,s.maxModelBytes);
-   const result=await preflight(c,info,config,s,home);
+   const result=await preflight(c,info,config,s,home,{store,now});
    if(!result?.allowed&&!result?.deferable){guardStops.push({id,reason:result?.reason??'Resource preflight denied',...(result?.modelRole?{category:'static-standalone-role-incompatible',measured:false,runtimeStarted:false,modelRole:result.modelRole}:{})});return {allowed:false}}
    if(signal?.aborted)return {allowed:false};
    const sandbox=mode==='agent'?sandboxFactory(config.sandboxImage):null;
@@ -302,7 +304,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
    await verifyArtifact(p.info,c,signal);
-   const refreshed=await preflight(c,p.info,config,s,home);
+   const refreshed=await preflight(c,p.info,config,s,home,{store,now});
    hostLoading=refreshed?.hostLoading??null;
    if(!refreshed?.allowed&&!refreshed?.deferable){failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
    p.hardware=refreshed.hardware??p.hardware;
@@ -314,15 +316,16 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     if(!practicalPlanProof||practicalPlanProof.identity!==config.practicalFollowup)throw Error('Exact practical follow-up prelaunch proof unavailable');
    }
    stage='memory-stabilization';
+   const effectiveStableMs=Math.max(s.stabilization.stableMs,hostLoading?.minimumStableWindowMs??0);
    const remainingForWait=Math.floor(Math.min(s.stabilization.maxWaitMs,maxRunMs-(now()-start)-5000));
-   if(signal.aborted||remainingForWait<s.stabilization.stableMs+s.stabilization.intervalMs){
-    failure='Prelaunch stabilization has insufficient remaining job time';resourceDeferral={category:'prelaunch-resource-stabilization',reason:'insufficient-time-budget',runtimeStarted:false};
+   if(signal.aborted||remainingForWait<effectiveStableMs+s.stabilization.intervalMs){
+    failure='Prelaunch stabilization has insufficient remaining job time';resourceDeferral={category:hostLoading?.adaptiveRisk?'prelaunch-host-loading-headroom':'prelaunch-resource-stabilization',reason:hostLoading?.adaptiveRisk?'adaptive-stable-window-time-budget':'insufficient-time-budget',runtimeStarted:false};
     return {completed:false};
    }
-   stabilization=await stabilize({kind:c.backend.kind,limits:s,modelBytes:refreshed.estimatedSafetyBudgetBytes??0,cacheBytes:c.backend.optimization?.maxBytes??0,hostLoadingRequiredBytes:hostLoading?.requiredHostBytes??0,sample:memorySample,thermal:sig=>thermal(c,s,{signal:sig}),signal,...s.stabilization,maxWaitMs:remainingForWait,
+   stabilization=await stabilize({kind:c.backend.kind,limits:s,modelBytes:refreshed.estimatedSafetyBudgetBytes??0,cacheBytes:c.backend.optimization?.maxBytes??0,hostLoadingRequiredBytes:hostLoading?.requiredHostBytes??0,sample:memorySample,thermal:sig=>thermal(c,s,{signal:sig}),signal,...s.stabilization,stableMs:effectiveStableMs,maxWaitMs:remainingForWait,
     confirm:async sig=>{
      if(sig.aborted)return {allowed:false,deferable:true,reason:'Stabilization cancelled'};
-     const x=await preflight(c,p.info,config,s,home);
+     const x=await preflight(c,p.info,config,s,home,{store,now});
      if(x?.hostLoading)hostLoading=x.hostLoading;
      if(x.allowed&&p.sandbox)try{await p.sandbox.verify();}catch{return {allowed:false,deferable:false,reason:'Agent sandbox verification failed'};}
      return x;

@@ -835,3 +835,30 @@ test('practical follow-up preference defaults off and rejects incompatible proto
  assert.notEqual(await enhancedCli(['automation-config','--home',home,'--promotion-protocol','practical-heldout-v2','--promotion-cases','6'],io),0);
  assert.equal(await enhancedCli(['automation-config','--home',home,'--practical-followup','false'],io),0,err);assert.equal(out.practicalFollowup,false);
 }));
+
+test('exact recent cross-artifact contention holds Nexus-like download, reports smaller candidate and permits fresh recovery after expiry',()=>exchange(async(home,store)=>{
+ const G=2**30,hardware={...hw,memory:{totalBytes:8*G,availableBytes:5_940_000_000,unified:false,source:'/proc/meminfo'},gpus:[{name:'fixture RTX',vendor:'nvidia',totalBytes:8*G,freeBytes:8*G,unified:false}],runtimes:{'llama.cpp-cuda':{available:true,version:'fixture-v1',gpu:true}}};
+ const descriptor=(name,bytes,ch)=>{const v=model(name,buffers.a);return {...v,weightBytes:bytes,files:[{path:name+'.gguf',sizeBytes:bytes,sha256:ch.repeat(64)}],shape:{...v.shape,vocabSize:256,metadataComplete:true,metadataSource:'gguf-header'}};};
+ const nexus=descriptor('nexus',4_373_000_000,'c'),smaller=descriptor('smaller',3_200_000_000,'d');
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,runtime:'llama.cpp-cuda',fitPolicy:'maximum-capacity',researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:2}});
+ const {deps,counters}=fixtureDeps(store,[nexus,smaller]);deps.detect=async()=>hardware;deps.diskFree=async()=>100*G;deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
+ const initial=await previewAutomation({home,store,refresh:true,deps});assert.equal(initial.candidates.find(c=>c.id==='nexus').eligible,true,initial.candidates.find(c=>c.id==='nexus').reason);
+ const {configurationScope,researchArtifactKey}=await import('../../src/enhanced/config-research.js');
+ const t=Date.now(),at=new Date(t).toISOString();
+ const state={schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null};
+ for(const [name,bytes,ch,pages] of [['qwen',6_254_000_000,'a',54],['ministral',6_059_000_000,'b',38]]){
+  const v=descriptor(name,bytes,ch),sha=v.files[0].sha256,configuration={id:'baseline',baseline:true,launchConfig:{gpuLayers:10000,contextTokens:4096}},scope=configurationScope(initial.scope,{binary:'llama-server',version:'fixture-v1',fitPolicy:'maximum-capacity',configuration}),key=researchArtifactKey(scope,sha);
+  const life=envelope('plan',{kind:'scheduled-result',automationIdentity:key,artifactId:'sha256:'+sha,benchmarkMode:'agent',hardware,completed:false,stage:'load',reportIds:[],stabilization:{status:'stable',samples:12,stableWindowMs:10000,swapCounterChanges:0,minHostAvailableBytes:5_740_000_000,minGpuFreeBytes:8_164_000_000},memorySafety:{kind:'llama.cpp-cuda',ceilingBytes:8*G,cleanup:{attempted:true,confirmed:true},processSamples:27,peakSwapBytes:0,baselineSwapouts:50,swapoutDelta:pages,peakGpuProcessBytes:94_371_840,peakRssBytes:2_841_300_992,minHostAvailableBytes:5_492_326_400,residency:null,killRequested:true,killAccepted:true,breach:{phase:'loading',code:'host_swap_pressure'}}},{at});
+  store.add(life);state.owned[sha]={sha256:sha,size:bytes,sourceVariant:v,deletedAt:at};
+  state.attempts[key]={scope,workloadScope:initial.scope,sha256:sha,configuration,status:'failed',archiveIds:[life.id],finishedAt:at};
+ }
+ writeFileSync(join(home,'automation-state.json'),JSON.stringify(state));
+ const preview=await runAutomation({home,store,deps,now:()=>t+1000,force:true,dryRun:true});
+ const held=preview.candidates.find(c=>c.id==='nexus');assert.equal(held.fit.allowed,true);assert.equal(held.eligible,false,held.reason);assert.equal(held.hostLoading.minimumWeightFraction,.50);
+ assert.equal(preview.candidates.find(c=>c.id==='smaller').eligible,true);
+ const manual=await runAutomation({home,store,deps,now:()=>t+1000,force:true,modelId:'nexus'});
+ assert.equal(counters().downloads,0);assert.equal(counters().executions,0);assert.equal(manual.hostLoadingDeferrals.length,1);
+ assert.ok(manual.hostLoadingSummary.eligibleExamples.some(c=>c.id==='smaller'));assert.equal(manual.adaptiveHostContention.causation,'unattributed-global-host-swap');
+ const expired=await runAutomation({home,store,deps,now:()=>t+24*3600000+1000,force:true,dryRun:true});
+ assert.equal(expired.candidates.find(c=>c.id==='nexus').eligible,true);
+}));

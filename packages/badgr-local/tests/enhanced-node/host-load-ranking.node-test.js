@@ -1,24 +1,26 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {hostLoadEvidence,applyHostLoadRanking,preserveHostLoadOrder} from '../../src/enhanced/host-load-ranking.js';
+import {hostLoadEvidence,applyHostLoadRanking,preserveHostLoadOrder,verifyAdaptiveContentionRisk,CONTENTION_MAX_AGE_MS} from '../../src/enhanced/host-load-ranking.js';
 import {configurationScope,researchArtifactKey} from '../../src/enhanced/config-research.js';
 import {stableHash} from '../../src/enhanced/store.js';
 const G=2**30, now=Date.parse('2026-01-01T00:00:00Z'),at=new Date(now).toISOString(),
  hardware={platform:'linux',runtimes:{'llama.cpp-cuda':{version:'1 (fixture)'}}},runtime='llama.cpp-cuda',scopeFor=h=>stableHash(h),scope=scopeFor(hardware),
  settings={researchMode:'balanced',binary:'fixture-server',fitPolicy:'maximum-capacity',maxMemoryGiB:8,benchmarkMode:'agent'};
-function fixture(){
+function fixture(options={}){
+ const profile=options.hardware??hardware,config=options.settings??settings,localScope=scopeFor(profile);
  const state={attempts:{},owned:{}}, rows={};
  const add=(ch,bytes,configId,kind,extra={})=>{
-  const sha=ch.repeat(64),launchConfig={gpuLayers:10000,...(configId==='q8'?{cacheTypeK:'q8_0'}:configId==='batch'?{batchSize:256}:configId==='flash'?{flashAttention:'on'}:{})},configuration={id:configId,launchConfig},s=configurationScope(scope,{binary:settings.binary,version:hardware.runtimes[runtime].version,fitPolicy:settings.fitPolicy,configuration}),key=researchArtifactKey(s,sha),id='record-'+ch+'-'+configId;
+  const sha=ch.repeat(64),launchConfig={gpuLayers:10000,...(configId==='q8'?{cacheTypeK:'q8_0'}:configId==='batch'?{batchSize:256}:configId==='flash'?{flashAttention:'on'}:{})},configuration={id:configId,launchConfig},s=configurationScope(localScope,{binary:config.binary,version:profile.runtimes[runtime].version,fitPolicy:config.fitPolicy,configuration}),key=researchArtifactKey(s,sha),id='record-'+ch+'-'+configId;
   state.owned[sha]={sha256:sha,size:bytes,sourceVariant:{source:'huggingface',repo:'fixture/'+ch,baseModel:'fixture/'+ch,revision:'f'.repeat(40),weightBytes:bytes,files:[{sizeBytes:bytes,sha256:sha}]}};
-  state.attempts[key]={workloadScope:scope,scope:s,sha256:sha,configuration,status:kind==='success'?'completed':'failed',archiveIds:[id],finishedAt:at};
+  state.attempts[key]={workloadScope:localScope,scope:s,sha256:sha,configuration,status:kind==='success'?'completed':'failed',archiveIds:[id],finishedAt:at};
   const memorySafety={kind:runtime,ceilingBytes:8*G,cleanup:{attempted:true,confirmed:true},processSamples:6,peakSwapBytes:0,baselineSwapouts:50,swapoutDelta:0,peakGpuProcessBytes:2*G,devicePeakBytes:2*G,minHostAvailableBytes:3*G,hostReserveBytes:G,minGpuFreeBytes:4*G,gpuReserveBytes:256*2**20,
    ...(kind==='success'?{breach:null,residency:'gpu-reported-full',strictCudaEvidence:{state:'verified'}}:{residency:null,killRequested:true,killAccepted:true,breach:{phase:'loading',code:kind==='swap'?'host_swap_pressure':'telemetry_unavailable'},swapoutDelta:kind==='swap'?123:0,telemetryDiagnostics:{lastFailedSample:{phase:'loading',sampleElapsedMs:2000,sampleDeadlineMs:1400,pendingSources:['linux-host-memory']}}})};
-  const row={id,at,payload:{kind:'scheduled-result',automationIdentity:key,artifactId:'sha256:'+sha,benchmarkMode:'agent',hardware,completed:kind==='success',stage:kind==='success'?'quick':'load',reportIds:kind==='success'?['performance','agent']:[],engineEvidence:kind==='success'?{version:hardware.runtimes[runtime].version,variantLabel:settings.binary}:null,memorySafety}};
+  const row={id,at,kind:'plan',payload:{kind:'scheduled-result',automationIdentity:key,artifactId:'sha256:'+sha,benchmarkMode:config.benchmarkMode,hardware:profile,completed:kind==='success',stage:kind==='success'?'quick':'load',reportIds:kind==='success'?['performance','agent']:[],engineEvidence:kind==='success'?{version:profile.runtimes[runtime].version,variantLabel:config.binary}:null,memorySafety}};
   Object.assign(row.payload,extra);rows[key]=[row];return row;
  };
- const read=(overrides={})=>hostLoadEvidence({state,store:{listScheduledAutomation:key=>rows[key]??[]},hardware,runtime,scope,settings,scopeFor,now,...overrides});
- return {add,read};
+ const store={listScheduledAutomation:key=>rows[key]??[],get:id=>Object.values(rows).flat().find(r=>r.id===id)};
+ const read=(overrides={})=>hostLoadEvidence({state,store,hardware:profile,runtime,scope:localScope,settings:config,scopeFor,now,...overrides});
+ return {add,read,store,scope:localScope};
 }
 const c=(id,bytes,sha,other={})=>({id,bytes,eligible:true,variant:{baseModel:'fixture/'+sha},selection:{artifactIdentity:'sha256:'+sha.repeat(64)},...other});
 test('simulated matched archive: repeat host pressure prefers promising near-envelope models over huge and tiny, without admission override',()=>{
@@ -82,4 +84,24 @@ test('two distinct confirmed post-stable pre-residency global swap breaches info
  assert.equal(f.read().crossArtifactPressure,null);
  b.payload.stabilization=stabilization;b.payload.memorySafety.peakSwapBytes=1;
  assert.equal(f.read().crossArtifactPressure,null);
+});
+
+test('recent adaptive risk requires independent exact archive, matched safety scope, own swap zero and bounded 24h age',()=>{
+ const profile={...hardware,architecture:'x64',cpu:{model:'fixture'},memory:{totalBytes:8*G,availableBytes:5.94e9,unified:false},gpus:[{name:'fixture RTX',vendor:'nvidia',totalBytes:8*G}]};
+ const config={...settings,contextTokens:4096},f=fixture({hardware:profile,settings:config});
+ const stable={status:'stable',samples:12,stableWindowMs:10000,swapCounterChanges:0,minHostAvailableBytes:5_740_000_000,minGpuFreeBytes:8_164_000_000};
+ const q=f.add('a',6.254e9,'base','swap',{stabilization:stable}),m=f.add('b',6.059e9,'base','swap',{stabilization:stable});
+ for(const [row,pages] of [[q,54],[m,38]])Object.assign(row.payload.memorySafety,{peakRssBytes:2_841_300_992,peakGpuProcessBytes:94_371_840,minHostAvailableBytes:5_492_326_400,swapoutDelta:pages,processSamples:27});
+ const evidence=f.read(),risk=evidence.adaptiveContentionRisk;
+ const args={store:f.store,hardware:profile,runtime,binary:config.binary,benchmarkMode:'agent',fitPolicy:config.fitPolicy,contextTokens:4096,maxMemoryBytes:8*G,scope:f.scope,now};
+ assert.ok(risk);assert.equal(risk.causation,'unattributed-global-host-swap');assert.equal(Date.parse(risk.expiresAt),now+CONTENTION_MAX_AGE_MS);
+ const verified=verifyAdaptiveContentionRisk(risk,args);assert.equal(verified.verified,true);assert.equal(verified.minimumWeightFraction,.50);assert.equal(verified.minimumStableWindowMs,30000);
+ for(const changes of [{now:now+CONTENTION_MAX_AGE_MS},{binary:'other'},{contextTokens:8192},{maxMemoryBytes:7*G},{scope:'other-scope'},{hardware:{...profile,memory:{...profile.memory,totalBytes:32*G}}}]){
+  assert.equal(verifyAdaptiveContentionRisk(risk,{...args,...changes}).verified,false);
+ }
+ assert.equal(verifyAdaptiveContentionRisk({...risk,observations:[risk.observations[0],risk.observations[0]]},args).verified,false);
+ assert.equal(verifyAdaptiveContentionRisk({...risk,observations:[{...risk.observations[0],configuration:{launchConfig:{gpuLayers:0}}},risk.observations[1]]},args).verified,false);
+ m.payload.memorySafety.peakSwapBytes=1;assert.equal(verifyAdaptiveContentionRisk(risk,args).verified,false);m.payload.memorySafety.peakSwapBytes=0;
+ m.payload.stabilization={...stable,swapCounterChanges:1};assert.equal(verifyAdaptiveContentionRisk(risk,args).verified,false);m.payload.stabilization=stable;
+ assert.equal(f.read({now:now+CONTENTION_MAX_AGE_MS+1}).adaptiveContentionRisk,null);
 });

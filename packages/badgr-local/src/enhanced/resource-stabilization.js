@@ -61,6 +61,18 @@ export async function waitForStableResources({kind,limits,modelBytes=0,cacheByte
       // Confirm may read metadata or call hardware probes; detect counter
       // changes during it before ever establishing a watchdog baseline.
       modelBytes=Math.max(modelBytes,valid(confirmed.estimatedSafetyBudgetBytes)?confirmed.estimatedSafetyBudgetBytes:0);
+      const strongerWindow=confirmed.hostLoading?.minimumStableWindowMs??0;
+      const extraHostBudget=confirmed.hostLoading?.requiredHostBytes??0;
+      const raisedWindow=valid(strongerWindow)&&strongerWindow<=30000&&strongerWindow>stableMs;
+      const raisedBudget=valid(extraHostBudget)&&extraHostBudget>hostLoadingRequiredBytes;
+      if(raisedWindow||raisedBudget){
+       // A newly confirmed tougher floor or stable interval never counts
+       // earlier samples under the weaker condition as completed stability.
+       if(raisedWindow){stableMs=strongerWindow;stats.stableWindowMs=stableMs;}
+       if(raisedBudget){hostLoadingRequiredBytes=extraHostBudget;stats.hostLoadingRequiredBytes=hostLoadingRequiredBytes;}
+       health=raisedWindow?'adaptive-stable-window-required':'host-loading-budget-updated';stableSince=null;
+       await sleep(Math.min(intervalMs,Math.max(0,maxWaitMs-(now()-t0))),deadline);continue;
+      }
       const finalReason=await sampleOnce();
       if(!finalReason&&!deadline.aborted)return {allowed:true,report:{...report(),status:'stable',lastReason:null,baselineSwapouts:last.swapouts,...(platform==='darwin'?{baselinePageouts:last.pageouts}:{})},confirmation:confirmed,initialCounters:{swapouts:last.swapouts,...(platform==='darwin'?{pageouts:last.pageouts}:{})}};
       health=finalReason??'cancelled';stats.unstableSamples++;
