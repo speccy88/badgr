@@ -1,0 +1,105 @@
+// Public Badgr contribution schema, SPDX-License-Identifier: Apache-2.0
+import {createHash} from 'node:crypto';
+export const SCHEMA_VERSION=1, MAX_FILE_BYTES=64*1024;
+const SHA=/^[a-f0-9]{64}$/;
+const REV=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const COMMIT=/^[a-f0-9]{40}$/;
+const REPO=/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const QUANT=/^(?:(?:UD-)?I?Q[1-8](?:_[A-Z0-9]{1,8}){0,5}|TQ[12]_0|MXFP4|F16|F32|FP16|FP32|BF16|FP8|INT[248]|NF4|TERNARY)$/;
+const HARDWARE=/^(?:NVIDIA (?:GeForce |Quadro |Tesla |RTX |TITAN |[A-Z][0-9])|AMD (?:Radeon |Instinct |Ryzen |EPYC |Athlon )|Intel (?:Arc |Core |Xeon |Pentium |Celeron )|Apple M[0-9]|ARM Cortex-|Qualcomm Snapdragon )[A-Za-z0-9 -]{0,75}$/;
+const SECRET=/(?:\b(?:sk-|gh[pousr]_|xox[baprs]-|AKIA|AIza)|Bearer\s|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|(?:\d{1,3}\.){3}\d{1,3}|localhost|\.local\b|@|https?:|\\|\/home\/|\/Users\/)/i;
+const fields=(value,expected,name)=>{if(!value||typeof value!=='object'||Array.isArray(value)||Object.getPrototypeOf(value)!==Object.prototype||Object.keys(value).length!==expected.length||expected.some(k=>!Object.hasOwn(value,k)))throw Error('Invalid or extra field in '+name);};
+const one=(v,list,name)=>{if(!list.includes(v))throw Error('Invalid '+name);};
+const str=(v,pattern,name)=>{if(typeof v!=='string'||!pattern.test(v)||SECRET.test(v)||v.includes('..')||v.includes('--/'))throw Error('Invalid '+name);};
+const num=(v,min,max,name,{integer=false,nullable=false}={})=>{if(v===null&&nullable)return;if(typeof v!=='number'||!Number.isFinite(v)||v<min||v>max||(integer&&!Number.isSafeInteger(v)))throw Error('Invalid '+name);};
+const bytes=(v,name,nullable=false)=>num(v,1,2**46,name,{integer:true,nullable});
+const small=(v,name,nullable=false)=>num(v,1,1048576,name,{integer:true,nullable});
+const metric=(v,name)=>num(v,0,1e8,name,{nullable:true});
+export function stableHash(value){
+ const canonical=v=>v===null||typeof v!=='object'?v:Array.isArray(v)?v.map(canonical):Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])]));
+ return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
+}
+export function protocolDigest(p,commit){return stableHash({schemaVersion:1,badgrCommit:commit,protocol:p});}
+export function contributionDigest(record){const {contributionId,...payload}=record;return stableHash(payload);}
+export function normalizeDevice(value){
+ if(typeof value!=='string')throw Error('Hardware model unavailable');
+ const s=value.replace(/\(R\)|\(TM\)|®|™/gi,'').replace(/\s+CPU\s*@\s*.*$/i,'').replace(/\s+@\s*.*$/i,'').replace(/\s+CPU$/i,'').replace(/\s+/g,' ').trim();
+ str(s,HARDWARE,'public hardware model');return s;
+}
+export function normalizeRuntimeVersion(value){
+ if(typeof value!=='string')throw Error('Runtime version unavailable');
+ // Keep only a native public numeric build and optional short source revision.
+ // Compiler, executable paths, machine names, arbitrary suffixes are discarded.
+ const m=/^\s*(?:version\s*:?\s*|b)?(\d{1,9})(?:\s*\(([a-f0-9]{7,40})\)|[- ]([a-f0-9]{7,40}))?/i.exec(value);
+ if(!m)throw Error('Unrecognized llama.cpp version');
+ return 'b'+m[1]+((m[2]??m[3])?'-'+(m[2]??m[3]).toLowerCase():'');
+}
+function validateProtocol(p,kind){
+ fields(p,['version','suite','caseSetSha256','samples','seed','contextTokens','maxTokens','timeoutMs','requestTimeoutMs','repetitions','warmups','framework','frameworkVersion','temperature','topP','topK','thinking'],'protocol');
+ one(p.version,['automation-inference-v1','runtime-smoke-v1','badgr-agent-case-v1'],'protocol.version');
+ one(p.suite,['inference-128','runtime-smoke','quick','standard-heldout','standard-heldout-screening','standard','extended','research'],'protocol.suite');
+ str(p.caseSetSha256,SHA,'protocol.caseSetSha256');small(p.samples,'protocol.samples');
+ num(p.seed,0,2**32-1,'protocol.seed',{integer:true});small(p.contextTokens,'protocol.contextTokens');small(p.maxTokens,'protocol.maxTokens');
+ num(p.timeoutMs,1,86400000,'protocol.timeoutMs',{integer:true,nullable:true});num(p.requestTimeoutMs,1,86400000,'protocol.requestTimeoutMs',{integer:true,nullable:true});
+ num(p.repetitions,1,10000,'protocol.repetitions',{integer:true});num(p.warmups,0,10000,'protocol.warmups',{integer:true});
+ one(p.framework,[null,'reference','pi','nanobot','hermes'],'protocol.framework');
+ if(p.frameworkVersion!==null)str(p.frameworkVersion,/^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/,'protocol.frameworkVersion');
+ num(p.temperature,0,10,'protocol.temperature',{nullable:true});num(p.topP,0,1,'protocol.topP',{nullable:true});num(p.topK,0,100000,'protocol.topK',{integer:true,nullable:true});
+ one(p.thinking,[null,true,false],'protocol.thinking');
+ if(kind==='agent'&&(p.version!=='badgr-agent-case-v1'||!p.framework||['inference-128','runtime-smoke'].includes(p.suite)))throw Error('Invalid agent protocol');
+ if(kind==='performance'&&(p.framework!==null||p.frameworkVersion!==null||!['inference-128','runtime-smoke'].includes(p.suite)))throw Error('Invalid performance protocol');
+}
+export function validateContribution(row,{filename=null}={}){
+ fields(row,['schemaVersion','contributionId','provenance','hardware','model','runtime','memory','results'],'contribution');
+ one(row.schemaVersion,[SCHEMA_VERSION],'schemaVersion');str(row.contributionId,SHA,'contributionId');
+ if(filename!==null&&filename!==row.contributionId+'.json')throw Error('Contribution filename must match its digest');
+ fields(row.provenance,['badgrCommit','evidence','artifactCheck','modelMetadata'],'provenance');
+ str(row.provenance.badgrCommit,COMMIT,'badgrCommit');one(row.provenance.evidence,['completed-guarded-lifecycle'],'evidence');
+ one(row.provenance.artifactCheck,['sha256-verified-by-workflow'],'artifactCheck');one(row.provenance.modelMetadata,['operator-declared-public-revision'],'modelMetadata');
+ const h=row.hardware;
+ fields(h,['kind','platform','architecture','device','deviceMemoryBytes','systemMemoryBytes'],'hardware');
+ one(h.kind,['dedicated-gpu','unified-memory','cpu'],'hardware.kind');one(h.platform,['linux','darwin','win32'],'hardware.platform');one(h.architecture,['x64','arm64','arm','ia32','riscv64'],'hardware.architecture');
+ str(h.device,HARDWARE,'hardware.device');bytes(h.deviceMemoryBytes,'deviceMemoryBytes');bytes(h.systemMemoryBytes,'systemMemoryBytes');
+ if(h.kind!=='dedicated-gpu'&&h.deviceMemoryBytes!==h.systemMemoryBytes)throw Error('Unified/CPU memory is one physical pool');
+ if(h.kind==='unified-memory'&&(!h.device.startsWith('Apple M')||h.platform!=='darwin'))throw Error('Unsupported unified hardware schema');
+ fields(row.model,['repository','revision','quantization','artifactSha256'],'model');
+ str(row.model.repository,REPO,'model.repository');str(row.model.revision,REV,'model.revision');str(row.model.quantization,QUANT,'model.quantization');str(row.model.artifactSha256,SHA,'model.artifactSha256');
+ const r=row.runtime;fields(r,['backend','version','contextTokens','cacheTypeK','cacheTypeV','flashAttention','batchSize','microbatchSize','threads','optimization'],'runtime');
+ one(r.backend,['llama.cpp-cuda','llama.cpp-metal','llama.cpp-cpu'],'runtime.backend');
+ str(r.version,/^b\d{1,9}(?:-[a-f0-9]{7,40})?$/,'runtime.version');small(r.contextTokens,'contextTokens');
+ for(const k of ['cacheTypeK','cacheTypeV'])one(r[k],[null,'f16','f32','bf16','q8_0','q4_0','q4_1','iq4_nl','q5_0','q5_1'],'runtime.'+k);
+ one(r.flashAttention,[null,'on','off','auto'],'flashAttention');for(const k of ['batchSize','microbatchSize','threads'])small(r[k],k,true);
+ one(r.optimization,['none','ngram-static','ngram-dynamic','ngram-cache'],'optimization');
+ if((r.backend==='llama.cpp-cuda'&&h.kind!=='dedicated-gpu')||(r.backend==='llama.cpp-metal'&&h.kind!=='unified-memory')||(r.backend==='llama.cpp-cpu'&&h.kind!=='cpu'))throw Error('Runtime/hardware placement mismatch');
+ const m=row.memory;fields(m,['scope','peakBytes','ceilingBytes','hostReserveBytes','gpuReserveBytes','minHostAvailableBytes','minGpuFreeBytes','samples','samplingIntervalMs'],'memory');
+ one(m.scope,['cuda-process-vram','macos-process-physical-footprint','linux-process-rss-high-water'],'memory.scope');
+ if(m.scope!==({'llama.cpp-cuda':'cuda-process-vram','llama.cpp-metal':'macos-process-physical-footprint','llama.cpp-cpu':'linux-process-rss-high-water'}[r.backend]))throw Error('Memory scope/runtime mismatch');
+ for(const k of ['peakBytes','ceilingBytes','hostReserveBytes','minHostAvailableBytes'])bytes(m[k],k);for(const k of ['gpuReserveBytes','minGpuFreeBytes'])bytes(m[k],k,r.backend!=='llama.cpp-cuda');
+ if(m.peakBytes>m.ceilingBytes||m.peakBytes>h.deviceMemoryBytes||m.minHostAvailableBytes<m.hostReserveBytes)throw Error('Guarded memory evidence outside recorded bounds');
+ if(r.backend==='llama.cpp-cuda'&&(m.gpuReserveBytes===null||m.minGpuFreeBytes===null||m.minGpuFreeBytes<m.gpuReserveBytes))throw Error('Missing or crossed GPU reserve');
+ if(r.backend!=='llama.cpp-cuda'&&(m.gpuReserveBytes!==null||m.minGpuFreeBytes!==null))throw Error('Incorrect dedicated GPU evidence on non-CUDA backend');
+ num(m.samples,3,1e8,'memory.samples',{integer:true});num(m.samplingIntervalMs,50,2000,'memory.samplingIntervalMs',{integer:true});
+ if(!Array.isArray(row.results)||row.results.length<1||row.results.length>8)throw Error('Invalid results count');
+ const seen=new Set();
+ for(const x of row.results){
+  fields(x,['kind','protocol','protocolSha256','comparable','metrics'],'result');
+  one(x.kind,['performance','agent'],'result.kind');one(x.comparable,[true,false],'result.comparable');validateProtocol(x.protocol,x.kind);
+  if(x.protocol.contextTokens!==r.contextTokens||x.protocolSha256!==protocolDigest(x.protocol,row.provenance.badgrCommit))throw Error('Protocol digest/context mismatch');
+  if(seen.has(x.protocolSha256))throw Error('Duplicate matched protocol within contribution');seen.add(x.protocolSha256);
+  if(x.kind==='agent'){
+   if(!x.comparable)throw Error('Unmatched quality results are not publishable');
+   fields(x.metrics,['measured','strictSuccesses','functionalSuccesses','elapsedSeconds'],'agent metrics');
+   num(x.metrics.measured,1,1048576,'measured',{integer:true});for(const k of ['strictSuccesses','functionalSuccesses'])num(x.metrics[k],0,x.metrics.measured,k,{integer:true});
+   if(x.metrics.measured!==x.protocol.samples)throw Error('Quality denominator does not match protocol');
+   num(x.metrics.elapsedSeconds,.001,86400000,'elapsedSeconds');
+  }else{
+   fields(x.metrics,['completed','generationTokensPerSecond','promptTokensPerSecond','ttftMs','endToEndOutputTokensPerSecond'],'performance metrics');
+   num(x.metrics.completed,1,x.protocol.samples,'completed',{integer:true});
+   for(const k of ['generationTokensPerSecond','promptTokensPerSecond','ttftMs','endToEndOutputTokensPerSecond'])metric(x.metrics[k],k);
+   if(x.metrics.generationTokensPerSecond===null&&x.metrics.endToEndOutputTokensPerSecond===null)throw Error('No observed throughput');
+   if(x.comparable&&(x.protocol.version!=='automation-inference-v1'||x.protocol.suite!=='inference-128'||x.metrics.completed!==x.protocol.samples||x.metrics.generationTokensPerSecond===null))throw Error('Invalid matched performance claim');
+  }
+ }
+ if(row.contributionId!==contributionDigest(row))throw Error('Contribution checksum does not match canonical content');
+ return row;
+}

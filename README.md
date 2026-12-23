@@ -192,3 +192,7 @@ Original components remain in the repository: [Badgr Local](docs/badgr-local.md)
 ## License and attribution
 
 Apache-2.0; see [LICENSE](LICENSE). This is an independent fork of the original [Badgr project](https://github.com/AiBadgr/badgr). Original source history and licensing are preserved. The enhanced benchmarking workbench is a separate extension and is not an official release or endorsement from upstream maintainers.
+
+## Community benchmark leaderboard
+
+The community benchmark registry lists measured hardware profiles and reviewed benchmark summaries across models, quantizations, runtime builds and matched workload protocols. Contribute a sanitized JSON summary by pull request using the [contribution guide](public-leaderboard/CONTRIBUTING.md). The static site can be deployed through the GitHub Pages Actions workflow; the live URL will be linked after deployment is verified.

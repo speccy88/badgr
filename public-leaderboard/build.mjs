@@ -1,0 +1,36 @@
+// Builds GitHub Pages from only schema-validated public contribution files.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {validateContribution,MAX_FILE_BYTES,SCHEMA_VERSION} from './schema.mjs';
+const HERE=path.dirname(fileURLToPath(import.meta.url));
+export async function loadContributions(directory=path.join(HERE,'contributions')){
+ const rows=[],entries=await fs.readdir(directory,{withFileTypes:true});
+ if(entries.length>10001)throw Error('Contribution count exceeds bounded registry');
+ for(const e of entries.sort((a,b)=>a.name.localeCompare(b.name))){
+  if(e.name==='.gitkeep'&&e.isFile())continue;
+  if(!e.isFile()||e.isSymbolicLink()||!(/^[a-f0-9]{64}\.json$/.test(e.name)))throw Error('Unexpected contribution file: only digest-named JSON summaries are allowed');
+  const file=path.join(directory,e.name),st=await fs.lstat(file);
+  if(!st.isFile()||st.isSymbolicLink()||st.size>MAX_FILE_BYTES)throw Error('Contribution exceeds regular-file size limit');
+  const raw=await fs.readFile(file,'utf8');let row;try{row=JSON.parse(raw)}catch{throw Error('Malformed contribution JSON');}
+  // Canonical JSON formatting also rejects duplicate keys, concealed overwritten
+  // entries, malformed encodings and whitespace tricks in committed data.
+  if(raw!==JSON.stringify(row,null,2)+'\n')throw Error('Contribution must use canonical 2-space JSON with one trailing newline');
+  validateContribution(row,{filename:e.name});rows.push(row);
+ }
+ return rows;
+}
+export async function buildSite({contributionDirectory=path.join(HERE,'contributions'),outDirectory=path.join(HERE,'dist')}={}){
+ const contributions=await loadContributions(contributionDirectory);
+ const names=['index.html','style.css','app.js','results.json','.nojekyll'];
+ await fs.mkdir(outDirectory,{recursive:true});
+ for(const e of await fs.readdir(outDirectory,{withFileTypes:true}))if(!names.includes(e.name)||!e.isFile()||e.isSymbolicLink())throw Error('Output directory contains unexpected files; use a fresh build directory');
+ for(const name of names.slice(0,3))await fs.copyFile(path.join(HERE,'site',name),path.join(outDirectory,name));
+ await fs.writeFile(path.join(outDirectory,'results.json'),JSON.stringify({schemaVersion:SCHEMA_VERSION,contributions})+'\n');
+ await fs.writeFile(path.join(outDirectory,'.nojekyll'),'');
+ return {contributions:contributions.length,results:contributions.reduce((sum,c)=>sum+c.results.length,0)};
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(path.resolve(process.argv[1])).href){
+ try{const out=process.argv[2]??path.join(HERE,'dist');const report=await buildSite({outDirectory:out});console.log('Validated '+report.contributions+' public contributions / '+report.results+' observations. Static Pages build ready.');}
+ catch(e){console.error('Public leaderboard validation failed: '+e.message);process.exitCode=1;}
+}
