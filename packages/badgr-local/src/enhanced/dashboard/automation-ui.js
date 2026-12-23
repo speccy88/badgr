@@ -67,7 +67,11 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
  function renderSummary(report){
    const target=byId('auto-summary');if(!report)return;
    const list=node('ul');
-   for(const r of report.results??[]){list.append(node('li',display(r.model??r.id)+': '+display(r.status)+(r.reason?' · '+r.reason:'')+(Number.isFinite(r.correctTasksPerMinute)?' · '+r.correctTasksPerMinute.toFixed(2)+' correct tasks/min':Number.isFinite(r.generationTokensPerSecond)?' · '+r.generationTokensPerSecond.toFixed(2)+' tokens/s':'')));}
+   for(const r of report.results??[]){
+     const memory=r.memorySafety,peak=memory?.devicePeakBytes;
+     const guard=memory?' · watchdog: '+(memory.breach?'stopped ('+memory.breach.reason+')':memory.cleanup?.confirmed?'clean exit':'no confirmed clean exit')+(Number.isFinite(peak)?' · peak '+(peak/2**30).toFixed(2)+'/'+(memory.ceilingBytes/2**30).toFixed(2)+' GiB':''):'';
+     list.append(node('li',display(r.model??r.id)+': '+display(r.status)+(r.reason?' · '+r.reason:'')+(Number.isFinite(r.correctTasksPerMinute)?' · '+r.correctTasksPerMinute.toFixed(2)+' correct tasks/min':Number.isFinite(r.generationTokensPerSecond)?' · '+r.generationTokensPerSecond.toFixed(2)+' tokens/s':'')+guard));
+   }
    const winner=report.best;
    target.replaceChildren(node('p',display(report.status)+' · '+humanDate(report.finishedAt??report.startedAt)));
    if(winner)target.append(node('h3','Best measured candidate'),node('p',display(winner.model??winner.id??winner)));

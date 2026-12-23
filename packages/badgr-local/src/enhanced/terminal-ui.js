@@ -226,12 +226,13 @@ export class TerminalUI {
     Number.isFinite(s.generationTokensPerSecond?.median)?'Median native decode: '+s.generationTokensPerSecond.median.toFixed(1)+' tok/s':null,
     Number.isFinite(s.ttftMs?.median)?'Median first response: '+s.ttftMs.median.toFixed(1)+' ms':null,
     Number.isFinite(s.infrastructureFailures)?'Infrastructure failures: '+s.infrastructureFailures:null,
+    p.memorySafety?'Memory watchdog: '+(p.memorySafety.breach?.reason??'no observed breach')+' · peak '+gib(p.memorySafety.devicePeakBytes)+' / ceiling '+gib(p.memorySafety.ceilingBytes):null,
     r.recordCount!==undefined?'Records: '+r.recordCount:null,
     r.sha256?'Archive checksum: '+r.sha256:null,
     r.status?'Cycle status: '+r.status:null,
     r.downloadedBytes!==undefined?'Downloaded: '+gib(r.downloadedBytes):null,
     r.best?'Cycle winner: '+(r.best.model??r.best.id):null,
-    ...(Array.isArray(r.results)?r.results.slice(0,10).map(x=>(x.model??x.id??'model')+': '+(x.status??'recorded')):[])
+    ...(Array.isArray(r.results)?r.results.slice(0,10).map(x=>(x.model??x.id??'model')+': '+(x.status??'recorded')+(x.memorySafety?' · watchdog '+(x.memorySafety.breach?'stopped':'no observed breach')+' · '+gib(x.memorySafety.devicePeakBytes)+' / '+gib(x.memorySafety.ceilingBytes):'')):[])
   ].filter(Boolean);
   this.modal={kind:'detail',title:'Private summary',lines:out.length?out:['No summary fields were reported.']};this.draw();
  }

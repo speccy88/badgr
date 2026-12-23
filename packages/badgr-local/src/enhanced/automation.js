@@ -176,7 +176,7 @@ function resultSummary(store,result){
  const agent=ids.map(id=>store.get(id)).find(r=>r?.kind==='agent'&&r.payload.level==='quick'&&r.payload.kind==='run');
  const perf=ids.map(id=>store.get(id)).find(r=>r?.kind==='performance'&&r.payload.kind==='run');
  const summary=agent?.payload.summary,mode=row?.payload.benchmarkMode??'agent';
- return {benchmarkMode:mode,generationTokensPerSecond:perf?.payload.summary?.generationTokensPerSecond?.median??null,comparable:mode==='inference'?perf?.payload.comparable===true:null,qualityEvaluated:mode==='agent',archiveIds:[...(row?[row.id]:[]),...ids],strictSuccessRate:summary?.strictSuccessRate??null,correctTasksPerMinute:summary?.correctTasksPerMinute??null,measured:mode==='inference'?perf?.payload.summary?.completed??null:summary?.measured??null};
+ return {benchmarkMode:mode,...(row?.payload.memorySafety?{memorySafety:row.payload.memorySafety}:{}),...(row?.payload.optimizationSafety?{optimizationSafety:row.payload.optimizationSafety}:{}),generationTokensPerSecond:perf?.payload.summary?.generationTokensPerSecond?.median??null,comparable:mode==='inference'?perf?.payload.comparable===true:null,qualityEvaluated:mode==='agent',archiveIds:[...(row?[row.id]:[]),...ids],strictSuccessRate:summary?.strictSuccessRate??null,correctTasksPerMinute:summary?.correctTasksPerMinute??null,measured:mode==='inference'?perf?.payload.summary?.completed??null:summary?.measured??null};
 }
 function bestFor(s,scope){
  const candidates=Object.values(s.attempts).filter(a=>a.status==='completed'&&a.scope===scope);
@@ -270,7 +270,12 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp'},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:{gpuLayers:previewed.runtime==='llama.cpp-cpu'?0:p.fitPolicy==='maximum-capacity'?10000:99}}}],benchmark:{contextTokens:p.contextTokens},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:remaining,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}};
      const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
      const run=w.results?.find(x=>x.status==='completed');
-     if(!run)throw Error(w.guardStops?.[0]?.reason??w.stopped??'Benchmark incomplete');
+     if(!run){
+      const interrupted=w.results?.find(x=>x.resultId);
+      const lifecycle=interrupted?store.get(interrupted.resultId)?.payload:null;
+      if(lifecycle){result.archiveIds=[interrupted.resultId,...(lifecycle.reportIds??[])];if(lifecycle.memorySafety)result.memorySafety=lifecycle.memorySafety;if(lifecycle.optimizationSafety)result.optimizationSafety=lifecycle.optimizationSafety;}
+      throw Error(w.guardStops?.[0]?.reason??lifecycle?.failure??w.stopped??'Benchmark incomplete');
+     }
      const metrics=resultSummary(store,run);
      if(!metrics.archiveIds.length||(p.benchmarkMode==='agent'?(!Number.isFinite(metrics.strictSuccessRate)||metrics.measured!==4):metrics.measured!==3))throw Error('Missing complete benchmark archive');
      Object.assign(result,{status:'completed',sha256:fp.sha256,...metrics});
