@@ -1,3 +1,4 @@
+import {inspectResumableHeader,revalidateResumableHeaderSource,inspectResumablePrefixBytes} from './resumable-header.js';
 import {pendingAcquisitions,prioritizeAcquisitions,acquisitionCheck,acquisitionSummary} from './acquisition-policy.js';
 import {prepareAdaptivePolicy,applyAdaptivePolicy} from './adaptive-policy.js';
 import {rankResearchCandidates} from './ai-research.js';
@@ -176,15 +177,29 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
  const managed=path.join(home,'managed-models'),views=[];
  for(const v of variants){
   const sha=v.files?.[0]?.sha256,entry=HASH.test(sha??'')?pending.get(sha):null,own=HASH.test(sha??'')?state.owned[sha]:null;
-  let acquired=null;
+  let acquired=null,admissionVariant=v;
   if(v.source==='huggingface'&&(entry||own)&&settings.allowDownloads&&!settings.localOnly){
    const partial=entry?await resumePrefixBytes({variant:v,bytes:v.weightBytes,sha256:sha},managed):0;
    let owned=false;
    if(own&&!own.deletedAt)owned=await exactOwnedArtifact(v,own,managed);
    if(partial||owned){const resource=owned?resourceBackoff.get(sha):null;const retryAt=resource?.retryAt??entry?.retryAt??null;acquired={reservationKey:reservationKey(v),resumeBytes:partial,owned,retryAt,resourceBackoff:!!(resource&&Date.parse(resource.retryAt)>nowMs),backoff:!!(retryAt&&Date.parse(retryAt)>nowMs),now:nowMs,manual:manualModelId===v.id,force:manualForce===true};}
   }
-  const view=candidateView(v,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker,research,acquired);
-  if(acquired?.resumeBytes>=4)acquired.reserve=!!(view.eligible||/^Outside guarded disk headroom/.test(view.reason??'')||/^No untested compatible configuration/.test(view.reason??'')&&view.configurations?.some(x=>x.eligible));
+  // When a rotated Hub Range probe did not provide complete metadata,
+  // recover only the bounded header of this exact managed partial. The prefix
+  // itself is still unverified; the later full checksum/preflight gates remain.
+  let prefixHeader=null;
+  if(settings.fitPolicy==='maximum-capacity'&&acquired?.resumeBytes>=4&&(v.shape?.metadataComplete!==true||v.shape?.metadataSource==='gguf-resumable-prefix')){
+   prefixHeader=await inspectResumableHeader(v,managed);
+   if(prefixHeader.status==='complete'){
+    admissionVariant={...v,shape:prefixHeader.shape};
+    acquired.prefixHeader={status:'complete',bytesRead:prefixHeader.bytesRead,publisherShaVerified:false,provisional:true,identity:prefixHeader.identity};
+   }else acquired.prefixHeader={status:prefixHeader.status,reason:prefixHeader.reason,bytesRead:prefixHeader.bytesRead??null,publisherShaVerified:false,provisional:true};
+  }
+  const view=candidateView(admissionVariant,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker,research,acquired);
+  if(prefixHeader&&prefixHeader.status!=='complete'){
+   view.eligible=false;view.reason='Exact resumable GGUF header not provisionally complete: '+prefixHeader.reason;
+  }
+  if(acquired?.resumeBytes>=4)acquired.reserve=!!(prefixHeader?.status==='incomplete'||view.eligible||/^Outside guarded disk headroom/.test(view.reason??'')||/^No untested compatible configuration/.test(view.reason??'')&&view.configurations?.some(x=>x.eligible));
   if(acquired?.backoff&&!(acquired.manual&&acquired.force&&acquired.resumeBytes>0&&!acquired.resourceBackoff)){view.eligible=false;view.reason=acquired.resourceBackoff?'Owned artifact waiting for resource stabilization backoff':'Exact partial transfer waiting for normal backoff';}
   views.push(view);
  }
@@ -233,15 +248,7 @@ async function exactOwnedArtifact(v,own,managed){
   return st.isFile()&&!st.isSymbolicLink()&&st.ino===own.ino&&st.dev===own.dev&&st.size===own.size&&st.mtimeMs===own.mtimeMs&&await fsp.realpath(own.file)===expected.output&&within(await fsp.realpath(managed),expected.output);
  }catch{return false;}
 }
-async function resumePrefixBytes(candidate,managed){
- try{
-  const p=await downloadHfGguf({repo:candidate.variant.repo,revision:candidate.variant.revision,filename:candidate.variant.files[0].path,sizeBytes:candidate.bytes,sha256:candidate.sha256,destinationRoot:managed,maxDownloadBytes:candidate.bytes,minDiskBytes:0,resume:true,dryRun:true});
-  const file=path.join(path.dirname(p.output),'.resume-'+candidate.sha256),root=await fsp.realpath(managed);
-  const stat=await fsp.lstat(file);
-  if(!stat.isFile()||stat.isSymbolicLink()||stat.size<4||stat.size>candidate.bytes||await fsp.realpath(file)!==file||!within(root,file))return false;
-  const f=await fsp.open(file,'r');try{const b=Buffer.alloc(4),{bytesRead}=await f.read(b,0,4,0);return bytesRead===4&&b.toString('ascii')==='GGUF'?stat.size:0;}finally{await f.close();}
- }catch{return false;}
-}
+async function resumePrefixBytes(candidate,managed){return inspectResumablePrefixBytes(candidate.variant,managed);}
 async function hasResumePrefix(candidate,managed){return (await resumePrefixBytes(candidate,managed))>0;}
 async function fingerprint(file,signal){
  const st=await fsp.lstat(file);if(!st.isFile()||st.isSymbolicLink())throw Error('Model is not a regular local file');
@@ -398,7 +405,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    for(const c of selected){
     if(deadline.aborted||dispatched>=p.maxCandidates)break;
     let key=null,fp,file,resumeOverride=false,choice=null,attemptScope=previewed.scope;
-    const result={id:c.id,model:c.model,selection:c.selection,fitPolicy:p.fitPolicy,...(policyLanes.has(c)?{policyLane:policyLanes.get(c)}:{}),status:'skipped'};
+    const result={id:c.id,model:c.model,selection:c.selection,fitPolicy:p.fitPolicy,...(c.acquired?.prefixHeader?{provisionalHeader:{source:'managed-resumable-prefix',status:c.acquired.prefixHeader.status,bytesRead:c.acquired.prefixHeader.bytesRead,publisherShaVerified:false}}:{}),...(policyLanes.has(c)?{policyLane:policyLanes.get(c)}:{}),status:'skipped'};
     try{
      if(c.installed){
       file=await fsp.realpath(c.variant.files[0].path);if(!rootsFor(p,home).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');
@@ -421,6 +428,9 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        result.reason='Verified resumable prefix no longer available';base.results.push(result);continue;
       }
       if(acquisitions>=p.maxCandidates){result.reason='Cycle acquisition budget exhausted';base.results.push(result);continue;}
+      if(c.variant.shape?.metadataSource==='gguf-resumable-prefix'&&!await revalidateResumableHeaderSource(c.variant,managed,c.acquired?.prefixHeader?.identity)){
+       result.reason='Provisional resumable header source changed; rediscover before transfer';base.results.push(result);continue;
+      }
       const livePrefix=await resumePrefixBytes(c,managed)||0;
       const diskFree=await managedFreeBytes(home,deps,previewed.hardware.disk?.freeBytes);
       const ownedNow=c.acquired?.owned===true&&await exactOwnedArtifact(c.variant,s.owned[c.sha256],managed);

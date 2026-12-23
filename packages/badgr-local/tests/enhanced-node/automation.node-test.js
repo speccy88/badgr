@@ -393,3 +393,27 @@ test('one extra guarded owned CUDA attempt after archived global-only swap breac
  const second=await runAutomation({home,store,deps,now,force:true});assert.equal(second.status,'partial-or-blocked');assert.equal(second.results[0].retryKind,'global-swap-only-second-attempt');assert.equal(calls,2);assert.equal(transfers,1);
  t.value+=3600000;await runAutomation({home,store,deps,now,force:true});assert.equal(calls,2);assert.ok(fs.existsSync(output));
 }));
+
+test('rotated remote catalog incomplete GGUF shape recovers from exact partial header and fully verifies pinned transfer before mock benchmark',()=>exchange(async(home,store)=>{
+ const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b},u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b};
+ const str=x=>{const b=Buffer.from(x);return Buffer.concat([u64(b.length),b]);};
+ const fields=[['general.architecture','llama'],['llama.block_count',4],['llama.embedding_length',256],['llama.attention.head_count',4],['llama.attention.head_count_kv',2],['llama.attention.key_length',64],['llama.attention.value_length',64],['llama.context_length',8192],['llama.vocab_size',256]];
+ const header=Buffer.concat([Buffer.from('GGUF'),u32(3),u64(1),u64(fields.length),...fields.flatMap(([k,v])=>[str(k),u32(typeof v==='string'?8:4),typeof v==='string'?str(v):u32(v)])]);
+ const full=Buffer.concat([header,Buffer.alloc(1024)]),sha=hash(full),prefixSize=header.length+16;
+ const a={...model('a',full),shape:{architecture:'llama',layers:4,hiddenSize:256,attentionHeads:4,kvHeads:2,keyHeadDim:64,valueHeadDim:64,contextLength:8192,vocabSize:256,metadataComplete:false,metadataSource:'gguf-header'}};
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.01,researchMode:'off'}});
+ const {deps,counters}=fixtureDeps(store,[a]);let requests=0;
+ deps.download=async o=>{
+  requests++;assert.equal(o.sha256,sha);
+  if(requests===1){const d=await downloadHfGguf({...o,dryRun:true});mkdirSync(dirname(d.output),{recursive:true});writeFileSync(join(dirname(d.output),'.resume-'+sha),full.subarray(0,prefixSize));throw Object.assign(Error('Download cancelled or timed out'),{downloadedBytes:prefixSize,partialPreserved:true});}
+  return downloadHfGguf({...o,fetchImpl:async(_url,opts)=>{assert.equal(opts.headers.range,'bytes='+prefixSize+'-');return new Response(full.subarray(prefixSize),{status:206,headers:{'content-range':'bytes '+prefixSize+'-'+(full.length-1)+'/'+full.length,'content-length':String(full.length-prefixSize)}})}});
+ };
+ const t={value:Date.now()},now=()=>t.value;
+ const first=await runAutomation({home,store,deps,now});assert.equal(first.status,'partial-or-blocked');assert.equal(requests,1);
+ configureAutomation({home,updates:{fitPolicy:'maximum-capacity',researchMode:'balanced',maxResearchConfigs:1}});
+ deps.discover=async()=>({variants:[model('b',buffers.b)],errors:[],incomplete:false});deps.researchHelp=async()=> '--n-gpu-layers N';
+ t.value+=3600000;
+ const preview=await runAutomation({home,store,deps,now,dryRun:true,force:true});
+ const recovered=preview.candidates.find(c=>c.id==='a');assert.ok(recovered?.eligible,recovered?.reason);assert.equal(recovered.variant.shape.metadataSource,'gguf-resumable-prefix');assert.equal(recovered.variant.shape.metadataComplete,true);assert.equal(recovered.acquired.prefixHeader.publisherShaVerified,false);assert.equal(recovered.acquired.prefixHeader.provisional,true);
+ const resumed=await runAutomation({home,store,deps,now,force:true});assert.equal(resumed.status,'completed');assert.equal(resumed.results[0].id,'a');assert.equal(resumed.results[0].resumedBytes,prefixSize);assert.equal(counters().executions,1);assert.equal(requests,2);
+}));

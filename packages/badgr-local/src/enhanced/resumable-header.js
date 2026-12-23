@@ -1,0 +1,88 @@
+// Read-only bounded GGUF metadata recovery from a known immutable acquisition.
+// The partial remains unverified publisher data until final full SHA-256.
+import fs from 'node:fs/promises';
+import {constants} from 'node:fs';
+import path from 'node:path';
+import {downloadHfGguf} from './hf-download.js';
+import {parseGgufBuffer,fromGguf} from './gguf.js';
+const MIB=2**20,MAX=64*MIB;
+const positive=x=>Number.isSafeInteger(x)&&x>0;
+const fields=['architecture','layers','hiddenSize','attentionHeads','kvHeads','keyHeadDim','valueHeadDim','contextLength','vocabSize','slidingWindow','slidingWindowPattern','experts','activeExperts'];
+const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
+const safeFile=(st,uid,max)=>st.isFile()&&!st.isSymbolicLink()&&st.uid===uid&&st.nlink===1&&st.size>=4&&st.size<=max;
+function result(status,reason,other={}){return {status,reason,publisherShaVerified:false,provisional:true,...other};}
+async function locate(variant,managed){
+ if(typeof process.getuid!=='function'||!constants.O_NOFOLLOW)throw Error('No secure no-follow prefix inspection on this platform');
+ const uid=process.getuid(),f=variant.files?.[0],sha=f?.sha256;
+ if(variant.source!=='huggingface'||variant.gated===true||variant.private===true||variant.format!=='gguf'||variant.complete!==true||variant.files?.length!==1||!positive(variant.weightBytes)||f.sizeBytes!==variant.weightBytes||!(/^[a-f0-9]{64}$/i.test(sha??'')))throw Error('Not an exact public immutable single-file GGUF descriptor');
+ const managedStat=await fs.lstat(managed);
+ if(!managedStat.isDirectory()||managedStat.isSymbolicLink()||managedStat.uid!==uid||(managedStat.mode&0o022)!==0)throw Error('Managed root is not an owned real directory');
+ const root=await fs.realpath(managed);
+ const plan=await downloadHfGguf({repo:variant.repo,revision:variant.revision,filename:f.path,sizeBytes:variant.weightBytes,sha256:sha,destinationRoot:managed,maxDownloadBytes:variant.weightBytes,minDiskBytes:0,resume:true,dryRun:true});
+ const directory=path.dirname(plan.output),target=path.join(directory,'.resume-'+sha.toLowerCase()),relative=path.relative(root,directory);
+ if(!relative||relative.startsWith('..')||path.isAbsolute(relative))throw Error('Prefix outside managed root');
+ let current=root;
+ for(const child of relative.split(path.sep)){
+  current=path.join(current,child);
+  const st=await fs.lstat(current);
+  if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==uid||(st.mode&0o022)!==0||await fs.realpath(current)!==current)throw Error('Prefix parent directory is not an owned canonical directory');
+ }
+ try{await fs.lstat(path.join(directory,'.download.lock'));throw Error('Partial acquisition is active or locked');}catch(e){if(e.code!=='ENOENT')throw e;}
+ const stat=await fs.lstat(target);
+ if(!safeFile(stat,uid,variant.weightBytes)||await fs.realpath(target)!==target)throw Error('Prefix is not a single-link owned canonical regular file');
+ return {target,stat,uid};
+}
+function identity(st){return {dev:st.dev,ino:st.ino,size:st.size,mtimeMs:st.mtimeMs,ctimeMs:st.ctimeMs};}
+/** Return only structurally verified prefix length; never invent an owned
+ * prefix from a path outside the immutable acquisition descriptor. */
+export async function inspectResumablePrefixBytes(variant,managed){
+ let h;
+ try{
+  const found=await locate(variant,managed);
+  h=await fs.open(found.target,constants.O_RDONLY|constants.O_NOFOLLOW);
+  const st=await h.stat();if(!safeFile(st,found.uid,variant.weightBytes)||!same(st,found.stat))return 0;
+  const b=Buffer.alloc(4),read=await h.read(b,0,4,0);
+  const after=await locate(variant,managed);
+  return read.bytesRead===4&&b.toString('ascii')==='GGUF'&&same(await h.stat(),st)&&same(after.stat,st)?st.size:0;
+ }catch{return 0;}
+ finally{await h?.close().catch(()=>{});}
+}
+/** Before network acquisition, confirm the provisional source is still the same
+ * exact owned regular inode. No unrelated paths or model content are opened. */
+export async function revalidateResumableHeaderSource(variant,managed,observed){
+ try{const found=await locate(variant,managed);return !!observed&&same(found.stat,observed);}
+ catch{return false;}
+}
+export async function inspectResumableHeader(variant,managed,{maxBytes=MAX}={}){
+ if(!Number.isSafeInteger(maxBytes)||maxBytes<24||maxBytes>MAX)throw Error('Invalid prefix header read budget');
+ let handle;
+ try{
+  const found=await locate(variant,managed);
+  handle=await fs.open(found.target,constants.O_RDONLY|constants.O_NOFOLLOW);
+  const opened=await handle.stat();
+  if(!safeFile(opened,found.uid,variant.weightBytes)||!same(opened,found.stat))return result('blocked','prefix-identity-changed');
+  if(opened.size<24)return result('incomplete','prefix-header-truncated',{bytesRead:opened.size});
+  const limit=Math.min(opened.size,maxBytes),sizes=[4*MIB,16*MIB,MAX].map(n=>Math.min(n,limit)).filter((x,i,a)=>a.indexOf(x)===i);
+  let parsed=null,bytesRead=0,buffer=Buffer.alloc(0);
+  for(const size of sizes){
+   // Grow only to the needed bounded size; reuse already read prefix bytes.
+   const next=Buffer.alloc(size);buffer.copy(next);buffer=next;
+   while(bytesRead<size){const r=await handle.read(buffer,bytesRead,size-bytesRead,bytesRead);if(!r.bytesRead)break;bytesRead+=r.bytesRead;}
+   if(bytesRead!==size)return result('blocked','prefix-read-truncated');
+   try{parsed=parseGgufBuffer(buffer);}
+   catch{return result('blocked','invalid-gguf-header',{bytesRead});}
+   if(parsed.complete)break;
+   if(!/outside bounded header/.test(parsed.warning??''))return result('blocked','invalid-gguf-header',{bytesRead});
+  }
+  const after=await handle.stat(),pathAfter=await locate(variant,managed);
+  if(!same(after,opened)||!same(pathAfter.stat,opened))return result('blocked','prefix-identity-changed');
+  if(!parsed?.complete)return result('incomplete','bounded-header-incomplete',{bytesRead,prefixBytes:opened.size});
+  if(parsed.tensors<1||Number(parsed.kv['split.count']??1)!==1)return result('blocked','not-single-file-gguf',{bytesRead});
+  const shape=fromGguf(parsed);
+  if(typeof shape.architecture!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(shape.architecture)||!positive(shape.layers)||!positive(shape.contextLength)||!positive(shape.vocabSize))return result('incomplete','required-header-shape-unavailable',{bytesRead});
+  const conflicts=fields.filter(k=>variant.shape?.[k]!=null&&shape[k]!=null&&JSON.stringify(variant.shape[k])!==JSON.stringify(shape[k]));
+  if(conflicts.length)return result('blocked','pinned-header-shape-conflict',{bytesRead,conflicts});
+  return result('complete',null,{bytesRead,prefixBytes:opened.size,identity:identity(opened),shape:{...shape,metadataSource:'gguf-resumable-prefix',metadataComplete:true,metadataTrust:'provisional-unverified-prefix'}});
+ }catch{return result('blocked','prefix-not-owned-canonical-regular-file');}
+ finally{await handle?.close().catch(()=>{});}
+}
