@@ -1,3 +1,5 @@
+import {selectCoverageReuse,reserveCoverageReuse,settleCoverageReuse} from './coverage-reuse-queue.js';
+import {verifyRunnerSource} from './coverage-finalization.js';
 import {stagedEnabled,queueIdentity,stagedQueue,protectsArtifact,enqueuePromotion,finishPromotion,nextStageCell,reserveStageCell,settleStageCell} from './staged-study.js';
 import {exactStat,metadataIdentity,sameMetadata,canonicalPathEqual,normalWindowsPath} from './file-identity.js';
 import {hostLoadEvidence,applyHostLoadRanking,preserveHostLoadOrder} from './host-load-ranking.js';
@@ -634,6 +636,41 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,policyLane:result.policyLane,selection:c.selection,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,resourceDeferred:result.resourceDeferral?.runtimeStarted===false,archiveIds:result.archiveIds??prior?.archiveIds,...(result.resourceDeferral?{resourceDeferral:result.resourceDeferral}:{}),partialPreserved:result.partialPreserved===true,...(result.partialPreserved===true&&!c.installed?{pendingVariant:c.variant}:{}),finishedAt:nowISO(now),retryAt:new Date(now()+(result.resourceDeferral?Math.max(.25,Math.min(p.intervalHours,2**Math.min(attempt,5))):Math.min(p.intervalHours,2**Math.min(attempt,5)))*HOUR).toISOString()};save();}}
     }
     base.results.push(result);
+   }
+   // Optional local reuse runs after ordinary admission. Never acquire for coverage
+   // or extend retention. An exact cohort is reverified after guarded model load.
+   if(!manual&&!study&&p.domainStudy&&p.domainResume&&!deadline.aborted){
+    // Reconcile interrupted reservations before choosing any new cohort.
+    for(const [cohort,r] of Object.entries(s.coverageReuse??{}))if(r.pending){
+     const previous=store.findLatestScheduledAutomation(r.pending);
+     settleCoverageReuse(s,cohort,{now:now(),lifecycle:previous,store,executed:previous?1:undefined});save();
+    }
+    const remaining=Math.max(0,p.maxRunMinutes*60000-(now()-started));
+    const retained=sha=>p.retention==='keep-all'||(p.retention==='keep-best'&&bestCurrent()?.sha256===sha)?true:
+     protectsArtifact(queue,sha)&&queue.active?.stage!=='blocked-cleanup'&&!queue.active?.pending&&queue.active.expiresAt>now()?queue.active.expiresAt:false;
+    if(remaining>=45000&&!Object.values(s.coverageReuse??{}).some(r=>r.status==='unknown-cleanup')&&Object.keys(s.coverageReuse??{}).length<1000){
+     const sourceProof=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});
+     const choice=await selectCoverageReuse({settings:p,state:s,store,candidates:previewed.candidates,scope:previewed.scope,hardware:previewed.hardware,runtime:previewed.runtime,sourceProof,configurations:configFor,retained,verifyOwned:(c,entry)=>exactOwnedArtifact(c.variant,entry,managed),now:now(),remainingMs:remaining});
+     if(choice&&choice.budgetMs>=45000&&!deadline.aborted){
+      const key=reserveCoverageReuse(s,choice,now());save();
+      let lifecycle=null,executed;
+      try{
+       const approvedImage=image??await (deps.sandboxChoice??sandboxChoice)(p);
+       if(!approvedImage)executed=0;
+       else{
+        // Use only the retained canonical managed file; no downloader invocation.
+        const c=choice.candidate,budgetMs=Math.min(choice.budgetMs,Math.max(0,p.maxRunMinutes*60000-(now()-started)),choice.expires-now());
+        if(budgetMs<45000||deadline.aborted||!await exactOwnedArtifact(c.variant,choice.entry,managed))executed=0;
+        else{
+         const w=await (deps.execute??runScheduledWorkflow)({config:{enabled:true,automationIdentity:key,profile:{id:'coverage-'+key},coverageOnly:true,coverageExpectedCohort:choice.cohortId,benchmarkMode:'agent',fitPolicy:p.fitPolicy,modelRoots:await rootsFor(p,home),sandboxImage:approvedImage,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:c.sha256,revision:c.variant.revision,modelPath:choice.entry.file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},config:choice.launchConfig}}],benchmark:{contextTokens:choice.manifest.budget.context,maxTokens:choice.manifest.budget.maxTokens,taskTimeoutMs:choice.manifest.budget.timeoutMs,requestTimeoutMs:choice.manifest.budget.requestTimeoutMs},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},domainStudy:{enabled:true,resume:true,tier:p.domainTier,maxCases:p.domainTier==='professional'?p.professionalCases:p.domainCases,maxDurationMs:p.domainMinutes*60000},limits:{maxCandidates:1,maxRuntimeMs:budgetMs,maxJobMs:budgetMs,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}},home,store,signal:deadline,dryRun:false});
+         executed=w.executed;const id=w.results?.find(r=>r.resultId)?.resultId;lifecycle=id?store.get(id):null;
+        }
+       }
+      }catch{lifecycle=store.findLatestScheduledAutomation(key);}
+      const settled=settleCoverageReuse(s,choice.cohortId,{now:now(),lifecycle,store,executed});save();
+      base.coverageReuse={status:settled?.status??'blocked',priorMeasured:choice.known,expected:choice.expected,lifecycleId:lifecycle?.id??null};
+     }
+    }
    }
    if(staged&&queue.active&&!queue.active.pending&&!deadline.aborted){
     const a=queue.active,remaining=Math.max(0,p.maxRunMinutes*60000-(now()-started));

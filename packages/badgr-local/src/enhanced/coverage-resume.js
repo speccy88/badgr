@@ -47,7 +47,7 @@ async function engineHash({load,backend,signal}){
  for(const n of names)libraries.push({name:path.basename(n),sha256:await lockedHash(n,{signal})});
  return {executable:digest,libraries};
 }
-function hardwareProfile(h,kind){
+export function hardwareProfile(h,kind){
  if(!h||h.source!=='detected'||typeof h.platform!=='string'||typeof h.release!=='string'||typeof h.architecture!=='string'||typeof h.cpu?.model!=='string'||!Number.isInteger(h.cpu.logicalCores)||!Number.isFinite(h.memory?.totalBytes)||typeof h.memory.unified!=='boolean'||!Array.isArray(h.gpus)||typeof h.runtimes?.[kind]?.version!=='string')throw Error('Incomplete hardware/build evidence');
  const gpus=h.gpus.map(g=>({name:g.name??null,vendor:g.vendor??null,totalBytes:g.totalBytes??null,cores:g.cores??null,driverVersion:g.driverVersion??null,pcieGeneration:g.pcieGeneration??null,pcieWidth:g.pcieWidth??null,unified:g.unified??null}));
  if(kind==='llama.cpp-cuda'&&!gpus.some(g=>g.vendor==='nvidia'&&typeof g.driverVersion==='string'&&Number.isFinite(g.totalBytes)&&Number.isFinite(g.pcieGeneration)&&Number.isFinite(g.pcieWidth)))throw Error('Incomplete CUDA hardware evidence');

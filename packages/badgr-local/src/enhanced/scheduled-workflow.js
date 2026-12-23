@@ -257,6 +257,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   }
  }
  const mode=config.benchmarkMode??'agent';if(!['agent','inference'].includes(mode))throw Error('Invalid benchmark mode');
+ if(config.coverageExpectedCohort!==undefined&&(!config.coverageOnly||!isHash(config.coverageExpectedCohort)))throw Error('Invalid expected coverage cohort');
  if(config.coverageOnly===true&&(!s.domainStudy||!s.domainResume||mode!=='agent'||s.study))throw Error('Coverage-only reuse requires opt-in exact agent coverage');
  if(s.study?.kind==='sampling'&&mode!=='agent')throw Error('Taguchi sampling study requires the agent quality workload');
  const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:s.study?.workload??(mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null};
@@ -360,6 +361,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     stage='coverage-only';
     const domainProtocol=s.domainTier==='professional'?PROFESSIONAL_PROTOCOL:DOMAIN_PROTOCOL,domainBudget={...budget,maxTokens:Math.max(budget.maxTokens,768)};
     const identity=await coverageIdentity({protocol:domainProtocol,candidate:c,hardware:p.hardware,launchConfig,load,backend,sandbox:p.sandbox,budget:domainBudget,adapter,home,signal:watchdog.signal});
+    if(config.coverageExpectedCohort&&config.coverageExpectedCohort!==identity.cohortId)throw Error('Unmatched exact-cohort coverage reuse');
     const history=recoverCoverage({store,identity});
     if(!history.known.size)throw Error('Coverage-only reuse requires earlier verified exact-cohort observations');
     const remaining=Math.floor(Math.min(s.domainMaxMs,maxRunMs-(now()-start)-15000));
