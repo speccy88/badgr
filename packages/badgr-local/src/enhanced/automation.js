@@ -422,7 +422,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       return [{synthetic:true,matched:true,completed:true,repo:c.variant.repo,generationTokensPerSecond:a.generationTokensPerSecond,strictSuccessRate:a.strictSuccessRate,correctTasksPerMinute:a.correctTasksPerMinute}];
      }).slice(-32);
      const advise=deps.rankResearch??rankResearchCandidates;
-     const response=await advise({candidates:eligible,observations,enabled:true,model:p.aiModel,strategy:p.fitPolicy,signal:deadline,timeoutMs:15000,maxOutputTokens:768});
+     const response=await advise({candidates:eligible,observations,enabled:true,enrichPublicEvaluations:true,model:p.aiModel,strategy:p.fitPolicy,signal:deadline,timeoutMs:15000,maxOutputTokens:768});
      const order=response?.candidates,decision=response?.decision;
      const exact=Array.isArray(order)&&order.length===eligible.length&&new Set(order).size===eligible.length&&order.every(c=>eligible.includes(c));
      if(!exact||!decision||!['openai-responses','deterministic-fallback'].includes(decision.source))throw Error('Invalid adviser result');

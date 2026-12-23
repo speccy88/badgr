@@ -14,3 +14,36 @@ The automatic cycle is still full-residency, bounded, and fail closed. New candi
 `exactGuardedFitReview` reviews **only** independently verified identical artifact SHA, runtime binary SHA/version, hardware fingerprint, and exact launch configuration (including context), with at least two independent completed lifecycle reports and full CUDA residency, successful cleanup, no memory breach, host swap pressure, or reserve violation. It returns an observed sampled peak and conservative padded diagnostic, never an admission override. It does not assume an old memory measurement applies to a new context, cache type, executable, hardware setting, quantization, or benchmark. The current strict GPU watchdog and fit reserves remain mandatory. The prior max-capacity model is not automatically admitted from an old peak.
 
 Tests: `node --test packages/badgr-local/tests/enhanced-node/exploration.node-test.js`; the existing automation and discovery suites should pass unchanged apart from the renamed screening-policy version.
+
+### Public quality hints and diversity (advisory only)
+
+The optional hosted adviser receives at most sixteen already eligible immutable
+public candidates. Exact artifact SHA aliases are deduplicated for that request;
+one representative per single declared base-model/repository is offered first,
+then alternative quantizations round-robin. This changes the adviser shortlist,
+not deterministic discovery/admission, retention, memory or disk policy. Acquired,
+resumed, installed, blocked and ineligible slots are not reordered. A failed or
+unavailable adviser still returns the original candidate order.
+
+Size, popularity and declared tool/reasoning/chat-template capabilities are not
+quality measurements. Missing declarations are unknown. The adviser prioritizes
+matched local strict task success and useful task throughput, considering model
+capacity only as a feasibility hint. Hub structured `model-index` (including
+already fetched declared-base metadata) and `evalResults` supply bounded hints
+for known reasoning, coding, instruction and agent benchmarks. Each hint carries
+public repo/revision, source format, candidate/base subject, metric, raw score,
+and available recognized config/split and dataset revision. Neither publisher
+claims nor raw scores of unknown normalization are validated for the quantized
+artifact or comparable with Badgr's tasks. No prose, notes, external URLs,
+verification tokens, prompt traces, usernames or private paths are copied.
+
+At most four distinct shortlist repositories lacking direct evidence get an
+additional pinned HF model-info expansion per adviser request: parallel,
+2.5-second timeout each, 256 KiB per response, no credentials/retries/redirects.
+Missing, private, gated, mismatched-revision, unrecognized or unavailable
+metadata remains unknown. No model weights are retrieved. No public score is a
+hard admission gate, local result, or proof of ability. Further public-source
+protocol information is documented by Hugging Face:
+[model cards](https://huggingface.co/docs/hub/model-cards#evaluation-results),
+[eval results](https://huggingface.co/docs/hub/eval-results), and
+[leaderboard data](https://huggingface.co/docs/hub/en/leaderboard-data-guide).

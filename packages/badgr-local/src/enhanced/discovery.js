@@ -2,6 +2,7 @@
  * HF Hub API and local cache support; custom providers supply normalized rows.
  */
 import fs from 'node:fs/promises';
+import {publicEvaluationHints,sanitizePublicEvaluations,singlePublicBase} from './public-evaluation.js';
 import path from 'node:path';
 import {readGgufMetadata,parseGgufBuffer,fromGguf,fromConfig} from './gguf.js';
 const HUB='https://huggingface.co';
@@ -120,16 +121,19 @@ export async function discoverHfRepo(repo,opts={}){
  if(!info.gated&&!info.private&&opts.enrich!==false&&files.some(f=>(f.path??f.rfilename)==='config.json')){
    try{config=(await getJSON(HUB+'/'+id+'/raw/'+encodeURIComponent(rev)+'/config.json',{...opts,maxBytes:1024*1024})).data;}catch{/* unknown shape remains unknown */}
  }
- const base=baseOf(info);
+ const base=singlePublicBase(baseOf(info));
+ let qualityHints=publicEvaluationHints(info,{repo});
  // Optional source-config read when GGUF repo omitted architecture shape. No model repository code.
  if(!config&&opts.enrichBaseConfig===true&&typeof base==='string'&&REPO.test(base)&&!info.private&&!info.gated){
   try{const bi=(await getJSON(HUB+'/api/models/'+encodedRepo(base),opts)).data;
     if(SAFE_SHA.test(bi?.sha??'')&&!bi.private&&!bi.gated){
+      qualityHints=[...qualityHints,...publicEvaluationHints(bi,{repo:base,subject:'declared-base'})];
       config=(await getJSON(HUB+'/'+encodedRepo(base)+'/raw/'+bi.sha+'/config.json',{...opts,maxBytes:1024*1024})).data;
       config={...config,_metadataSource:'base-model-config@'+bi.sha};
     }
   }catch{/* unknown */}
  }
+ qualityHints=sanitizePublicEvaluations(qualityHints,{repo,baseModel:base});
  const shape=shapeFromHub(info,config);if(config?._metadataSource)shape.metadataSource=config._metadataSource;
  const variants=groupWeightFiles(files,{repo,config:config??info.config,tags:info.tags,treeComplete});
  const enriched=[];let headerProbes=0;
@@ -145,11 +149,11 @@ export async function discoverHfRepo(repo,opts={}){
   }
   enriched.push({...v,shape:vshape});
  }
- return {repo,revision,source:'huggingface',baseModel:baseOf(info),publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
+ return {repo,revision,source:'huggingface',publicEvaluationHints:qualityHints,baseModel:baseOf(info),publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
   createdAt:info.createdAt??null,modifiedAt:info.lastModified??null,downloads:info.downloads??null,likes:info.likes??null,gated:!!info.gated,private:!!info.private,pipeline:info.pipeline_tag??null,
   totalParameters:shape.totalParameters,activeParameters:null,toolCalling:info.tags?.some(t=>/^(tool-calling|function-calling)$/.test(t))?'declared':null,
   reasoning:info.tags?.includes('reasoning')?'declared':null,multimodal:/image-text|any-to-any|audio-text/.test(info.pipeline_tag??'')?'declared':null,chatTemplate:info.gguf?.chat_template?'declared':null,
-  treeComplete,shape,variants:enriched.map(v=>({...v,repo,revision,baseModel:baseOf(info),publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
+  treeComplete,shape,variants:enriched.map(v=>({...v,repo,revision,publicEvaluationHints:qualityHints,baseModel:baseOf(info),publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
     createdAt:info.createdAt??null,modifiedAt:info.lastModified??null,downloads:info.downloads??null,likes:info.likes??null,pipeline:info.pipeline_tag??null,
     totalParameters:shape.totalParameters,activeParameters:null,toolCalling:info.tags?.some(t=>/^(tool-calling|function-calling)$/.test(t))?'declared':null,
     reasoning:info.tags?.includes('reasoning')?'declared':null,multimodal:/image-text|any-to-any|audio-text/.test(info.pipeline_tag??'')?'declared':null,

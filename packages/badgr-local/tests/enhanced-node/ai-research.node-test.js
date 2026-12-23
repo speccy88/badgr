@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {rankResearchCandidates,requestResearchJson} from '../../src/enhanced/ai-research.js';
 const hash='a'.repeat(64), rev='b'.repeat(40);
-const c=(id,extra={})=>({id,eligible:true,source:'huggingface',model:'example/'+id,quantization:'Q4_K_M',bytes:4e9,sha256:hash,variant:{repo:'example/'+id,revision:rev,totalParameters:8e9},fit:{requiredBytes:6e9,usableBytes:8e9},selection:{capacityScore:9},...extra});
+const c=(id,extra={})=>({id,eligible:true,source:'huggingface',model:'example/'+id,quantization:'Q4_K_M',bytes:4e9,sha256:createHash('sha256').update(id).digest('hex'),variant:{repo:'example/'+id,revision:rev,totalParameters:8e9},fit:{requiredBytes:6e9,usableBytes:8e9},selection:{capacityScore:9},...extra});
 const response=(selected,extra={})=>new Response(JSON.stringify({status:'completed',model:'test-model-real',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:JSON.stringify({selected})}]}],usage:{input_tokens:240,output_tokens:60,total_tokens:300},...extra}));
 const row=token=>({token,reason:'quality_potential',action:'benchmark'});
 const opts={model:'test-model',apiKey:'dummy-test-key',enabled:true};
@@ -69,4 +70,19 @@ test('keyfile must be an absolute regular 0600 file, owned by caller, not symlin
   if(original===undefined)delete process.env.BADGR_OPENAI_KEY_FILE;else process.env.BADGR_OPENAI_KEY_FILE=original;
   await fs.rm(dir,{recursive:true,force:true});
  }
+});
+test('bounded family-diverse shortlist skips exact artifact aliases, keeps eligible diversity and sanitized public hints',async()=>{
+ const repeated=Array.from({length:20},(_,i)=>c('quant-'+i,{variant:{repo:'publisher/quant-'+i,revision:rev,baseModel:'base/shared'}}));
+ const duplicate={...c('alias'),sha256:repeated[0].sha256};
+ const unique=c('unique',{variant:{repo:'other/unique',revision:rev,baseModel:'base/unique',toolCalling:'declared',publicEvaluationHints:[{repo:'base/unique',revision:rev,subject:'declared-base',source:'hf-model-index',benchmark:'mmlu',metric:'accuracy',value:72,config:'test',raw:'PRIVATE_PROSE',matchedLocal:true}]}});
+ const original=[...repeated,duplicate,unique];
+ const out=await rankResearchCandidates({...opts,candidates:original,fetchImpl:async(_url,request)=>{const b=JSON.parse(request.body),input=JSON.parse(b.input);assert.equal(input.candidates.length,16);assert.equal(input.candidates[0].repo,'publisher/quant-0');assert.equal(input.candidates[1].repo,'other/unique');assert.equal(input.candidates[1].publicEvaluations[0].matchedLocal,false);assert.equal(input.candidates[1].toolCallingDeclared,true);assert.ok(!request.body.includes('PRIVATE_PROSE'));assert.ok(!input.candidates.some(x=>x.repo==='example/alias'));assert.ok(b.instructions.includes('capacity is a feasibility/utilization hint'));return response([row('c2')]);}});
+ assert.equal(out.candidates[0],unique);assert.equal(out.candidates.length,original.length);assert.equal(new Set(out.candidates).size,original.length);assert.ok(out.candidates.includes(duplicate));
+});
+
+test('public metadata probes cap at four; acquired, installed and blocked priority rows remain untouched',async()=>{
+ const owned=c('owned',{acquired:{owned:true}}),resume=c('resume',{acquired:{resumeBytes:23}}),installed=c('installed',{installed:true}),blocked=c('blocked',{eligible:false});
+ const pool=[owned,resume,installed,blocked,...Array.from({length:12},(_,i)=>c('other-'+i))];let probes=0;
+ const out=await rankResearchCandidates({...opts,candidates:pool,enrichPublicEvaluations:true,metadataFetchImpl:async()=>{probes++;return new Response('{}')},fetchImpl:async(_u,req)=>{const x=JSON.parse(JSON.parse(req.body).input);assert.equal(x.candidates.length,12);assert.ok(x.candidates.every(c=>c.toolCallingDeclared===undefined));return response([row('c2')]);}});
+ assert.equal(probes,4);assert.deepEqual(out.candidates.slice(0,4),pool.slice(0,4));assert.equal(out.candidates[4],pool[5]);
 });
