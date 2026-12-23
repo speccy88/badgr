@@ -10,6 +10,7 @@ import {openStore,envelope} from '../../src/enhanced/store.js';
 import {configureAutomation,getAutomationStatus,previewAutomation,runAutomation,watchAutomation} from '../../src/enhanced/automation.js';
 import {enhancedCli} from '../../src/enhanced/cli.js';
 const hw={platform:'linux',architecture:'x64',cpu:{model:'Synthetic CPU'},memory:{totalBytes:16*2**30,availableBytes:12*2**30},gpus:[],runtimes:{'llama.cpp-cpu':{available:true,version:'fixture-v1',cpu:true}},disk:{freeBytes:100*2**30}};
+const why=r=>JSON.stringify({status:r?.status,reason:r?.reason,results:r?.results?.map(x=>({id:x.id,status:x.status,reason:x.reason}))});
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const model=(name,buffer,file=null)=>({id:name,repo:'fixture/'+name,revision:'a'.repeat(40),source:file?'local':'huggingface',installed:!!file,format:'gguf',complete:true,weightBytes:buffer.length,files:[{path:file??name+'.gguf',sizeBytes:buffer.length,sha256:file?null:hash(buffer)}],quantization:'Q4_K_M',shape:{architecture:'llama',layers:4,hiddenSize:256,attentionHeads:4,kvHeads:2,keyHeadDim:64,valueHeadDim:64,contextLength:8192}});
 const buffers={a:Buffer.from('GGUF fixture A'),b:Buffer.from('GGUF fixture B')};
@@ -33,7 +34,7 @@ function fixtureDeps(store,variants){
 test('autonomous managed downloads are archived, deleted only after successful tests and never downloaded again',()=>exchange(async(home,store)=>{
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',maxCandidates:2}});
  const {deps,counters}=fixtureDeps(store,[model('a',buffers.a),model('b',buffers.b)]);
- const r=await runAutomation({home,store,deps});assert.equal(r.status,'completed');assert.equal(r.results.length,2);assert.ok(r.archiveId);
+ const r=await runAutomation({home,store,deps});assert.equal(r.status,'completed',why(r));assert.equal(r.results.length,2);assert.ok(r.archiveId);
  assert.equal(r.best.model,'fixture/b');assert.equal(getAutomationStatus({home,store}).completed,2);
  assert.equal(getAutomationStatus({home,store}).ownedArtifacts,0);assert.equal(fs.existsSync(join(home,'managed-models','a.gguf')),false);
  assert.deepEqual(counters(),{executions:2,downloads:2,probes:1});
@@ -47,7 +48,7 @@ test('keep-best retains the strongest completed owned artifact while preserving 
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-best',maxCandidates:2,modelRoots:[root]}});
  const {deps,counters}=fixtureDeps(store,[model('a',buffers.a,local),model('b',buffers.b)]);
  const r=await runAutomation({home,store,deps});
- assert.equal(r.status,'completed');assert.equal(r.best.model,'fixture/b');
+ assert.equal(r.status,'completed',why(r));assert.equal(r.best.model,'fixture/b');
  assert.ok(fs.existsSync(local));assert.ok(fs.existsSync(join(home,'managed-models','b.gguf')));
  await runAutomation({home,store,deps,force:true});assert.equal(counters().executions,2);
  assert.equal(counters().downloads,1);
@@ -63,7 +64,7 @@ test('disabled, no-candidates, preview, cadence and matching historical results 
  // Same artifact, benchmark profile, model test scope, hardware and runtime version.
  const old=envelope('agent',{kind:'run',level:'quick',model:'fixture/a',artifactId:'sha256:'+hash(buffers.a),runtimeKind:'llama.cpp-cpu',hardware:hw,profileConfig:{budget:{context:4096,maxTokens:256,timeoutMs:60000,requestTimeoutMs:30000},launchConfig:{gpuLayers:0,contextTokens:4096},seed:42},summary:{measured:4,attempted:4,strictSuccessRate:1,correctTasksPerMinute:2,timeouts:0}});
  store.add(old);
- const r=await runAutomation({home,store,deps,modelId:'a'});assert.equal(r.results[0].status,'skipped');assert.equal(counters().executions,0);assert.ok(fs.existsSync(local));
+ const r=await runAutomation({home,store,deps,modelId:'a'});assert.equal(r.results[0].status,'skipped',why(r));assert.equal(counters().executions,0);assert.ok(fs.existsSync(local));
  configureAutomation({home,updates:{enabled:true}});
  const empty=fixtureDeps(store,[]);
  const nothing=await runAutomation({home,store,deps:empty.deps,force:true});
@@ -91,10 +92,10 @@ test('inference-only preference uses a separate identity and ranks comparable ge
   const result=envelope('plan',{kind:'scheduled-result',benchmarkMode:'inference',automationIdentity:config.automationIdentity,completed:true,reportIds:[perf.id]});store.add(result);
   return {results:[{status:'completed',resultId:result.id}]};
  };
- const r=await runAutomation({home,store,deps});assert.equal(r.status,'completed');assert.equal(r.best.generationTokensPerSecond,42);assert.equal(r.best.strictSuccessRate,null);assert.equal(r.best.qualityEvaluated,false);
+ const r=await runAutomation({home,store,deps});assert.equal(r.status,'completed',why(r));assert.equal(r.best.generationTokensPerSecond,42);assert.equal(r.best.strictSuccessRate,null);assert.equal(r.best.qualityEvaluated,false);
  configureAutomation({home,updates:{benchmarkMode:'agent'}});
  const agent=fixtureDeps(store,[model('a',buffers.a,local)]);const ar=await runAutomation({home,store,deps:agent.deps,force:true});
- assert.equal(ar.status,'completed');assert.equal(ar.best.benchmarkMode,'agent');assert.equal(getAutomationStatus({home,store}).completed,2);
+ assert.equal(ar.status,'completed',why(ar));assert.equal(ar.best.benchmarkMode,'agent');assert.equal(getAutomationStatus({home,store}).completed,2);
 }));
 
 test('store paginates archived run records beyond a page and excludes trial rows',()=>exchange(async(home,store)=>{
@@ -109,7 +110,7 @@ test('keep-best removes earlier weaker owned weights, preserves best archive, ne
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-best',maxCandidates:2}});
  const {deps,counters}=fixtureDeps(store,[model('a',buffers.a),model('b',buffers.b)]);
  const r=await runAutomation({home,store,deps});
- assert.equal(r.best.model,'fixture/b');assert.equal(r.status,'completed');
+ assert.equal(r.best.model,'fixture/b');assert.equal(r.status,'completed',why(r));
  assert.equal(fs.existsSync(join(home,'managed-models','a.gguf')),false);assert.equal(fs.existsSync(join(home,'managed-models','b.gguf')),true);
  assert.equal(getAutomationStatus({home,store}).completed,2);
  await runAutomation({home,store,deps,force:true});assert.equal(counters().downloads,2);assert.equal(counters().executions,2);
@@ -119,10 +120,10 @@ test('same local path changed content creates new exact identity and distinct re
  configureAutomation({home,updates:{enabled:true,retention:'delete-after-test',modelRoots:[root],localOnly:true}});
  const variant=model('a',buffers.a,local);
  const {deps,counters}=fixtureDeps(store,[variant]);
- await runAutomation({home,store,deps});
+ const first=await runAutomation({home,store,deps});
  writeFileSync(local,buffers.b);
- await runAutomation({home,store,deps,force:true});
- assert.equal(counters().executions,2);assert.equal(getAutomationStatus({home,store}).completed,2);
+ const second=await runAutomation({home,store,deps,force:true});
+ assert.equal(counters().executions,2,why(first)+' / '+why(second));assert.equal(getAutomationStatus({home,store}).completed,2);
  assert.deepEqual(fs.readFileSync(local),buffers.b);
 }));
 
@@ -132,7 +133,7 @@ test('automatic selection tests the highest capacity eligible candidate, not the
  const strong={...model('b',buffers.b),totalParameters:100,downloads:10_000};
  const {deps,counters}=fixtureDeps(store,[small,strong]);
  const r=await runAutomation({home,store,deps});
- assert.equal(r.status,'completed');assert.equal(r.results[0].model,'fixture/b');assert.equal(r.results[0].selection.policy,'quality-aware-capacity-exploration-v2');
+ assert.equal(r.status,'completed',why(r));assert.equal(r.results[0].model,'fixture/b');assert.equal(r.results[0].selection.policy,'quality-aware-capacity-exploration-v2');
  assert.equal(counters().executions,1);assert.equal(counters().downloads,1);
 }));
 
@@ -166,7 +167,7 @@ test('manual force resumes only an interrupted immutable candidate with an exact
  await runAutomation({home,store,deps,force:true});assert.equal(requests,1);
  await runAutomation({home,store,deps,modelId:'a'});assert.equal(requests,1);
  const resumed=await runAutomation({home,store,deps,modelId:'a',force:true});
- assert.equal(resumed.status,'completed');assert.equal(resumed.downloadedBytes,buffers.a.length-8);assert.equal(resumed.results[0].resumedBytes,8);assert.equal(counters().executions,1);
+ assert.equal(resumed.status,'completed',why(resumed));assert.equal(resumed.downloadedBytes,buffers.a.length-8);assert.equal(resumed.results[0].resumedBytes,8);assert.equal(counters().executions,1);
  await runAutomation({home,store,deps,force:true,modelId:'a'});assert.equal(requests,2);assert.equal(counters().executions,1);
 }));
 
@@ -206,7 +207,7 @@ test('memory and SSD budgets are operator preferences; SSD is opt-in, fingerprin
   return original(args);
  };
  const r=await runAutomation({home,store,deps,force:true});
- assert.equal(r.results[0].status,'completed');assert.equal(fs.readFileSync(cache,'utf8'),'static test cache');
+ assert.equal(r.results[0].status,'completed',why(r));assert.equal(fs.readFileSync(cache,'utf8'),'static test cache');
  writeFileSync(cache,'changed static test cache');
  const changed=await previewAutomation({home,store,refresh:true,deps});assert.notEqual(changed.scope,optim.scope);
 }));
@@ -230,7 +231,7 @@ test('balanced research skips an exactly observed legacy baseline and archives d
   const result=envelope('plan',{kind:'scheduled-result',benchmarkMode:'agent',automationIdentity:config.automationIdentity,completed:true,reportIds});store.add(result);
   return {results:[{status:'completed',resultId:result.id}]};
  };
- const baseline=await runAutomation({home,store,deps});assert.equal(baseline.results[0].status,'completed');
+ const baseline=await runAutomation({home,store,deps});assert.equal(baseline.results[0].status,'completed',why(baseline));
  configureAutomation({home,updates:{researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:3,promotionMode:'heldout',promotionCases:8,maxJobMinutes:15}});
  const r1=await runAutomation({home,store,deps,force:true});assert.equal(r1.results[0].configuration.id,'batch-256-128');
  const r2=await runAutomation({home,store,deps,force:true});assert.equal(r2.results[0].configuration.id,'batch-512-256');
@@ -245,8 +246,8 @@ test('owned model survives unfinished configuration group and is deleted only wh
  const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
  deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
  const download=deps.download;deps.download=async(o)=>{const file=join(o.destinationRoot,o.filename);return fs.existsSync(file)?{output:file,downloadedBytes:0,reused:true}:download(o);};
- const first=await runAutomation({home,store,deps});assert.equal(first.results[0].status,'completed');assert.ok(fs.existsSync(join(home,'managed-models','a.gguf')));
- const second=await runAutomation({home,store,deps,force:true});assert.equal(second.results[0].status,'completed');assert.ok(!fs.existsSync(join(home,'managed-models','a.gguf')));
+ const first=await runAutomation({home,store,deps});assert.equal(first.results[0].status,'completed',why(first));assert.ok(fs.existsSync(join(home,'managed-models','a.gguf')));
+ const second=await runAutomation({home,store,deps,force:true});assert.equal(second.results[0].status,'completed',why(second));assert.ok(!fs.existsSync(join(home,'managed-models','a.gguf')));
  await runAutomation({home,store,deps,force:true});assert.equal(counters().executions,2);assert.equal(counters().downloads,1);
 }));
 
@@ -295,7 +296,7 @@ test('autonomous balanced research recovers an exact interrupted partial across 
  deps.discover=async()=>({variants:[model('b',buffers.b)],errors:[],incomplete:false});
  nowState.value+=2*3600000;
  const result=await runAutomation({home,store,deps,now});
- assert.equal(result.status,'completed');assert.equal(result.results[0].id,'a');assert.equal(result.results[0].resumedBytes,8);
+ assert.equal(result.status,'completed',why(result));assert.equal(result.results[0].id,'a');assert.equal(result.results[0].resumedBytes,8);
  assert.equal(requests,2);assert.equal(counters().executions,1);
  assert.ok(!result.results.some(x=>x.id==='b'&&x.status==='completed'));
 }));
@@ -349,7 +350,7 @@ test('simulated near-reserve disk blocks new acquisition during partial backoff;
  assert.match(waited.reason,/Waiting for an incomplete download/);assert.equal(waited.acquisition.pendingCount,1);
  assert.equal(waited.acquisition.pendingRemainingBytes,buffers.a.length-8);assert.equal(counters().executions,0);
  t.value+=3600000;
- const resumed=await runAutomation({home,store,deps,now,force:true});assert.equal(resumed.status,'completed');assert.equal(resumed.results[0].id,'a');assert.equal(resumed.results[0].resumedBytes,8);assert.equal(requests,2);assert.equal(resumed.acquisitionAfter.pendingCount,0);
+ const resumed=await runAutomation({home,store,deps,now,force:true});assert.equal(resumed.status,'completed',why(resumed));assert.equal(resumed.results[0].id,'a');assert.equal(resumed.results[0].resumedBytes,8);assert.equal(requests,2);assert.equal(resumed.acquisitionAfter.pendingCount,0);
 }));
 
 test('explicit prelaunch stabilization deferral retains verified artifact, honors ordinary backoff, and retries exact configuration only when due',()=>exchange(async(home,store)=>{
@@ -415,7 +416,7 @@ test('rotated remote catalog incomplete GGUF shape recovers from exact partial h
  t.value+=3600000;
  const preview=await runAutomation({home,store,deps,now,dryRun:true,force:true});
  const recovered=preview.candidates.find(c=>c.id==='a');assert.ok(recovered?.eligible,recovered?.reason);assert.equal(recovered.variant.shape.metadataSource,'gguf-resumable-prefix');assert.equal(recovered.variant.shape.metadataComplete,true);assert.equal(recovered.acquired.prefixHeader.publisherShaVerified,false);assert.equal(recovered.acquired.prefixHeader.provisional,true);
- const resumed=await runAutomation({home,store,deps,now,force:true});assert.equal(resumed.status,'completed');assert.equal(resumed.results[0].id,'a');assert.equal(resumed.results[0].resumedBytes,prefixSize);assert.equal(counters().executions,1);assert.equal(requests,2);
+ const resumed=await runAutomation({home,store,deps,now,force:true});assert.equal(resumed.status,'completed',why(resumed));assert.equal(resumed.results[0].id,'a');assert.equal(resumed.results[0].resumedBytes,prefixSize);assert.equal(counters().executions,1);assert.equal(requests,2);
  // The .resume file has disappeared after publication; the stored descriptor
  // still carries prior provisional metadata. Reconcile from the exact owned
  // complete model, not a nonexistent prefix, then full hash before dispatch.
@@ -439,7 +440,7 @@ async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-aft
    return{results:[{status:'failed',resultId:result.id}]};
   };
   const t={value:Date.now()},now=()=>t.value;
-  const first=await runAutomation({home,store,deps,now});assert.equal(first.results[0].status,'completed');assert.ok(fs.existsSync(output));
+  const first=await runAutomation({home,store,deps,now});assert.equal(first.results[0].status,'completed',why(first));assert.ok(fs.existsSync(output));
   const second=await runAutomation({home,store,deps,now,force:true});assert.equal(second.results[0].status,'failed');assert.ok(fs.existsSync(output));
   const pending=await runAutomation({home,store,deps,now,force:true});assert.ok(fs.existsSync(output));assert.equal(runs,2);
   if(retention==='delete-after-test')assert.equal(pending.retentionActions[0].reason,'pending-retry-or-deferral');
@@ -508,7 +509,7 @@ test('exact owned reuse still requires full publisher SHA even if prior ownershi
  deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
  let output,transfers=0;
  deps.download=async o=>{const d=await downloadHfGguf({...o,fetchImpl:async()=>{transfers++;return new Response(buffers.a,{headers:{'content-length':String(buffers.a.length)}})}});output=d.output;return d;};
- const first=await runAutomation({home,store,deps});assert.equal(first.status,'completed');
+ const first=await runAutomation({home,store,deps});assert.equal(first.status,'completed',why(first));
  const changed=Buffer.from(buffers.a);changed[changed.length-1]^=1;writeFileSync(output,changed);
  // Simulate a misleading prior metadata cache that agrees with changed inode
  // timestamps; the content digest must still be independently revalidated.

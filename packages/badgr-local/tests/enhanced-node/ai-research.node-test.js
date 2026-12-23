@@ -52,16 +52,33 @@ test('keyfile must be an absolute regular 0600 file, owned by caller, not symlin
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'badgr-ai-key-test-'));
  const original=process.env.BADGR_OPENAI_KEY_FILE;
  const keyfile=path.join(dir,'key');
+ const setPrivate=async secure=>{
+  if(process.platform!=='win32'){await fs.chmod(keyfile,secure?0o600:0o644);return;}
+  // Test fixture only: Windows chmod does not establish or remove ACL rights.
+  const {execFileSync}=await import('node:child_process');
+  const script=[
+   "$ErrorActionPreference='Stop'",
+   "$file=$env:BADGR_FIXTURE_ACL_PATH",
+   "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User",
+   "$acl=Get-Acl -LiteralPath $file",
+   "$acl.SetAccessRuleProtection($true,$false)",
+   "foreach($r in @($acl.Access)){$acl.RemoveAccessRuleSpecific($r)}",
+   "$acl.AddAccessRule(([Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow)))",
+   ...(secure?[]:["$acl.AddAccessRule(([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),[Security.AccessControl.FileSystemRights]::Read,[Security.AccessControl.AccessControlType]::Allow)))"]),
+   "Set-Acl -LiteralPath $file -AclObject $acl"
+  ].join(';');
+  execFileSync('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{timeout:10000,env:{...process.env,BADGR_FIXTURE_ACL_PATH:keyfile}});
+ };
  const candidates=[c('one'),c('two')];
  try{
-   await fs.writeFile(keyfile,'dummy-file-key\n',{mode:0o600});
+   await fs.writeFile(keyfile,'dummy-file-key\n',{mode:0o600});await setPrivate(true);
    process.env.BADGR_OPENAI_KEY_FILE=keyfile;
    const out=await rankResearchCandidates({model:'test-model',enabled:true,candidates,fetchImpl:async(_url,req)=>{assert.equal(req.headers.Authorization,'Bearer dummy-file-key');assert.ok(!req.body.includes(keyfile));return response([row('c2')]);}});
    assert.equal(out.decision.source,'openai-responses');
-   await fs.chmod(keyfile,0o644);
+   await setPrivate(false);
    const reject=async()=>assert.equal((await rankResearchCandidates({model:'test-model',enabled:true,candidates,fetchImpl:async()=>assert.fail()})).decision.reason,'key-unavailable');
    await reject();
-   await fs.chmod(keyfile,0o600);await fs.symlink(keyfile,path.join(dir,'link'));
+   await setPrivate(true);await fs.symlink(keyfile,path.join(dir,'link'));
    process.env.BADGR_OPENAI_KEY_FILE=path.join(dir,'link');await reject();
    process.env.BADGR_OPENAI_KEY_FILE='relative';await reject();
    process.env.BADGR_OPENAI_KEY_FILE=keyfile;await fs.writeFile(keyfile,'invalid key with spaces');await reject();

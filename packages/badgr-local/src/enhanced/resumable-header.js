@@ -5,19 +5,25 @@ import {constants} from 'node:fs';
 import path from 'node:path';
 import {downloadHfGguf} from './hf-download.js';
 import {parseGgufBuffer,fromGguf} from './gguf.js';
+import {verifyWindowsPrivatePaths,windowsAncestorRequests} from './windows-private-path.js';
 const MIB=2**20,MAX=64*MIB;
 const positive=x=>Number.isSafeInteger(x)&&x>0;
 const fields=['architecture','layers','hiddenSize','attentionHeads','kvHeads','keyHeadDim','valueHeadDim','contextLength','vocabSize','slidingWindow','slidingWindowPattern','experts','activeExperts'];
 const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
-const safeFile=(st,uid,max)=>st.isFile()&&!st.isSymbolicLink()&&st.uid===uid&&st.nlink===1&&st.size>=4&&st.size<=max;
+const win=process.platform==='win32';
+const canonicalEqual=(a,b)=>win?a.toLowerCase()===b.toLowerCase():a===b;
+const stableWindowsIdentity=st=>Number.isSafeInteger(st.ino)&&st.ino>0&&Number.isSafeInteger(st.dev)&&st.dev>0;
+const safeFile=(st,uid,max)=>st.isFile()&&!st.isSymbolicLink()&&(win?stableWindowsIdentity(st):st.uid===uid)&&st.nlink===1&&st.size>=4&&st.size<=max;
+const safeDirectory=(st,uid)=>st.isDirectory()&&!st.isSymbolicLink()&&(win?stableWindowsIdentity(st):st.uid===uid&&(st.mode&0o022)===0);
+const noFollow=constants.O_NOFOLLOW??0;
 function result(status,reason,other={}){return {status,reason,publisherShaVerified:false,provisional:true,...other};}
 async function locate(variant,managed,owned=null){
- if(typeof process.getuid!=='function'||!constants.O_NOFOLLOW)throw Error('No secure no-follow prefix inspection on this platform');
- const uid=process.getuid(),f=variant.files?.[0],sha=f?.sha256;
+ if(!win&&(typeof process.getuid!=='function'||!constants.O_NOFOLLOW))throw Error('No secure no-follow prefix inspection on this platform');
+ const uid=win?null:process.getuid(),f=variant.files?.[0],sha=f?.sha256;
  if(variant.source!=='huggingface'||variant.gated===true||variant.private===true||variant.format!=='gguf'||variant.complete!==true||variant.files?.length!==1||!positive(variant.weightBytes)||f.sizeBytes!==variant.weightBytes||!(/^[a-f0-9]{64}$/i.test(sha??'')))throw Error('Not an exact public immutable single-file GGUF descriptor');
  const managedStat=await fs.lstat(managed);
- if(!managedStat.isDirectory()||managedStat.isSymbolicLink()||managedStat.uid!==uid||(managedStat.mode&0o022)!==0)throw Error('Managed root is not an owned real directory');
- const root=await fs.realpath(managed);
+ if(!safeDirectory(managedStat,uid))throw Error('Managed root is not an owned real directory');
+ const root=await fs.realpath(managed),aclPaths=win?[...windowsAncestorRequests(root),{file:root,directory:true,policy:'managed'}]:[];
  const plan=await downloadHfGguf({repo:variant.repo,revision:variant.revision,filename:f.path,sizeBytes:variant.weightBytes,sha256:sha,destinationRoot:managed,maxDownloadBytes:variant.weightBytes,minDiskBytes:0,resume:true,dryRun:true});
  const directory=path.dirname(plan.output),target=owned?plan.output:path.join(directory,'.resume-'+sha.toLowerCase()),relative=path.relative(root,directory);
  if(!relative||relative.startsWith('..')||path.isAbsolute(relative))throw Error('Prefix outside managed root');
@@ -25,12 +31,14 @@ async function locate(variant,managed,owned=null){
  for(const child of relative.split(path.sep)){
   current=path.join(current,child);
   const st=await fs.lstat(current);
-  if(!st.isDirectory()||st.isSymbolicLink()||st.uid!==uid||(st.mode&0o022)!==0||await fs.realpath(current)!==current)throw Error('Prefix parent directory is not an owned canonical directory');
+  if(!safeDirectory(st,uid)||!canonicalEqual(await fs.realpath(current),current))throw Error('Prefix parent directory is not an owned canonical directory');
+  if(win)aclPaths.push({file:current,directory:true,policy:'managed'});
  }
  try{await fs.lstat(path.join(directory,'.download.lock'));throw Error('Partial acquisition is active or locked');}catch(e){if(e.code!=='ENOENT')throw e;}
  const stat=await fs.lstat(target);
- if(!safeFile(stat,uid,variant.weightBytes)||await fs.realpath(target)!==target)throw Error('Prefix is not a single-link owned canonical regular file');
- if(owned&&(owned.deletedAt||owned.file!==target||owned.sha256!==sha.toLowerCase()||owned.size!==variant.weightBytes||stat.size!==owned.size||stat.ino!==owned.ino||stat.dev!==owned.dev||stat.mtimeMs!==owned.mtimeMs))throw Error('Full artifact does not match exact recorded ownership');
+ if(!safeFile(stat,uid,variant.weightBytes)||!canonicalEqual(await fs.realpath(target),target))throw Error('Prefix is not a single-link owned canonical regular file');
+ if(win&&!await verifyWindowsPrivatePaths([...aclPaths,{file:target,directory:false,policy:'managed'}]))throw Error('Windows ACL/reparse identity unavailable or writable by another principal');
+ if(owned&&(owned.deletedAt||!canonicalEqual(owned.file,target)||owned.sha256!==sha.toLowerCase()||owned.size!==variant.weightBytes||stat.size!==owned.size||stat.ino!==owned.ino||stat.dev!==owned.dev||stat.mtimeMs!==owned.mtimeMs))throw Error('Full artifact does not match exact recorded ownership');
  return {target,stat,uid};
 }
 function identity(st){return {dev:st.dev,ino:st.ino,size:st.size,mtimeMs:st.mtimeMs,ctimeMs:st.ctimeMs};}
@@ -40,7 +48,7 @@ export async function inspectResumablePrefixBytes(variant,managed){
  let h;
  try{
   const found=await locate(variant,managed);
-  h=await fs.open(found.target,constants.O_RDONLY|constants.O_NOFOLLOW);
+  h=await fs.open(found.target,constants.O_RDONLY|noFollow);
   const st=await h.stat();if(!safeFile(st,found.uid,variant.weightBytes)||!same(st,found.stat))return 0;
   const b=Buffer.alloc(4),read=await h.read(b,0,4,0);
   const after=await locate(variant,managed);
@@ -59,7 +67,7 @@ async function inspectHeader(variant,managed,{maxBytes=MAX,owned=null}={}){
  let handle;
  try{
   const found=await locate(variant,managed,owned);
-  handle=await fs.open(found.target,constants.O_RDONLY|constants.O_NOFOLLOW);
+  handle=await fs.open(found.target,constants.O_RDONLY|noFollow);
   const opened=await handle.stat();
   if(!safeFile(opened,found.uid,variant.weightBytes)||!same(opened,found.stat))return result('blocked','prefix-identity-changed');
   if(opened.size<24)return result('incomplete','prefix-header-truncated',{bytesRead:opened.size});

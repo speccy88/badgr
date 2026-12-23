@@ -182,3 +182,17 @@ metadata is parsed, avoiding repeated unconditional 64 MiB reads at each
 maximum-capacity preflight. They retain neither the full artifact nor
 tensor buffers and do not clear global OS cache, alter swap or relax
 watchdog requirements.
+
+Windows filesystem security: resumable headers no longer depend on POSIX
+UID and O_NOFOLLOW when running on Windows. A local drive path requires
+read-only PowerShell SID/DACL and no-reparse-point checks for the managed
+directory chain and artifact, stable regular single-link file identity,
+and matching pre/open/post metadata. Untrusted principals may not alter
+the managed path or replace its ancestors. Hosted research keyfiles
+additionally require no read permission for untrusted principals; chmod
+0600 alone is not a Windows permission guarantee. SYSTEM and local
+Administrators are treated as privileged equivalents of root. Unknown ACLs,
+reparse points, ambiguous identity, and missing PowerShell fail closed.
+The existing POSIX ownership/mode/no-follow checks and publisher SHA
+verification remain unchanged. Windows-specific behavior must pass native
+CI before being called verified.

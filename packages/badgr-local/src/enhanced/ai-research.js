@@ -3,6 +3,7 @@
 import fs from 'node:fs/promises';
 import {constants as FSC} from 'node:fs';
 import path from 'node:path';
+import {verifyWindowsPrivatePaths,windowsAncestorRequests} from './windows-private-path.js';
 const ENDPOINT='https://api.openai.com/v1/responses';
 const MAX_RESPONSE=64*1024;
 const MAX_INPUT=48*1024;
@@ -26,18 +27,28 @@ async function resolveKey(apiKey){
  if(apiKey!==undefined)return apiKey;
  const keyFile=process.env.BADGR_OPENAI_KEY_FILE;
  if(keyFile!==undefined){
-  if(!path.isAbsolute(keyFile)||typeof process.getuid!=='function'||!FSC.O_NOFOLLOW)return null;
-  let handle;
+  const windows=process.platform==='win32';
+  if(!path.isAbsolute(keyFile)||!windows&&(typeof process.getuid!=='function'||!FSC.O_NOFOLLOW))return null;
+  let handle,buffer,before,requests;
+  const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
+  const canonical=(a,b)=>a.toLowerCase()===b.toLowerCase();
+  const safeWin=s=>s.isFile()&&!s.isSymbolicLink()&&s.nlink===1&&Number.isSafeInteger(s.ino)&&s.ino>0&&Number.isSafeInteger(s.dev)&&s.dev>0;
   try{
-   handle=await fs.open(keyFile,FSC.O_RDONLY|FSC.O_NOFOLLOW|FSC.O_NONBLOCK);
+   if(windows){
+    before=await fs.lstat(keyFile);const actual=await fs.realpath(keyFile);
+    if(!safeWin(before)||!canonical(actual,keyFile))return null;
+    requests=[...windowsAncestorRequests(actual),{file:actual,directory:false,policy:'secret'}];
+    if(!await verifyWindowsPrivatePaths(requests))return null;
+   }
+   handle=await fs.open(keyFile,FSC.O_RDONLY|(FSC.O_NOFOLLOW??0)|(FSC.O_NONBLOCK??0));
    const stat=await handle.stat();
-   if(!stat.isFile()||stat.uid!==process.getuid()||(stat.mode&0o777)!==0o600||stat.size<1||stat.size>4096)return null;
-   const buffer=Buffer.alloc(stat.size+1);const {bytesRead}=await handle.read(buffer,0,buffer.length,0);
+   if(!stat.isFile()||(windows?(!safeWin(stat)||!same(stat,before)):stat.uid!==process.getuid()||(stat.mode&0o777)!==0o600)||stat.size<1||stat.size>4096)return null;
+   buffer=Buffer.alloc(stat.size+1);const {bytesRead}=await handle.read(buffer,0,buffer.length,0);
    if(bytesRead!==stat.size)return null;
+   if(windows&&(!same(await handle.stat(),stat)||!same(await fs.lstat(keyFile),stat)||!canonical(await fs.realpath(keyFile),keyFile)||!await verifyWindowsPrivatePaths(requests)))return null;
    const key=buffer.subarray(0,bytesRead).toString('utf8').trim();
-   buffer.fill(0);
    return /^[A-Za-z0-9_-]{8,1024}$/.test(key)?key:null;
-  }catch{return null;}finally{await handle?.close().catch(()=>{});}
+  }catch{return null;}finally{buffer?.fill(0);await handle?.close().catch(()=>{});}
  }
  return process.env.BADGR_OPENAI_API_KEY??process.env.OPENAI_API_KEY;
 }

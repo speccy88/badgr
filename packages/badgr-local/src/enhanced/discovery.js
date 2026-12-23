@@ -221,7 +221,7 @@ export async function discoverLocalModels(roots=[],opts={}){
    for(const f of res.files){const dir=path.dirname(f.path),lst=byDir.get(dir)??[];lst.push({...f,path:path.basename(f.path)});byDir.set(dir,lst);}
    for(const [dir,files] of byDir){
     let config={};try{const file=path.join(dir,'config.json'),target=await fs.realpath(file),relative=path.relative(actual,target);if(relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw new Error('outside selected root');const st=await fs.stat(target);if(st.size<=1024*1024)config=JSON.parse(await fs.readFile(target,'utf8'));}catch{}
-    const rel=path.relative(actual,dir),match=/models--([^/]+)--([^/]+)\/snapshots\/([a-f0-9]{40,64})(?:\/|$)/i.exec(rel);
+    const rel=path.relative(actual,dir).split(path.sep).join('/'),match=/models--([^/]+)--([^/]+)\/snapshots\/([a-f0-9]{40,64})(?:\/|$)/i.exec(rel);
     const repo=match?match[1]+'/'+match[2]:path.basename(dir),revision=match?.[3]??null;
     const tags=opts.mlxRoots?.some(r=>path.resolve(r)===path.resolve(root))?['mlx']:[];
     for(const v of groupWeightFiles(files,{repo,config,tags,treeComplete:!res.incomplete})){
