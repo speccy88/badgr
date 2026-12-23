@@ -16,7 +16,7 @@ import {PodmanSandbox,redact} from './agent.js';
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -26,7 +26,9 @@ function read(file,otherwise,max=64*1024*1024){
 function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
  for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
- for(const [k,min,max,int] of [['intervalHours',.25,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ for(const [k,min,max,int] of [['intervalHours',.25,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ if(!['off','ngram-cache'].includes(p.ssdMode)||typeof p.ssdCachePath!=='string'||p.ssdCachePath.length>4096||(p.ssdCachePath&&!path.isAbsolute(p.ssdCachePath)))throw Error('Invalid SSD cache settings');
+ if(p.ssdMode!=='off'&&!p.ssdCachePath)throw Error('SSD cache requires an explicitly selected existing local cache file');
  if(!FIT_POLICIES.includes(p.fitPolicy))throw Error('Invalid fit policy');
  if(p.minModelGiB>p.maxModelGiB)throw Error('Minimum model size exceeds maximum');
  if(!['agent','inference'].includes(p.benchmarkMode)||!['manual','automatic'].includes(p.mode)||!RETENTION.includes(p.retention)||!RUNTIMES.includes(p.runtime))throw Error('Invalid mode, retention or runtime');
@@ -42,7 +44,7 @@ export function configureAutomation({home,updates={}}){
 }
 const nowISO=now=>new Date(now()).toISOString();
 const hardwareIdentity=h=>({platform:h.platform,architecture:h.architecture,cpu:h.cpu?.model,ram:h.memory?.totalBytes,unified:h.memory?.unified,gpus:(h.gpus??[]).map(g=>({name:g.name,vendor:g.vendor,totalBytes:g.totalBytes}))});
-function scopeFor(h,r,p){return stableHash({schema:'automation-quick-v1',benchmarkMode:p.benchmarkMode??'agent',hardware:hardwareIdentity(h),runtime:r,version:h.runtimes?.[r]?.version??null,contextTokens:p.contextTokens,seed:42});}
+function scopeFor(h,r,p,ssdSha=null){return stableHash({schema:'automation-quick-v1',benchmarkMode:p.benchmarkMode??'agent',hardware:hardwareIdentity(h),runtime:r,version:h.runtimes?.[r]?.version??null,contextTokens:p.contextTokens,seed:42,...(p.ssdMode==='ngram-cache'?{optimization:p.ssdMode,staticCacheSha256:ssdSha,maxSsdGiB:p.maxSsdGiB}:{})});}
 function runtimeFor(h,p){
  const eligible=RUNTIMES.slice(1).filter(r=>h.runtimes?.[r]?.available===true);
  if(p.runtime!=='auto')return eligible.includes(p.runtime)?p.runtime:null;
@@ -66,11 +68,11 @@ export function selectionEvidence(v){
  const popularity=Math.log10(1+Math.max(0,v.downloads??0));
  return {policy:'capacity-and-precision-v1',estimatedParameters:params,parameterSource:declared>0?'declared metadata':params?'estimated from artifact bytes/quantization':'unavailable',quantizationBits:bits,capacityScore:capacity,popularityHint:popularity,warning:'Screening heuristic only; actual quality or speed is not known until tested'};
 }
-function candidateView(v,h,r,p,scope,state){
+function candidateView(v,h,r,p,scope,state,ssdBytes=0){
  const f=v.files?.[0],installed=v.installed===true&&v.source==='local',bytes=v.weightBytes;
  const sha=HASH.test(f?.sha256??'')?f.sha256.toLowerCase():null;
  let reason='';
- const fit=evaluateFitPolicy(v,h,{runtime:r,contextTokens:p.contextTokens,fitPolicy:p.fitPolicy});
+ const fit=evaluateFitPolicy(v,h,{runtime:r,contextTokens:p.contextTokens,fitPolicy:p.fitPolicy,maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)});
  const estimate=fit.estimate;
  const selection=selectionEvidence(v);
  const declared=v.totalParameters??v.shape?.totalParameters;
@@ -80,6 +82,7 @@ function candidateView(v,h,r,p,scope,state){
  else if(!Number.isSafeInteger(bytes)||bytes>Math.floor(p.maxModelGiB*GIB)||bytes<Math.max(4,p.minModelGiB*GIB))reason='Outside model size budget';
  else if(!r)reason='No supported installed llama-server runtime detected';
  else if(v.pipeline&&!['text-generation','text2text-generation','conversational'].includes(v.pipeline))reason='Not a declared text-generation language model';
+ else if(p.ssdMode==='ngram-cache'&&((r==='llama.cpp-cuda'&&h.memory?.availableBytes<fit.hostReserveBytes+ssdBytes)||(r!=='llama.cpp-cuda'&&fit.requiredBytes+ssdBytes>fit.usableBytes)))reason='Insufficient headroom for static n-gram cache';
  else if(!fit.allowed)reason=fit.reason??'Insufficient verified memory/architecture information or fit';
  else if(!installed&&(v.source!=='huggingface'||v.gated===true||!REV.test(v.revision??'')||!sha))reason='Public immutable revision and publisher SHA-256 required';
  else if(!installed&&!p.allowDownloads)reason='Automatic downloads disabled; enable bounded verified downloads';
@@ -90,7 +93,13 @@ function candidateView(v,h,r,p,scope,state){
 }
 async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home)}){
  const detect=deps.detect??detectHardware,discover=deps.discover??discoverModels;
- const h=await detect({diskPath:home,llamaBinary:settings.binary}),runtime=runtimeFor(h,settings),scope=scopeFor(h,runtime,settings);
+ let ssdCache=null;
+ if(settings.ssdMode==='ngram-cache'){
+  const st=await fsp.lstat(settings.ssdCachePath);
+  if(!st.isFile()||st.isSymbolicLink()||st.size<=0||st.size>Math.floor(settings.maxSsdGiB*GIB))throw Error('Selected SSD n-gram cache must be a regular file within the SSD ceiling');
+  ssdCache=await fingerprint(settings.ssdCachePath,signal);
+ }
+ const h=await detect({diskPath:home,llamaBinary:settings.binary}),runtime=runtimeFor(h,settings),scope=scopeFor(h,runtime,settings,ssdCache?.sha256);
  let row=store.list({kind:'catalog',limit:100}).find(x=>x.payload.automationCatalog===true);
  let catalogId=row?.id??null;
  if(refresh){
@@ -98,9 +107,9 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   const data=await discover({huggingFace:!settings.localOnly,query:settings.query,sort:'auto',pipelineTag:'text-generation',formats:['gguf'],maxPages:settings.discoveryPages,pageSize:40,maxRepos:settings.discoveryRepos,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
   if(persist){add(store,'hardware',h);catalogId=add(store,'catalog',{...data,automationCatalog:true});}else catalogId=null;row={id:catalogId,payload:data};
  }
- const candidates=(row?.payload.variants??[]).slice(0,1500).map(v=>candidateView(v,h,runtime,settings,scope,state));
+ const candidates=(row?.payload.variants??[]).slice(0,1500).map(v=>candidateView(v,h,runtime,settings,scope,state,ssdCache?.size??0));
  candidates.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||b.selection.capacityScore-a.selection.capacityScore||b.selection.popularityHint-a.selection.popularityHint||Number(b.installed)-Number(a.installed)||String(b.variant.modifiedAt??b.variant.updatedAt??b.variant.lastModified??'').localeCompare(String(a.variant.modifiedAt??a.variant.updatedAt??a.variant.lastModified??''))||a.id.localeCompare(b.id));
- return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
+ return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
 }
 export async function previewAutomation({home,store,refresh=false,signal,deps={}}){
  if(!refresh)return preview({home,store,refresh,signal,deps});
@@ -258,7 +267,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
      dispatched++;
      const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started));
-     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,config:{gpuLayers:previewed.runtime==='llama.cpp-cpu'?0:p.fitPolicy==='maximum-capacity'?10000:99}}}],benchmark:{contextTokens:p.contextTokens},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:remaining,maxModelBytes:Math.floor(p.maxModelGiB*GIB)}};
+     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp'},...(p.ssdMode==='ngram-cache'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}}:{}),config:{gpuLayers:previewed.runtime==='llama.cpp-cpu'?0:p.fitPolicy==='maximum-capacity'?10000:99}}}],benchmark:{contextTokens:p.contextTokens},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:remaining,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}};
      const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
      const run=w.results?.find(x=>x.status==='completed');
      if(!run)throw Error(w.guardStops?.[0]?.reason??w.stopped??'Benchmark incomplete');

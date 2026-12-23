@@ -6,11 +6,11 @@ const display=value=>value===undefined||value===null||value===''?'—':String(va
 const bool=value=>String(value===true);
 const fields={
  mode:'auto-mode',intervalHours:'auto-interval',retention:'auto-retention',runtime:'auto-runtime',
- benchmarkMode:'auto-benchmark-mode',fitPolicy:'auto-fit-policy',discoveryRepos:'auto-discovery-repos',discoveryPages:'auto-discovery-pages',minModelGiB:'auto-min-size',maxModelGiB:'auto-max-size',maxCandidates:'auto-max-candidates',query:'auto-query',enabled:'auto-enabled',
+ benchmarkMode:'auto-benchmark-mode',fitPolicy:'auto-fit-policy',discoveryRepos:'auto-discovery-repos',discoveryPages:'auto-discovery-pages',minModelGiB:'auto-min-size',maxModelGiB:'auto-max-size',maxMemoryGiB:'auto-memory-limit',ssdMode:'auto-ssd-mode',maxSsdGiB:'auto-ssd-limit',ssdCachePath:'auto-ssd-path',maxCandidates:'auto-max-candidates',query:'auto-query',enabled:'auto-enabled',
  binary:'auto-binary',modelRoots:'auto-root',sandboxImage:'auto-sandbox',localOnly:'auto-local-only',
  maxDownloadGiB:'auto-download-limit',maxRunMinutes:'auto-duration',contextTokens:'auto-context',allowDownloads:'auto-downloads',allowMissingTemperature:'auto-temperature'
 };
-const numberKeys=new Set(['intervalHours','minModelGiB','maxModelGiB','maxCandidates','maxDownloadGiB','maxRunMinutes','contextTokens','discoveryRepos','discoveryPages']);
+const numberKeys=new Set(['intervalHours','minModelGiB','maxModelGiB','maxMemoryGiB','maxSsdGiB','maxCandidates','maxDownloadGiB','maxRunMinutes','contextTokens','discoveryRepos','discoveryPages']);
 const boolKeys=new Set(['enabled','localOnly','allowDownloads','allowMissingTemperature']);
 export function initAutomation({demo=false,onRefresh=()=>{}}={}){
  if(demo){byId('auto-disabled-demo').hidden=false;for(const element of byId('auto-controls').querySelectorAll('input,select,textarea,button'))element.disabled=true;}
@@ -35,7 +35,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
       else if(boolKeys.has(key))v[key]=raw==='true';
       else if(key==='binary')v[key]=raw||'llama-server';
       else if(key==='sandboxImage')v[key]=raw||'auto';
-      else if(raw!==''||key==='query')v[key]=raw;
+      else if(raw!==''||['query','ssdCachePath'].includes(key))v[key]=raw;
    }return v;
  }
  function toggle(){
@@ -78,7 +78,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
    const state=data.automation??data;active=ownedActive||state.running===true||state.lock?.locked===true;
    const s=state.settings??{};
    const tiles=node('div',undefined,'auto-state');
-   const entries=[['Execution',active?(data.job?.watching?'Watching schedule':ownedActive?'Running':'External runner active'):(s.enabled?'Enabled':'Manual / disabled')],['Selection',s.mode==='manual'?'Manual':'Automatic'],['Next discovery',humanDate(state.nextDueAt)],['Archive',display(state.completed===undefined?undefined:state.completed+' completed')],['Retention',display(s.retention)],['Runtime',display(state.runtime??s.runtime)],['Fit strategy',s.fitPolicy==='maximum-capacity'?'Maximum capacity':'Safe fit'],['Workload',s.benchmarkMode==='inference'?'Inference speed only':'Agent quality and inference']];
+   const entries=[['Execution',active?(data.job?.watching?'Watching schedule':ownedActive?'Running':'External runner active'):(s.enabled?'Enabled':'Manual / disabled')],['Selection',s.mode==='manual'?'Manual':'Automatic'],['Next discovery',humanDate(state.nextDueAt)],['Archive',display(state.completed===undefined?undefined:state.completed+' completed')],['Retention',display(s.retention)],['Runtime',display(state.runtime??s.runtime)],['Fit strategy',s.fitPolicy==='maximum-capacity'?'Maximum capacity':'Safe fit'],['Memory ceiling',display(s.maxMemoryGiB)+' GiB'],['SSD cache',s.ssdMode==='ngram-cache'?'Static cache (opt-in)':'Off'],['Workload',s.benchmarkMode==='inference'?'Inference speed only':'Agent quality and inference']];
    for(const [k,v] of entries){const tile=node('div',undefined,'hw-tile');tile.append(node('span',k),node('strong',v));tiles.append(tile);}
    status.replaceChildren(tiles);
    if(data.job?.error)status.append(node('p',data.job.error,'notice'));

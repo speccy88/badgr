@@ -12,7 +12,7 @@ export function fitReserves(policy,{minRamBytes,minVramBytes}={}){
 /** Maximum capacity is still an estimate, not observed quality or a guarantee of allocation.
  * Reserve on host remains independent of dedicated GPU memory. Never sum pools or GPUs.
  * The scheduler must recheck real metadata and enforce owned full-device launch. */
-export function evaluateFitPolicy(model,hardware,{runtime,contextTokens=4096,fitPolicy='safe-fit',minRamBytes,minVramBytes,cacheTypeK='f16',cacheTypeV='f16',microbatch=512}={}){
+export function evaluateFitPolicy(model,hardware,{runtime,contextTokens=4096,fitPolicy='safe-fit',minRamBytes,minVramBytes,maxMemoryBytes,cacheTypeK='f16',cacheTypeV='f16',microbatch=512}={}){
  const reserves=fitReserves(fitPolicy,{minRamBytes,minVramBytes}),placement=placements[runtime]??null;
  const bytes=model?.weightBytes??model?.sizeBytes;
  const shape=model?.shape??{};
@@ -23,12 +23,13 @@ export function evaluateFitPolicy(model,hardware,{runtime,contextTokens=4096,fit
  const vram=cuda&&gpu.length===1&&positive(gpu[0].freeBytes)&&positive(gpu[0].totalBytes)?Math.min(gpu[0].freeBytes,gpu[0].totalBytes):null;
  const reserveBytes=cuda?reserves.gpuReserveBytes:reserves.ramReserveBytes;
  const free=cuda?vram:host;
- const usableBytes=free===null?null:Math.max(0,free-reserveBytes);
+ if(maxMemoryBytes!==undefined&&!positive(maxMemoryBytes))throw Error('Invalid memory ceiling');
+ const usableBytes=free===null?null:Math.min(maxMemoryBytes??Infinity,Math.max(0,free-reserveBytes));
  const estimate=placement&&model&&hardware?estimateCompatibility(model,hardware,{runtime,contextTokens,cacheTypeK,cacheTypeV,microbatch,
    ...(fitPolicy==='maximum-capacity'?reserves:{})}):null;
  const coarseBytes=positive(bytes)?Math.ceil(bytes*1.2+GIB):null;
  const requiredBytes=fitPolicy==='safe-fit'?Math.max(coarseBytes??0,estimate?.totalBytes??0):estimate?.totalBytes??null;
- const output={allowed:false,reason:null,policy:fitPolicy,estimate,placement,requiredBytes,reserveBytes,usableBytes,hostReserveBytes:reserves.ramReserveBytes,
+ const output={allowed:false,reason:null,policy:fitPolicy,estimate,placement,requiredBytes,reserveBytes,usableBytes,maxMemoryBytes:maxMemoryBytes??null,hostReserveBytes:reserves.ramReserveBytes,
    warning:'Advisory full-residency estimate; actual launch, memory, thermal and quality checks required. No automatic hybrid placement.'};
  const deny=reason=>({...output,reason});
  if(!placement||hardware?.runtimes?.[runtime]?.available!==true)return deny('No supported installed llama-server runtime detected');
@@ -42,6 +43,7 @@ export function evaluateFitPolicy(model,hardware,{runtime,contextTokens=4096,fit
   if(shape.metadataComplete===false)return deny('Maximum capacity requires complete GGUF header metadata');
  }
  if(estimate.placement!==placement)return deny('Estimated placement is not compatible with selected full-residency runtime; automatic hybrid not supported');
+ if(maxMemoryBytes!==undefined&&positive(requiredBytes)&&requiredBytes>maxMemoryBytes)return deny('Outside configured memory ceiling');
  if(usableBytes===null||!positive(requiredBytes)||requiredBytes>usableBytes)return deny(cuda?'Outside guarded GPU headroom':'Outside guarded RAM headroom');
  return {...output,allowed:true};
 }

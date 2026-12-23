@@ -47,3 +47,15 @@ test('GGUF vocabulary token cardinality read without retaining private vocabular
  assert.equal(parsed.complete,true);assert.equal(fromGguf(parsed).vocabSize,3);
  assert.equal(parsed.kv['tokenizer.ggml.tokens'],undefined);
 });
+
+test('explicit memory ceiling never expands actual free memory and rejects otherwise fitting artifacts',()=>{
+ const unrestricted=run(model,hw,{fitPolicy:'maximum-capacity'});
+ assert.equal(unrestricted.allowed,true);
+ const bounded=run(model,hw,{fitPolicy:'maximum-capacity',maxMemoryBytes:4*GIB});
+ assert.equal(bounded.allowed,false);
+ assert.equal(bounded.usableBytes,4*GIB);
+ assert.match(bounded.reason,/memory ceiling/);
+ const larger=run(model,hw,{fitPolicy:'maximum-capacity',maxMemoryBytes:16*GIB});
+ assert.equal(larger.usableBytes,unrestricted.usableBytes);
+ assert.equal(run(model,hw,{fitPolicy:'maximum-capacity',maxMemoryBytes:8*GIB}).allowed,true);
+});

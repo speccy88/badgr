@@ -184,3 +184,28 @@ test('automation preference switches safe fit to maximum capacity without alteri
  assert.equal(max.candidates[0].fit.policy,'maximum-capacity');
  assert.equal(safe.scope,max.scope);
 }));
+
+test('memory and SSD budgets are operator preferences; SSD is opt-in, fingerprinted and dispatched separately',()=>exchange(async(home,store)=>{
+ const root=join(home,'existing');mkdirSync(root);const local=join(root,'a.gguf');writeFileSync(local,buffers.a);
+ const cache=join(root,'fixture.ngram');writeFileSync(cache,'static test cache');
+ configureAutomation({home,updates:{enabled:true,modelRoots:[root],benchmarkMode:'agent',maxMemoryGiB:8}});
+ assert.equal(getAutomationStatus({home,store}).settings.ssdMode,'off');
+ assert.throws(()=>configureAutomation({home,updates:{maxMemoryGiB:0}}),/Invalid maxMemoryGiB/);
+ assert.throws(()=>configureAutomation({home,updates:{ssdMode:'ngram-cache'}}),/explicitly selected/);
+ const {deps}=fixtureDeps(store,[model('a',buffers.a,local)]);
+ const plain=await previewAutomation({home,store,refresh:true,deps});
+ configureAutomation({home,updates:{ssdMode:'ngram-cache',ssdCachePath:cache,maxSsdGiB:.01}});
+ const optim=await previewAutomation({home,store,refresh:true,deps});
+ assert.notEqual(plain.scope,optim.scope);assert.equal(optim.ssdCacheSha256,hash('static test cache'));
+ const original=deps.execute;
+ deps.execute=async args=>{
+  assert.equal(args.config.limits.maxMemoryBytes,8*2**30);
+  assert.equal(args.config.candidates[0].backend.optimization.staticSha256,optim.ssdCacheSha256);
+  assert.equal(args.config.candidates[0].backend.optimization.maxBytes,Math.floor(.01*2**30));
+  return original(args);
+ };
+ const r=await runAutomation({home,store,deps,force:true});
+ assert.equal(r.results[0].status,'completed');assert.equal(fs.readFileSync(cache,'utf8'),'static test cache');
+ writeFileSync(cache,'changed static test cache');
+ const changed=await previewAutomation({home,store,refresh:true,deps});assert.notEqual(changed.scope,optim.scope);
+}));

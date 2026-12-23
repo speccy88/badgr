@@ -243,7 +243,7 @@ export class TerminalUI {
   if(!has(this.controller,'updatePreference'))return;
   const save=n=>{
     const apply=()=>this.perform('Saving '+f.label,({signal})=>this.controller.updatePreference(f.key,n,{signal}));
-    if((f.confirm&&n===true&&v!==true)||(f.key==='retention'&&n!==v&&n!=='keep-all')){this.confirm(f.key==='retention'?'Change model weight retention? Only successfully tested and verified Badgr-owned downloads may be deleted; all benchmark records remain.':'Enable '+f.label+'?',apply);return;}
+    if((f.confirm&&n===true&&v!==true)||(f.key==='ssdMode'&&n!==v&&n!=='off')||(f.key==='retention'&&n!==v&&n!=='keep-all')){this.confirm(f.key==='retention'?'Change model weight retention? Only successfully tested and verified Badgr-owned downloads may be deleted; all benchmark records remain.':'Enable '+f.label+'?',apply);return;}
     return apply();
   };
   if(f.type==='bool')return save(!v);
@@ -490,6 +490,10 @@ export const automationPreferenceFields=Object.freeze([
  {key:'runtime',label:'Inference runtime',type:'enum',choices:['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal']},
  {key:'minModelGiB',label:'Minimum model size (GiB)',type:'number',min:0,max:128},
  {key:'maxModelGiB',label:'Max model size (GiB)',type:'number',min:.125,max:128},
+ {key:'maxMemoryGiB',label:'Memory watchdog ceiling (GiB)',type:'number',min:.25,max:1024},
+ {key:'ssdCachePath',label:'Existing static n-gram cache absolute path',type:'string'},
+ {key:'maxSsdGiB',label:'Maximum SSD cache (GiB)',type:'number',min:.001,max:128},
+ {key:'ssdMode',label:'SSD optimization',type:'enum',choices:['off','ngram-cache'],help:'Set cache path first. Explicitly opt in to reading a bounded static n-gram cache; no GPU spill.'},
  {key:'maxCandidates',label:'Max models per run',type:'int',min:1,max:10},
  {key:'query',label:'Optional model search',type:'string'},
  {key:'discoveryRepos',label:'Max catalog repositories per discovery',type:'int',min:1,max:100},
