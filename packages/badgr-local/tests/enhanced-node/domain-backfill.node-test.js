@@ -1,7 +1,10 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {stableHash} from '../../src/enhanced/store.js';
-import {selectDomainBackfill,verifyDomainBackfillLink,guardedDomainBaseline} from '../../src/enhanced/domain-backfill.js';
+import {selectDomainBackfill,verifyDomainBackfillLink,guardedDomainBaseline,loadDomainBackfillReservation} from '../../src/enhanced/domain-backfill.js';
 import {reserveCoverageReuse,settleCoverageReuse} from '../../src/enhanced/coverage-reuse-queue.js';
 const sha='a'.repeat(64),rev='b'.repeat(40),now=Date.parse('2031-01-01'),runtime='llama.cpp-cpu';
 const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:sha,gitBlob:rev}],sourceProof={protocol:'verified-git-closure-v1',commit:rev,files,closureDigest:stableHash(files)};
@@ -28,3 +31,15 @@ test('all prior domain records including partial, missing guards/pins, retention
  const f=fixture();mutate(f);assert.equal(await selectDomainBackfill(f),null);
  }
 });
+
+test('nested launch gate requires current process lock, durable exact reservation, canonical owned path and unchanged current source',async()=>{const f=fixture(),home=await fs.mkdtemp(path.join(os.tmpdir(),'backfill-lock-'));try{
+ const file=path.join(home,'managed-models','model.gguf');await fs.mkdir(path.dirname(file));await fs.writeFile(file,'fixture');f.state.owned[sha].file=file;f.state.schema=1;
+ const c=await selectDomainBackfill(f),identity=reserveCoverageReuse(f.state,c,now),candidate={sha256:sha,revision:rev,modelPath:file,backend:{kind:runtime,config:c.launchConfig}},args={home,identity,candidate,store:f.store,hardware:f.hardware,now};
+ await fs.writeFile(path.join(home,'automation-state.json'),JSON.stringify(f.state),{mode:0o600});
+ await assert.rejects(loadDomainBackfillReservation(args));
+ await fs.writeFile(path.join(home,'run.lock'),JSON.stringify({host:os.hostname(),pid:process.pid,token:'fixture'}),{mode:0o600});
+ assert.deepEqual(await loadDomainBackfillReservation(args),c.backfill);
+ await assert.rejects(loadDomainBackfillReservation({...args,candidate:{...candidate,revision:'c'.repeat(40)}}));
+ const m={...guardedDomainBaseline(f.store,'l').execution,revision:rev,runnerSourceProof:sourceProof,fixtureProtocol:'domain-scorecard-v1'};
+ assert.throws(()=>verifyDomainBackfillLink(f.store,c.backfill,{...m,runnerSourceProof:{...sourceProof,commit:'c'.repeat(40)}}));
+ }finally{await fs.rm(home,{recursive:true,force:true})}});
