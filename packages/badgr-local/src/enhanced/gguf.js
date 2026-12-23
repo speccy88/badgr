@@ -39,6 +39,12 @@ export function parseGgufBuffer(b,{maxEntries=100000}={}){
     for(let i=0;i<count;i++){
       try{const key=str(),type=u32();
         const keep=/^general\.|^split\.|^tokenizer\.chat_template$|\.(block_count|embedding_length|context_length|expert_count|expert_used_count|vocab_size|attention\.(head_count(_kv)?|key_length|value_length|sliding_window(_pattern)?|key_length_swa|value_length_swa)|ssm\..*)$/.test(key);
+        // Record tokenizer vocabulary cardinality without retaining token strings.
+        // A bounded peek is safe: val() still validates/skips the array itself.
+        if(key==='tokenizer.ggml.tokens'&&type===9&&p+12<=b.length){
+          const n=b.readBigUInt64LE(p+4);
+          if(n>0n&&n<=100000000n)kv['tokenizer.ggml.tokens.count']=Number(n);
+        }
         const value=val(type,keep);if(keep)kv[key]=value;
       }catch(e){complete=false;warning=e.message;break;}
     }
@@ -51,7 +57,7 @@ export function fromGguf(metadata) {
   return { architecture, layers:p('block_count'), hiddenSize:p('embedding_length'),
     attentionHeads:p('attention.head_count'), kvHeads:p('attention.head_count_kv'),
     keyHeadDim:p('attention.key_length'), valueHeadDim:p('attention.value_length'),
-    contextLength:p('context_length'),vocabSize:p('vocab_size')??null, slidingWindow:p('attention.sliding_window'), slidingWindowPattern:p('attention.sliding_window_pattern'),
+    contextLength:p('context_length'),vocabSize:p('vocab_size')??kv['tokenizer.ggml.tokens.count']??null, slidingWindow:p('attention.sliding_window'), slidingWindowPattern:p('attention.sliding_window_pattern'),
     experts:p('expert_count'), activeExperts:p('expert_used_count'),
     chatTemplate:typeof kv['tokenizer.chat_template']==='string'?'declared':null,
     recurrentStateBytes:null, metadataSource:'gguf-header', metadataComplete:metadata?.complete===true };

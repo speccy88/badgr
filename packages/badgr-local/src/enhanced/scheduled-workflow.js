@@ -8,7 +8,9 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {envelope,stableHash} from './store.js';
 import {runScheduled} from './schedule-runner.js';
-import {detectHardware} from './hardware.js';
+import {detectHardware,parseLinuxMem,parseMacVm} from './hardware.js';
+import {readGgufMetadata,fromGguf} from './gguf.js';
+import {fitReserves,evaluateFitPolicy} from './fit-policy.js';
 import {createBackend,BackendError} from './runtime.js';
 import {benchmarkBackend} from './tune.js';
 import {runSuite,buildCases,PodmanSandbox,redact,ModelProtocolError,InfrastructureError} from './agent.js';
@@ -37,11 +39,13 @@ function candidate(c){
 }
 function settings(config){
  const l=config.limits??{},p=config.promotion??{},b=config.benchmark??{};
+ const fitPolicy=config.fitPolicy??'safe-fit',reserves=fitReserves(fitPolicy,{minRamBytes:l.minRamBytes,minVramBytes:l.minVramBytes});
  return {
   maxModelBytes:number(l.maxModelBytes,16*GIB,1024,512*GIB,'maxModelBytes'),
   minDiskBytes:number(l.minDiskBytes,2*GIB,0,1024*GIB,'minDiskBytes'),
-  minRamBytes:number(l.minRamBytes,2*GIB,512*2**20,256*GIB,'minRamBytes'),
-  minVramBytes:number(l.minVramBytes,768*2**20,256*2**20,64*GIB,'minVramBytes'),
+  fitPolicy,
+  minRamBytes:number(reserves.ramReserveBytes,2*GIB,512*2**20,256*GIB,'minRamBytes'),
+  minVramBytes:number(reserves.gpuReserveBytes,768*2**20,256*2**20,64*GIB,'minVramBytes'),
   maxHostLoad:number(l.maxHostLoad,.8,.1,1,'maxHostLoad'),
   maxGpuUtilization:number(l.maxGpuUtilization,10,0,30,'maxGpuUtilization'),
   maxTemperatureC:number(l.maxTemperatureC,75,45,90,'maxTemperatureC'),
@@ -113,7 +117,17 @@ async function preflightDefault(c,info,config,s,home){
  if(!Number.isFinite(load)||load>s.maxHostLoad)return {allowed:false,reason:'Host load above configured margin'};
  if(!Number.isFinite(hw.disk?.freeBytes)||hw.disk.freeBytes<s.minDiskBytes)return {allowed:false,reason:'Insufficient disk headroom'};
  if(!Number.isFinite(hw.memory?.availableBytes)||hw.memory.availableBytes<s.minRamBytes)return {allowed:false,reason:'Insufficient host RAM headroom'};
- const modelBudget=info.size*1.2+GIB; // conservative coarse safety gate, not fit proof
+ let modelBudget=info.size*1.2+GIB; // safe-fit conservative coarse gate
+ let fit=null;
+ if(s.fitPolicy==='maximum-capacity'){
+  // Use the actual local artifact, not catalog guesses; repeated after SHA verification.
+  const metadata=await readGgufMetadata(info.actual,{maxBytes:64*2**20}),shape=fromGguf(metadata);
+  const launch=c.backend.config;
+  if(c.backend.kind!=='llama.cpp-cpu'&&launch.gpuLayers!==undefined&&launch.gpuLayers<shape.layers+1)return {allowed:false,reason:'Maximum capacity supports full GPU offload only; choose sufficient gpuLayers'};
+  fit=evaluateFitPolicy({format:'gguf',complete:metadata.complete,weightBytes:info.size,shape},hw,{runtime:c.backend.kind,contextTokens:s.contextTokens,fitPolicy:s.fitPolicy,minRamBytes:s.minRamBytes,minVramBytes:s.minVramBytes,cacheTypeK:launch.cacheTypeK??'f16',cacheTypeV:launch.cacheTypeV??'f16',microbatch:launch.microbatchSize??512});
+  if(!fit.allowed)return {allowed:false,reason:fit.reason};
+  modelBudget=fit.requiredBytes;
+ }
  if(c.backend.kind==='llama.cpp-cuda'){
   const nv=hw.gpus?.filter(g=>g.vendor==='nvidia')??[];
   if(nv.length!==1)return {allowed:false,reason:'Automatic CUDA guard supports one detected NVIDIA GPU only'};
@@ -127,10 +141,22 @@ async function preflightDefault(c,info,config,s,home){
   const temp=await temperatures();
   if((!temp.length&&!s.allowMissingTemperature)||temp.some(v=>v>s.maxTemperatureC))return {allowed:false,reason:'Temperature unavailable or above margin'};
  }
- return {allowed:true,hardware:hw,estimatedSafetyBudgetBytes:modelBudget};
+ return {allowed:true,hardware:hw,estimatedSafetyBudgetBytes:modelBudget,fit};
 }
 async function thermalDefault(c,s,{signal}={}){
  if(signal?.aborted)return false;
+ if(s.fitPolicy==='maximum-capacity'){
+  try{
+   const available=process.platform==='linux'?parseLinuxMem(await fs.readFile('/proc/meminfo','utf8')).availableBytes:
+    process.platform==='darwin'?parseMacVm((await exec('vm_stat',[],{timeout:4000,maxBuffer:4096})).stdout):os.freemem();
+   if(!Number.isFinite(available)||available<s.minRamBytes)return false;
+   if(c.backend.kind==='llama.cpp-cuda'){
+    const {stdout}=await exec('nvidia-smi',['--query-gpu=memory.free','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:1024});
+    const values=stdout.trim().split('\n').map(Number);
+    if(!stdout.trim()||values.length!==1||!Number.isFinite(values[0])||values[0]*2**20<s.minVramBytes)return false;
+   }
+  }catch{return false}
+ }
  if(c.backend.kind==='llama.cpp-cuda')try{
   const {stdout}=await exec('nvidia-smi',['--query-gpu=temperature.gpu','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:1024});
   const vals=stdout.trim().split('\n').map(Number);return vals.length===1&&Number.isFinite(vals[0])&&vals[0]<=s.maxTemperatureC;
@@ -209,7 +235,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    p.hardware=refreshed.hardware??p.hardware;
    const fresh=await fs.stat(p.info.actual);if(fresh.size!==p.info.size||fresh.ino!==p.info.ino||fresh.mtimeMs!==p.info.mtimeMs)throw Error('Artifact metadata changed after checksum verification');
    if(m.signal.aborted)return {completed:false};
-   const launchConfig={...c.backend.config,contextTokens:s.contextTokens};
+   const launchConfig={...c.backend.config,contextTokens:s.contextTokens,...(s.fitPolicy==='maximum-capacity'?{gpuLayers:c.backend.kind==='llama.cpp-cpu'?0:10000,microbatchSize:c.backend.config.microbatchSize??512,cacheTypeK:c.backend.config.cacheTypeK??'f16',cacheTypeV:c.backend.config.cacheTypeV??'f16'}:{})};
    backend=backendFactory({...c.backend,config:launchConfig,modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.min(120000,maxRunMs)});
    stage='load';
    const load=await backend.load(backend.model,launchConfig,{signal:m.signal});
