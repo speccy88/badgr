@@ -3,7 +3,7 @@ import {initSimulator} from './simulator-ui.js';
 import {chartWithExport,matchedPlot} from './charts.js';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
 const id=x=>document.getElementById(x);
-let rows=[],counts={};
+let rows=[],counts={},demoMode=false;
 const empty=text=>el('div',text,'empty');
 const clear=node=>node.replaceChildren();
 const fmt=x=>x==null?'—':typeof x==='number'?Number(x.toFixed(2)).toLocaleString():String(x);
@@ -22,7 +22,7 @@ function render(){
  for(const [k,v] of items){const tile=el('div',undefined,'hw-tile');tile.append(el('span',k),el('strong',v));tiles.append(tile);}hardware.append(tiles,details(h));}
  else hardware.append(empty('No profile stored. Run badgr enhance hardware first.'));
  const latest=latestMeasuredInference(rows);
- id('latest-title').textContent=latest?.generationRate===null?'Latest measured first response':'Latest measured throughput';
+ id('latest-title').textContent=demoMode?'Example throughput · fictional':latest?.generationRate===null?'Latest measured first response':'Latest measured throughput';
  const feature=id('latest-model');feature.replaceChildren();
  if(latest){feature.append(el('div',latest.model,'feature-name'),el('p',latest.runtime+' · '+latest.hardware),el('small',latest.protocol,'muted'));const stats=el('div',undefined,'feature-metrics');for(const [label,v,unit,cls] of [['Tokens / sec',latest.generationRate,'','speed'],['First response',latest.ttft===null?null:latest.ttft/1000,' s','response'],['Prompt tok / sec',latest.promptRate,'','coding']]){const metric=el('div',undefined,'metric');metric.append(el('strong',v===null?'Unavailable':fmt(v)+unit,cls),el('span',label));stats.append(metric);}feature.append(stats);}
  else feature.append(empty('No observed inference results yet.'));
@@ -33,7 +33,7 @@ function render(){
  renderRuntimes();
  renderHistory();
  renderComparisons();
- initSimulator(rows);
+ initSimulator(rows,{demo:demoMode});
 }
 function makeTable(headings,entries){
  const outer=el('div',null,'table'),table=el('table'),head=el('tr');
@@ -48,7 +48,7 @@ function descriptiveCell(primary,secondary){
 function renderComparisons(){
  const target=id('comparison-results'),runs=rows.filter(isRun);
  if(!runs.length){target.replaceChildren(empty('No observed run records. Predictions are never inserted as scores.'));return;}
- const chart=el('article');chart.append(el('h2','Measured agent throughput (strict tasks/minute)'));
+ const chart=el('article');chart.append(el('h2',demoMode?'Illustrative agent throughput (fictional values)':'Measured agent throughput (strict tasks/minute)'));
  const values=runs.map(agentView).filter(Boolean);
  if(!values.length)chart.append(empty('No measured agent throughput yet.'));
  else {
@@ -58,13 +58,13 @@ function renderComparisons(){
    return [descriptiveCell(v.model,v.framework),v.hardware,v.suite,fmt(v.strictSuccesses)+' / '+fmt(v.measured),td];
   })));
  }
- const perf=el('article');perf.append(el('h2','Measured inference'));
+ const perf=el('article');perf.append(el('h2',demoMode?'Illustrative inference (fictional values)':'Measured inference'));
  const measured=runs.map(inferenceView).filter(Boolean);
  if(!measured.length)perf.append(empty('No measured inference runs yet.'));
  else perf.append(makeTable(['Model / runtime','Hardware','Generation tok/s','Prompt tok/s','TTFT ms','Protocol / configuration'],measured.map(v=>[
   descriptiveCell(v.model,v.runtime),v.hardware,fmt(v.generationRate),fmt(v.promptRate),fmt(v.ttft),descriptiveCell(v.protocol,[v.config,v.detail].filter(Boolean).join(' · '))
  ])));
- const tuned=el('article');tuned.append(el('h2','Measured tuning candidates'));
+ const tuned=el('article');tuned.append(el('h2',demoMode?'Example tuning candidates':'Measured tuning candidates'));
  const candidates=runs.map(tuningView).filter(Boolean);
  if(candidates.length)tuned.append(makeTable(['Model / runtime','Hardware','Objective','Launch configuration','Baseline (held out)','Selected (held out)','Validation'],candidates.map(v=>[
    descriptiveCell(v.model,v.runtime),v.hardware,v.objective,v.config||'See run details',fmt(v.baseline),fmt(v.heldOut),v.validated?(v.improved?'Validated; improved':'Validated; no measured improvement'):'Not validated'
@@ -88,8 +88,8 @@ id('filter').addEventListener('change',renderHistory);
 id('hardware-select').addEventListener('change',renderRuntimes);
 id('recommend-form').addEventListener('submit',async ev=>{ev.preventDefault();const target=id('recommend-results');target.replaceChildren(empty('Calculating matched sets…'));try{
  const data=await json('/api/recommend?'+new URLSearchParams({workload:id('recommend-workload').value,sort:id('recommend-sort').value}));
- const blocks=[];for(const g of data.groups){const card=el('article');card.append(el('h2',(g.comparative?'Matched ranking':'Single measured configuration')+' · '+g.matchedCases+' trials'));const table=el('table'),head=el('tr');for(const h of ['Model / framework','Hardware','Strict success','Correct/min','Median s','Pareto'])head.append(el('th',h));table.append(head);
- for(const r of g.rows){const row=el('tr');row.append(descriptiveCell(r.model??'Unknown model',r.framework),el('td',hardwareLabel(r.hardware)),el('td',r.strictSuccesses+'/'+r.cases),el('td',fmt(r.correctTasksPerMinute)),el('td',fmt(r.medianLatencySeconds)),el('td',g.paretoFrontier.includes(r.runId)?'Yes':'No'));table.append(row);}const wrap=el('div',undefined,'table');wrap.append(table);card.append(chartWithExport(matchedPlot(g),'badgr-matched-'+g.comparisonKey.slice(0,10)),wrap);if(g.topTwoPaired)card.append(el('p','Top-two exact paired p-value: '+fmt(g.topTwoPaired.pValue)+' (conditional, no cross-group inference).'));blocks.push(card);}
+ const blocks=[];for(const g of data.groups){const card=el('article');card.append(el('h2',(demoMode?'Illustrative matched ranking':g.comparative?'Matched ranking':'Single measured configuration')+' · '+g.matchedCases+' trials'));const table=el('table'),head=el('tr');for(const h of ['Model / framework','Hardware','Strict success','Correct/min','Median s','Pareto'])head.append(el('th',h));table.append(head);
+ for(const r of g.rows){const row=el('tr');row.append(descriptiveCell(r.model??'Unknown model',r.framework),el('td',hardwareLabel(r.hardware)),el('td',r.strictSuccesses+'/'+r.cases),el('td',fmt(r.correctTasksPerMinute)),el('td',fmt(r.medianLatencySeconds)),el('td',g.paretoFrontier.includes(r.runId)?'Yes':'No'));table.append(row);}const wrap=el('div',undefined,'table');wrap.append(table);card.append(chartWithExport(matchedPlot(g,{demo:demoMode}),'badgr-matched-'+g.comparisonKey.slice(0,10),{demo:demoMode}),wrap);if(g.topTwoPaired)card.append(el('p','Top-two exact paired p-value: '+fmt(g.topTwoPaired.pValue)+' (conditional, no cross-group inference).'));blocks.push(card);}
  target.replaceChildren(...(blocks.length?blocks:[empty('No complete measured matching workload sets.')]),el('p',data.skipped.length+' run(s) excluded for incomplete/unmatched evidence. Ranking is conditional, not universal intelligence.'));
  }catch(e){target.replaceChildren(empty(e.message));}});
 id('estimate').addEventListener('submit',async ev=>{ev.preventDefault();const target=id('ladder-results');target.replaceChildren(empty('Calculating…'));try{
@@ -99,7 +99,7 @@ id('estimate').addEventListener('submit',async ev=>{ev.preventDefault();const ta
  const more=el('td'),d=el('details'),summary=el('summary','Memory breakdown');if(Number.isFinite(e.totalBytes)&&e.totalBytes>0){for(const [label,n] of [['Weights',e.weightsBytes],['KV cache',e.kvBytes],['Overhead',e.overheadBytes]]){if(!Number.isFinite(n))continue;const line=el('div',label+' '+fmt(n/1073741824)+' GiB '),bar=el('progress');bar.max=e.totalBytes;bar.value=n;bar.setAttribute('aria-label',label);line.append(bar);d.append(line);}}d.prepend(summary);d.append(el('pre',JSON.stringify(e,null,2)));more.append(d);tr.append(more);table.append(tr);}
  const wrap=el('div',null,'table');wrap.append(table);target.replaceChildren(data.rows.length?wrap:empty('No model rows in selected catalog.'));
  }catch(e){target.replaceChildren(empty(e.message));}});
-async function refresh(){try{const data=await json('/api/records');rows=data.records.filter(r=>data.demo||r.payload.source!=='synthetic-demo');counts=data.summary??{};id('demo-banner').hidden=!data.demo;if(data.demo){id('export').replaceChildren(el('h1','Demonstration data'),el('p','Exports are disabled in this isolated fictional demo.'));}render();id('error').textContent='';}catch(e){id('error').textContent=e.message;}}
+async function refresh(){try{const data=await json('/api/records');demoMode=data.demo===true;rows=data.records.filter(r=>demoMode||r.payload.source!=='synthetic-demo');counts=data.summary??{};id('demo-banner').hidden=!data.demo;if(demoMode){ id('comparison-eyebrow').textContent='FICTIONAL EXAMPLES';id('comparison-description').textContent='Fictional sample values demonstrate the layout and matched ranking. No actual model or hardware was measured.';id('rank-submit').textContent='Rank illustrative results';id('rank-description').textContent='Illustrative matched trial sets (fictional).';id('export').replaceChildren(el('h1','Demonstration data'),el('p','Exports are disabled in this isolated fictional demo.'));}render();id('error').textContent='';}catch(e){id('error').textContent=e.message;}}
 function setTheme(value){document.documentElement.dataset.theme=value;id('theme-toggle').textContent=value==='light'?'Dark theme':'Light theme';try{localStorage.setItem('badgr-theme',value);}catch{}}
 let theme='dark';try{if(localStorage.getItem('badgr-theme')==='light')theme='light';}catch{}setTheme(theme);id('theme-toggle').addEventListener('click',()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark'));
 refresh();

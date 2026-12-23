@@ -33,7 +33,7 @@ function profilePanel(index,initial){
   v.unified=['llama.cpp-metal','mlx-lm'].includes(v.runtime);return v;
  }};
 }
-let initialized=false,panels=[],catalogRecords=[];
+let initialized=false,panels=[],catalogRecords=[],demoMode=false;
 function updateQuant(){
  const r=catalogRecords.find(r=>r.id===id('sim-catalog').value);const variants=r?.payload?.variants??r?.payload?.models??[];
  const q=[...new Set(variants.map(m=>String(m.quantization??m.quant??'unknown')))].sort();id('sim-quantization').replaceChildren();const all=el('option','All recorded quantizations');all.value='';id('sim-quantization').append(all);for(const value of q){const item=el('option',value);item.value=value;id('sim-quantization').append(item);}
@@ -48,7 +48,7 @@ function render(data){
  economics.append(table(['Profile','Purchase','Annual energy (kWh)','Annual energy cost','First-year total','Electricity per 1M generated tokens','Purchase / assumed tok/s'],data.configurations.map(c=>[c.hardware.label,money(c.economics.purchaseCAD),fmt(c.economics.annualEnergyKWh),money(c.economics.annualElectricityCAD),money(c.economics.firstYearPurchasePlusElectricityCAD),money(c.economics.electricityCADPerMillionGeneratedTokens),money(c.economics.purchaseCADPerAssumedTokenPerSecond)])));
  economics.append(el('p','Costs are computed only from entered assumptions. Missing price, power or speed is left unavailable; purchase and energy do not include taxes or idle consumption.'));target.append(economics);
  const fit=el('article');fit.append(el('h2','Estimated placement · '+data.contextTokens.toLocaleString()+' context'),el('p',data.displayedVariants+' of '+data.matchingVariants+' matching catalog variants'+(data.truncated?' (preview limited).':'.')));
- const plot=footprintPlot(data);if(plot)fit.append(chartWithExport(plot,'badgr-hypothetical-memory'));
+ const plot=footprintPlot(data,{demo:demoMode});if(plot)fit.append(chartWithExport(plot,'badgr-hypothetical-memory',{demo:demoMode}));
  const rows=data.rows.flatMap(r=>r.profiles.map(p=>{
   const e=p.estimate,more=el('td'),details=el('details'),summary=el('summary','Sizing evidence'),pre=el('pre',JSON.stringify(e,null,2));details.append(summary,pre);more.append(details);
   return [r.model.id,r.model.quantization,p.label,(e.placement??'Unknown')+' / '+(e.status??'unknown'),e.totalBytes==null?'—':fmt(e.totalBytes/2**30)+' GiB',e.runtime?.state==='unsupported'?'Unsupported format/context':e.runtime?.state??'Unverified',e.speed?.generationRooflineTokensPerSecond==null?'—':fmt(e.speed.generationRooflineTokensPerSecond),more];
@@ -56,7 +56,8 @@ function render(data){
  fit.append(rows.length?table(['Model','Quantization','Profile','Estimated placement','Estimated memory','Runtime proof','Theoretical upper bound tok/s','Details'],rows):el('p','No matching catalog variants.'));
  target.append(fit);
 }
-export function initSimulator(records){
+export function initSimulator(records,{demo=false}={}){
+ demoMode=demo;
  catalogRecords=records.filter(r=>r.kind==='catalog');
  const c=id('sim-catalog');c.replaceChildren();for(const r of catalogRecords){const o=el('option',new Date(r.at).toLocaleString()+' · '+r.id.slice(0,8));o.value=r.id;c.append(o);}updateQuant();
  if(initialized)return;initialized=true;

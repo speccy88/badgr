@@ -15,9 +15,9 @@ function createSvg(title,subtitle,w,h){
  svg.append(node('rect',{width:w,height:h,rx:18,fill:palette.bg}),node('text',{x:27,y:33,fill:palette.cyan,'font-size':13,'font-weight':800,'letter-spacing':2},'◇ BADGR BENCHMARK'),node('text',{x:27,y:68,fill:palette.text,'font-size':24,'font-weight':900},title),node('text',{x:27,y:93,fill:palette.muted,'font-size':13},short(subtitle,110)));
  return svg;
 }
-export function matchedPlot(group){
+export function matchedPlot(group,{demo=false}={}){
  const data=measuredChartRows(group).slice(0,18),w=960,h=135+data.length*89;
- const svg=createSvg('MATCHED WORKLOAD EVIDENCE',group.matchedCases+' matched cases · throughput and strict success · measured only',w,h);
+ const svg=createSvg(demo?'ILLUSTRATIVE WORKLOAD COMPARISON':'MATCHED WORKLOAD EVIDENCE',group.matchedCases+' matched cases · '+(demo?'FICTIONAL EXAMPLE · not measured':'throughput and strict success · measured only'),w,h);
  const max=Math.max(.01,...data.map(x=>x.throughput));
  data.forEach((r,i)=>{
   const y=113+i*89;
@@ -34,10 +34,10 @@ export function matchedPlot(group){
  });
  return svg;
 }
-export function footprintPlot(data){
+export function footprintPlot(data,{demo=false}={}){
  const rows=(data.rows??[]).slice(0,10).flatMap(r=>r.profiles.map(p=>({label:r.model.id,quant:r.model.quantization,profile:p.label,e:p.estimate}))).filter(r=>Number.isFinite(r.e.totalBytes));
  if(!rows.length)return null;
- const w=960,h=138+rows.length*78,svg=createSvg('HYPOTHETICAL MEMORY FIT','First 10 matching variants · estimated bytes only · no measured throughput',w,h);
+ const w=960,h=138+rows.length*78,svg=createSvg('HYPOTHETICAL MEMORY FIT',demo?'Fictional model catalog · illustrative estimated bytes only':'First 10 matching variants · estimated bytes only · no measured throughput',w,h);
  const max=Math.max(1,...rows.map(r=>r.e.totalBytes));
  rows.forEach((r,i)=>{
   const y=112+i*78;
@@ -51,9 +51,10 @@ export function footprintPlot(data){
  svg.append(node('text',{x:540,y:109,fill:palette.muted,'font-size':10},'Cyan weights · Violet KV · Green overhead'));
  return svg;
 }
-export function chartWithExport(svg,name){
+export function chartWithExport(svg,name,{demo=false}={}){
  const block=html('div',undefined,'plot'),scroller=html('div',undefined,'plot-scroll');
  scroller.append(svg);block.append(scroller);
+ if(demo)return block;
  const button=html('button','Download PNG','outline');button.type='button';
  const msg=html('span','','muted');msg.setAttribute('role','status');
  button.addEventListener('click',async()=>{

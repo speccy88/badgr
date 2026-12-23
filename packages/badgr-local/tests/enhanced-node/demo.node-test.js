@@ -27,3 +27,27 @@ test('demo is deterministic, segregated, prominently labeled and excluded from n
   assert.equal((await get('/export/json')).status,403);
  }finally{await dashboard?.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('fictional demo chart labels are explicit and PNG export buttons are absent',async()=>{
+ const {matchedPlot,footprintPlot,chartWithExport}=await import('../../src/enhanced/dashboard/charts.js');
+ class Node {
+  constructor(tag){this.tag=tag;this.children=[];this.textContent='';this.attributes={};}
+  setAttribute(k,v){this.attributes[k]=v;}
+  append(...children){this.children.push(...children);}
+  addEventListener(){}
+ }
+ const original=globalThis.document;
+ globalThis.document={createElement:tag=>new Node(tag),createElementNS:(_,tag)=>new Node(tag)};
+ try{
+  const group=recommendRuns(demoRecords(),{allowDemo:true}).groups[0];
+  const chart=matchedPlot(group,{demo:true}),ordinary=matchedPlot(group);
+  assert.match(chart.attributes['aria-label'],/FICTIONAL EXAMPLE/);
+  assert.doesNotMatch(chart.attributes['aria-label'],/measured only/);
+  assert.match(ordinary.attributes['aria-label'],/measured only/);
+  assert.equal(chartWithExport(chart,'demo',{demo:true}).children.length,1);
+  assert.equal(chartWithExport(ordinary,'normal').children[1].textContent,'Download PNG');
+  const fit=footprintPlot({rows:[{model:{id:'Fictional',quantization:'Q4'},profiles:[{label:'Example',estimate:{totalBytes:1,weightsBytes:1,placement:'fits'}}]}]},{demo:true});
+  assert.match(fit.attributes['aria-label'],/Fictional model catalog/);
+  assert.equal(chartWithExport(fit,'demo-fit',{demo:true}).children.length,1);
+ }finally{if(original===undefined)delete globalThis.document;else globalThis.document=original;}
+});

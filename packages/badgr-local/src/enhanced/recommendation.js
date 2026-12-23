@@ -58,5 +58,5 @@ export function recommendRuns(records,{workload='agent',sort='throughput',crossM
   const front=pareto(ordered,[{field:'strictRate',direction:'max'},{field:'correctTasksPerMinute',direction:'max'},{field:'medianLatencySeconds',direction:'min'}]).map(r=>r.runId);
   ranked.push({comparisonKey,matchedCases:ordered[0]?.cases??0,rankingBasis:metric,comparative:ordered.length>=2,paretoFrontier:front,topTwoPaired:paired,rows:ordered.map(({trials,...row})=>row)});
  }
- return {schema:1,workload,sort,crossMachine,source:allowDemo?'synthetic-demo':'measured-matched-agent-trials',groups:ranked,skipped,warning:'A ranking is conditional on these cases/settings and verified local measurement provenance. No universal intelligence score.'};
+ return {schema:1,workload,sort,crossMachine,source:allowDemo?'synthetic-demo':'measured-matched-agent-trials',groups:ranked,skipped,warning:allowDemo?'Fictional sample values for illustration only; no actual model or hardware was measured.':'A ranking is conditional on these cases/settings and verified local measurement provenance. No universal intelligence score.'};
 }
