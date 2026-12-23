@@ -627,3 +627,37 @@ test('late draft-only role from real workflow guard is archived as static reject
  assert.equal(getAutomationStatus({home,store}).completed,0);
  assert.ok(fs.existsSync(join(home,'managed-models','a.gguf')));
 }));
+
+test('owned static pre-dispatch blocker survives crash intent; two committed headroom samples re-admit, never duplicate measured work',()=>exchange(async(home,store)=>{
+ const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b},u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b};
+ const str=x=>{const b=Buffer.from(x);return Buffer.concat([u64(b.length),b]);};
+ const fields=[['general.architecture','llama'],['llama.block_count',4],['llama.embedding_length',256],['llama.attention.head_count',4],['llama.attention.head_count_kv',2],['llama.attention.key_length',64],['llama.attention.value_length',64],['llama.context_length',8192],['llama.vocab_size',256]];
+ const header=Buffer.concat([Buffer.from('GGUF'),u32(3),u64(1),u64(fields.length),...fields.flatMap(([k,v])=>[str(k),u32(typeof v==='string'?8:4),typeof v==='string'?str(v):u32(v)])]),full=Buffer.concat([header,Buffer.alloc(1024)]),sha=hash(full);
+ const a=model('a',full);a.shape={...a.shape,vocabSize:256,metadataComplete:true,metadataSource:'gguf-header'};
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,fitPolicy:'maximum-capacity',maxMemoryGiB:.25,retention:'keep-all'}});
+ const managed=join(home,'managed-models');mkdirSync(managed,{mode:0o700});
+ const plan=await downloadHfGguf({repo:a.repo,revision:a.revision,filename:a.files[0].path,sizeBytes:full.length,sha256:sha,destinationRoot:managed,maxDownloadBytes:full.length,minDiskBytes:0,resume:true,dryRun:true});
+ mkdirSync(dirname(plan.output),{recursive:true,mode:0o700});writeFileSync(plan.output,full,{mode:0o600});
+ const {exactStat,metadataIdentity}=await import('../../src/enhanced/file-identity.js');
+ const stateFile=join(home,'automation-state.json'),state={schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{[sha]:{file:plan.output,sha256:sha,size:full.length,...metadataIdentity(await exactStat(o=>fs.promises.lstat(plan.output,o))),sourceVariant:a}},best:null,lastCycleId:null};
+ writeFileSync(stateFile,JSON.stringify(state));
+ const {deps,counters}=fixtureDeps(store,[a]);let t=Date.now(),now=()=>t;
+ const first=await runAutomation({home,store,deps,now,force:true});
+ assert.equal(first.admissionDecisions[0].state,'blocked');assert.equal(counters().executions,0);
+ let saved=JSON.parse(fs.readFileSync(stateFile));assert.ok(store.get(saved.admissionEvidence[sha].archiveId));
+ configureAutomation({home,updates:{maxMemoryGiB:8}});
+ t+=20000;
+ const positive=await runAutomation({home,store,deps,now,force:true});
+ assert.equal(positive.admissionDecisions[0].state,'observing');assert.equal(counters().executions,0);
+ // Simulated crash after the write-ahead intent and before final archive/state
+ // publication: discard favorable samples rather than admitting from them.
+ saved=JSON.parse(fs.readFileSync(stateFile));saved.admissionEvidence[sha]={...saved.admissionEvidence[sha],pending:true,archiveId:null};writeFileSync(stateFile,JSON.stringify(saved));
+ t+=20000;
+ const recovered=await runAutomation({home,store,deps,now,force:true});
+ assert.equal(recovered.admissionDecisions[0].state,'observing');assert.equal(counters().executions,0);
+ t+=20000;
+ const readmitted=await runAutomation({home,store,deps,now,force:true});
+ assert.equal(readmitted.admissionDecisions[0].state,'readmitted');assert.equal(counters().executions,1);assert.equal(counters().downloads,0);
+ t+=20000;await runAutomation({home,store,deps,now,force:true});assert.equal(counters().executions,1);
+ assert.ok(fs.existsSync(plan.output));
+}));

@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {acquireLock,atomicPrivateJson,envelope,stableHash} from './store.js';
@@ -24,6 +24,7 @@ import {planExploration,advanceExploration,rankCandidates,selectionEvidence} fro
 export {selectionEvidence} from './exploration.js';
 import {evaluateFitPolicy,FIT_POLICIES} from './fit-policy.js';
 import {standaloneModelRole} from './compatibility.js';
+import {observationFor,advanceAdmission,planCachePressure,ADMISSION_LIMIT} from './admission-evidence.js';
 import {downloadHfGguf} from './hf-download.js';
 import {runScheduledWorkflow} from './scheduled-workflow.js';
 import {PodmanSandbox,redact} from './agent.js';
@@ -139,6 +140,40 @@ async function managedFreeBytes(home,deps,observed){
  }catch{return null;}
 }
 const reservationKey=v=>stableHash({repo:v.repo,revision:v.revision,filename:v.files?.[0]?.path,sha256:v.files?.[0]?.sha256});
+function inspectAdmissionPrior(state,store,sha){
+ const prior=state.admissionEvidence?.[sha];
+ if(!prior)return null;
+ // Interrupted state publication retains the blocker and discards all
+ // favorable samples. It cannot authorize a launch, even if an orphan
+ // archive was appended before the crash.
+ if(prior.pending===true)return {...prior,state:'blocked',positive:null,archiveId:null,pending:undefined};
+ let row;try{row=typeof prior.archiveId==='string'?store?.get?.(prior.archiveId):null;}catch{return {};}
+ if(row?.kind!=='plan'||row.payload?.kind!=='owned-admission-evidence'||row.payload?.artifactId!=='sha256:'+sha||!row.payload.evidence||typeof row.payload.evidence!=='object'||stableHash(row.payload.evidence)!==stableHash({...prior,archiveId:undefined}))return {}; // invalid prior fails closed
+ return prior;
+}
+function admissionReview(c,state,store,{at,cycleId,commit=false,settings,persistState}){
+ const o=c.admissionEvidence;
+ if(!o)return null;
+ const prior=inspectAdmissionPrior(state,store,o.sha256);
+ const decision=advanceAdmission(prior,o,{at,cycleId:commit?cycleId:(prior?.positive?.cycleId??cycleId),minimumIntervalMs:Math.max(10000,settings.stabilizationSeconds*1000)});
+ if(commit&&decision.next&&decision.reason!=='invalid-prior-admission-evidence'){
+  state.admissionEvidence??={};
+  if(prior||Object.keys(state.admissionEvidence).length<ADMISSION_LIMIT){
+   const next={...decision.next,archiveId:undefined};
+   // Archive before atomic state publication. An orphan archive cannot grant
+   // readmission; only state referencing the exact archived evidence can.
+   const unchanged=prior&&typeof prior.archiveId==='string'&&prior.state===next.state&&stableHash(prior.blocked)===stableHash(next.blocked)&&stableHash(prior.last)===stableHash(next.last)&&stableHash(prior.positive)===stableHash(next.positive);
+   if(!unchanged){
+    // Write fail-closed intent before appending the archive. After a crash,
+    // reconstruction never counts the interrupted observation as favorable.
+    state.admissionEvidence[o.sha256]={...next,state:'blocked',positive:null,pending:true,archiveId:null};persistState();
+    const archiveId=add(store,'plan',{kind:'owned-admission-evidence',artifactId:'sha256:'+o.sha256,measured:false,runtimeStarted:false,reason:decision.reason,evidence:next});
+   state.admissionEvidence[o.sha256]={...next,pending:undefined,archiveId};persistState();}
+  }else if(!prior)decision.reason='admission-ledger-full-retain';
+ }
+ if(o.eligible===true&&!decision.allow){c.eligible=false;c.reason='Admission held: '+decision.reason;}
+ return {artifactId:'sha256:'+o.sha256,allow:decision.allow,reason:decision.reason,state:decision.next?.state??null,measured:false,runtimeStarted:false};
+}
 async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home),now=Date.now,manualModelId=null,manualForce=false}){
  const detect=deps.detect??detectHardware,discover=deps.discover??discoverModels;
  let ssdCache=null;
@@ -213,7 +248,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   // recover only the bounded header of this exact managed partial. The prefix
   // itself is still unverified; the later full checksum/preflight gates remain.
   let prefixHeader=null,ownedHeader=null;
-  if(settings.fitPolicy==='maximum-capacity'&&acquired?.owned&&(v.shape?.metadataComplete!==true||['gguf-resumable-prefix','gguf-owned-header'].includes(v.shape?.metadataSource))){
+  if((settings.fitPolicy==='maximum-capacity'||state.admissionEvidence?.[sha])&&acquired?.owned&&(v.shape?.metadataComplete!==true||['gguf-resumable-prefix','gguf-owned-header'].includes(v.shape?.metadataSource))){
    ownedHeader=await inspectOwnedGgufHeader(v,managed,own);
    if(ownedHeader.status==='complete'){
     admissionVariant={...v,shape:ownedHeader.shape};
@@ -266,7 +301,18 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
  prioritizeAcquisitions(candidates,freeBytes,pendingTransfers,settings.maxPendingDownloads);
  const hostLoad=hostLoadEvidence({state,store,hardware:h,runtime,scope,settings,scopeFor:archived=>scopeFor(archived,runtime,settings,ssdCache?.sha256),now:nowMs});
  const ranked=applyHostLoadRanking(candidates,hostLoad,settings.fitPolicy);
- return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates:ranked,suppressedManagedAliases,hostLoad,acquisition:acquisitionSummary(pendingTransfers,freeBytes,settings.maxPendingDownloads),exploration:row?.payload.exploration??null,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
+ const observed=new Set();
+ for(const c of ranked){
+  const o=observationFor(c,{scope,runtime,version:h.runtimes?.[runtime]?.version,settings});
+  if(!o||observed.has(o.sha256))continue;observed.add(o.sha256);
+  // Preview does not count as a separate stable interval or persist evidence.
+  c.admissionEvidence=o;c.eligibilityBeforeAdmission=c.eligible;c.reasonBeforeAdmission=c.reason;
+  c.admissionReview=admissionReview(c,state,store,{at:nowMs,cycleId:'preview',settings});
+ }
+ const acquisition=acquisitionSummary(pendingTransfers,freeBytes,settings.maxPendingDownloads);
+ const cachePressure=planCachePressure({candidates:ranked,attempts:state.attempts,owned:state.owned,freeBytes,pending:acquisition,protectedShas:[state.best?.sha256,stagedQueue(state.stagedStudy).active?.sha256].filter(Boolean)});
+
+ return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates:ranked,suppressedManagedAliases,hostLoad,acquisition,cachePressure,exploration:row?.payload.exploration??null,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
 }
 export async function previewAutomation({home,store,refresh=false,signal,deps={}}){
  if(!refresh)return preview({home,store,refresh,signal,deps});
@@ -286,7 +332,7 @@ export function getAutomationStatus({home,store,now=Date.now}){
  const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
  const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
   const p=r.payload;
-  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
  })??[];
  return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,stagedStudy:stagedQueue(s.stagedStudy),studies:studySummaries(s.attempts),aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
 }
@@ -385,6 +431,15 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    let pendingTransfers=pendingAcquisitions(previewed.candidates);
    if(dryRun)return {...base,status:'preview',runtime:previewed.runtime,candidates:previewed.candidates,errors:previewed.errors};
    let candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
+   const admissionCycle=randomUUID();
+   const commitAdmissions=rows=>rows.flatMap(c=>{
+    if(!c.admissionEvidence)return [];
+    c.eligible=c.eligibilityBeforeAdmission;c.reason=c.reasonBeforeAdmission;
+    const review=admissionReview(c,s,store,{at:now(),cycleId:admissionCycle,commit:true,settings:p,persistState:save});
+    return review?[review]:[];
+   });
+   base.admissionDecisions=commitAdmissions(candidates);base.cachePressure=previewed.cachePressure;save();
+
    if(manual&&!candidates.length)throw Error('Model is not in the current discovered catalog; refresh discovery');
    // A pinned metadata conflict is a static admission rejection, not a
    // measured runtime failure. Record evidence in this private cycle; retain
@@ -489,6 +544,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     const deletedPaths=new Set(Object.values(s.owned).filter(x=>x.deletedAt).map(x=>x.file));
     for(const c of previewed.candidates)if(c.installed&&c.variant.files?.some(f=>deletedPaths.has(f.path))){c.eligible=false;c.reason='Owned artifact cleaned under retention';}
     candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
+    // Same cycle is never an independent re-admission observation.
+    base.cachePressure=previewed.cachePressure;
    }
    let selected=candidates.filter(c=>c.eligible&&(manual||!c.selection?.backoffActive||research));
    // Never ask the adviser to choose ineligible, previously completed or backed-off
