@@ -65,7 +65,7 @@ export function planContextSampling({model,hardware,runtime,settings,baseLaunchC
 export function contextCapacity(rows){
  const validated=rows.filter(r=>r?.status==='completed'&&r.studyMatched===true&&r.studyReport?.contextEvidence?.verified===true&&r.memorySafety?.breach===null&&r.memorySafety?.cleanup?.confirmed===true&&r.configuration?.studyKind==='context');
  return {maximumReliableContext:Math.max(0,...validated.map(r=>Number.isFinite(r.studyReport.validatedThreshold?.actualPromptTokenRange?.min)?Math.floor(r.studyReport.validatedThreshold.actualPromptTokenRange.min):0))||null,
- measurements:validated.map(r=>({contextTokens:r.configuration.contextTokens,measuredPromptTokens:r.studyReport.measuredPromptTokens,correctRate:r.studyReport.correctRate,validatedThreshold:r.studyReport.validatedThreshold,summary:r.studyReport.summary,peakMemoryBytes:r.memorySafety?.highWaterBytes??null}))};
+ measurements:validated.map(r=>({contextTokens:r.configuration.contextTokens,measuredPromptTokens:r.studyReport.measuredPromptTokens,correctRate:r.studyReport.correctRate,validatedThreshold:r.studyReport.validatedThreshold,lengths:r.studyReport.lengths??[],elapsedMs:r.studyReport.elapsedMs??null,peakMemoryBytes:r.memorySafety?.devicePeakBytes??null}))};
 }
 /** Main effects from a complete matched L9 only. Confirmation remains separate;
  * these estimates cannot resolve factor interactions or guarantee global optimum. */

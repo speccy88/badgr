@@ -296,7 +296,7 @@ function resultSummary(store,result){
  const row=result?.resultId?store.get(result.resultId):null;
  const ids=row?.payload.reportIds??[];
  const study=ids.map(id=>store.get(id)).find(r=>r?.kind==='plan'&&r.payload.kind==='scheduled-study');
- if(study){const p=study.payload;return {benchmarkMode:'study',studyMatched:p.matched===true,matched:p.matched===true,studyIdentity:p.studyIdentity,repetitions:p.repetitions,strictSuccessRate:p.strictSuccessRate??null,correctTasksPerMinute:p.correctTasksPerMinute??null,studyReport:p.report??null,archiveIds:[row.id,...ids]};}
+ if(study){const p=study.payload;return {benchmarkMode:'study',studyMatched:p.matched===true,matched:p.matched===true,studyIdentity:p.studyIdentity,repetitions:p.repetitions,strictSuccessRate:p.strictSuccessRate??null,correctTasksPerMinute:p.correctTasksPerMinute??null,studyReport:p.report??null,memorySafety:row.payload.memorySafety??null,archiveIds:[row.id,...ids]};}
  const agent=ids.map(id=>store.get(id)).find(r=>r?.kind==='agent'&&r.payload.level==='quick'&&r.payload.kind==='run');
  const perf=ids.map(id=>store.get(id)).find(r=>r?.kind==='performance'&&r.payload.kind==='run');
  const summary=agent?.payload.summary,mode=row?.payload.benchmarkMode??'agent';
@@ -350,7 +350,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    if(research&&candidates.some(c=>c.eligible&&!Array.isArray(c.configurations))){
     try{const probe=deps.researchHelp??(async()=>{const {inspectExecutable}=await import('./runtime.js');return inspectExecutable(p.binary);});researchHelp=await probe();}catch{researchHelp='';}
    }
-   const configFor=c=>Array.isArray(c.configurations)&&c.configurations.length?c.configurations:research?planConfigurations({model:c.variant,hardware:previewed.hardware,runtime:previewed.runtime,help:researchHelp??'',settings:{...p,studyHistory:Object.values(s.attempts).filter(a=>a.sha256===c.sha256&&a.workloadScope===previewed.scope).map(a=>({...a,studyIdentity:a.configuration?.studyIdentity})),studyBaseScope:previewed.scope}}):[{id:'baseline',label:'Baseline',baseline:true,launchConfig:baseLaunchConfig(previewed.runtime,p),eligible:c.eligible,fit:c.fit}];
+   const configFor=c=>!study&&Array.isArray(c.configurations)&&c.configurations.length?c.configurations:research?planConfigurations({model:c.variant,hardware:previewed.hardware,runtime:previewed.runtime,help:researchHelp??'',settings:{...p,studyHistory:Object.values(s.attempts).filter(a=>a.sha256===c.sha256&&a.workloadScope===previewed.scope).map(a=>({...a,studyIdentity:a.configuration?.studyIdentity})),studyBaseScope:previewed.scope}}):[{id:'baseline',label:'Baseline',baseline:true,launchConfig:baseLaunchConfig(previewed.runtime,p),eligible:c.eligible,fit:c.fit}];
    const choose=(c,sha,{allowManual=true}={})=>{
     const configurations=configFor(c);
     if(research&&sha){
@@ -368,7 +368,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    const cleanTerminalOwned=async()=>{
     if(study&&p.retention==='keep-best')return false;
     if(!research||p.retention==='keep-all'||deadline.aborted)return 0;
-    s.best=bestCurrent();
+    if(!study)s.best=bestCurrent();
     if(p.retention==='keep-best'&&!s.best)return 0;
     // Coordinate with the scheduler's owned-runtime lock as well as the
     // automation lock we already hold. Never remove a model while another job

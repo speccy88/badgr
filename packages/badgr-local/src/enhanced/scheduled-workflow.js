@@ -324,8 +324,8 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const profileConfig={runtimeKind:c.backend.kind,launchConfig,budget,seed:s.seed,...(s.study?{study:s.study,sampling:s.sampling}:{}),maxMemoryBytes:s.maxMemoryBytes,strictGpu:c.backend.kind==='llama.cpp-cuda',...(c.backend.engineProfile?{engineProfile:c.backend.engineProfile}:{}),...(c.backend.optimization?{optimization:c.backend.optimization}: {})};
    if(s.study?.kind==='context'){
     stage='context-retrieval';
-    const {runLongContextStudy}=await import('./long-context.js');
-    const report=await runLongContextStudy({backend,contextStudy:{...s.study.contextStudy,maxOutputTokens:128},requestSettings:samplingRequest(s.sampling),signal:watchdog.signal,timeoutMs:s.requestTimeoutMs,maxStudyMs:Math.max(1000,maxRunMs-(now()-start)-1000)});
+    const runLongContextStudy=contextRunner??(await import('./long-context.js')).runLongContextStudy;
+    const report=await runLongContextStudy({backend,contextStudy:{...s.study.contextStudy,maxOutputTokens:128},requestSettings:samplingRequest(s.sampling),signal:watchdog.signal,timeoutMs:s.requestTimeoutMs,maxStudyMs:Math.max(1000,Math.min(3600000,maxRunMs-(now()-start)-1000))});
     completed=report.completed===true&&report.contextEvidence?.verified===true&&!watchdog.signal.aborted;
     reportIds.push(record('plan',{kind:'scheduled-study',runId,studyIdentity:s.study.identity,workload:s.study.workload,repetitions:1,matched:completed,strictSuccessRate:report.correctRate??null,report:{profileConfig,...report}}));
     if(!completed)failure='Context study lacked complete verified evidence';

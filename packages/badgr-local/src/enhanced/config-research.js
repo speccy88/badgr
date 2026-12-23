@@ -200,11 +200,17 @@ export function assessTerminalResearchGroup({configurations,planVerified,baseSco
   }
   return true;
  }
- function guardedScore(row){
+ function guardedScore(row,cfg){
   const p=row.payload,m=p.memorySafety;if(m.breach!==null||!Array.isArray(p.reportIds)||!p.reportIds.length)return false;
   return p.reportIds.some(id=>{
    const record=store.get(id),r=record?.payload;
-   if(!r||r.automationIdentity!==p.automationIdentity||r.artifactId!==p.artifactId||r.scheduleRunId!==p.scheduleRunId||r.kind!=='run')return false;
+   if(!r||r.automationIdentity!==p.automationIdentity||r.artifactId!==p.artifactId||r.scheduleRunId!==p.scheduleRunId )return false;
+   if(cfg?.studyKind){
+    if(record.kind!=='plan'||r.kind!=='scheduled-study'||r.matched!==true||r.studyIdentity!==cfg.studyIdentity||r.workload!==cfg.workload)return false;
+    if(cfg.studyKind==='context')return r.report?.contextEvidence?.verified===true&&r.report?.completed===true;
+    return r.repetitions===2&&r.report?.summary?.measured===8&&r.report?.summary?.attempted===8&&Number.isFinite(r.strictSuccessRate)&&Number.isFinite(r.correctTasksPerMinute);
+   }
+   if(r.kind!=='run')return false;
    if(settings.benchmarkMode==='inference')return record.kind==='performance'&&r.comparable===true&&r.summary?.completed===3&&Number.isFinite(r.summary.generationTokensPerSecond?.median)&&r.summary.generationTokensPerSecond.median>0;
    return record.kind==='agent'&&r.level==='quick'&&r.summary?.measured===4&&r.summary?.attempted===4&&Number.isFinite(r.summary.strictSuccessRate)&&r.summary.strictSuccessRate>=0&&r.summary.strictSuccessRate<=1&&Number.isFinite(r.summary.correctTasksPerMinute)&&r.summary.correctTasksPerMinute>=0&&!r.summary.infrastructureFailures&&!r.summary.disabled&&!r.summary.cancelled;
   });
@@ -223,7 +229,7 @@ export function assessTerminalResearchGroup({configurations,planVerified,baseSco
    if(legacyBaselineMatch(legacy,cfg,store,settings,runtime)){key=legacyKey;entry=legacy;completed=store.findCompletedAutomation(key);}
   }
   if(completed){
-   if(!validArchive(completed,key,true)||!guardedScore(completed)||!actualFailedLifecycles(key,cfg.id))return output(false,'completed-guarded-score-unverified');
+   if(!validArchive(completed,key,true)||!guardedScore(completed,cfg)||!actualFailedLifecycles(key,cfg.id))return output(false,'completed-guarded-score-unverified');
    proofs.push(completed.id);rows.push({id:cfg.id,status:'guarded-completed',archiveId:completed.id});continue;
   }
   if(!entry){
