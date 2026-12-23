@@ -123,3 +123,11 @@ test('deterministic resume stage cannot be removed or changed by a non-owner or 
  await assert.rejects(downloadHfGguf({...input,fetchImpl:()=>{throw Error('no network')}}),/not a regular file/);
  assert.deepEqual(await fs.readFile(target),content.subarray(0,9));await assert.rejects(fs.stat(output),/ENOENT/);
 }));
+test('remaining transfer budget, not full artifact size, controls resumed network I/O; insufficient budget preserves exact prefix',()=>resumable(async({input,prefix,output})=>{
+ await fs.writeFile(prefix,content.subarray(0,9));let calls=0;
+ await assert.rejects(downloadHfGguf({...input,maxTransferBytes:1,fetchImpl:()=>{calls++;throw Error('no network')}}),e=>e.partialPreserved===true&&/transfer budget/.test(e.message));
+ assert.equal(calls,0);assert.deepEqual(await fs.readFile(prefix),content.subarray(0,9));
+ const remaining=content.length-9;
+ const r=await downloadHfGguf({...input,maxTransferBytes:remaining,fetchImpl:async()=>{calls++;return rangeResponse(9,content.subarray(9))}});
+ assert.equal(calls,1);assert.equal(r.downloadedBytes,remaining);assert.equal(r.resumedBytes,9);assert.deepEqual(await fs.readFile(output),content);
+}));

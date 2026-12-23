@@ -92,7 +92,7 @@ export function selectConfiguration({configurations,baseScope,artifactSha,settin
   const entry=attempts[key];
   if(entry?.status==='completed'||store?.findCompletedAutomation?.(key))continue;
   if(research&&configuration.baseline&&legacyBaselineMatch(attempts[researchArtifactKey(baseScope,artifactSha)],configuration,store,settings,runtime))continue;
-  if(research&&entry&&!(entry.status==='failed'&&/cancel|timeout|interrupt|network|stream|transient/i.test(entry.reason??'')&&verifiedResume&&(manual&&force||!entry.retryAt||Date.parse(entry.retryAt)<=now)))continue;
+  if(research&&entry&&!(entry.status==='failed'&&(entry.partialPreserved===true||entry.pendingVariant||/cancel|timeout|interrupt|network|stream|transient/i.test(entry.reason??''))&&verifiedResume&&(manual&&force||!entry.retryAt||Date.parse(entry.retryAt)<=now)))continue;
   return {configuration,scope,key};
  }
  return null;

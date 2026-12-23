@@ -19,10 +19,10 @@ async function inspect(file,size,signal){
 /** Download one explicitly selected immutable public GGUF within operator caps. No repository code,
  * Python files, split shards, auxiliary weights, network credentials or overwrites. Dry-run creates nothing.
  * A missing publisher SHA must be separately opted into; computed SHA is never called source verification. */
-export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,destinationRoot,maxDownloadBytes,minDiskBytes=2*GIB,allowMissingChecksum=false,enabled=false,dryRun=true,timeoutMs=1800000,resume=false,fetchImpl=fetch,signal}={}){
+export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,destinationRoot,maxDownloadBytes,maxTransferBytes=maxDownloadBytes,minDiskBytes=2*GIB,allowMissingChecksum=false,enabled=false,dryRun=true,timeoutMs=1800000,resume=false,fetchImpl=fetch,signal}={}){
  if(typeof repo!=='string'||repo.length>200||!REPO.test(repo)||repo.includes('..')||typeof revision!=='string'||!REV.test(revision))throw Error('Immutable HF repository and revision required');
  if(typeof filename!=='string'||filename.length>1000||!filename.split('/').every(s=>s&&s!=='.'&&s!=='..'&&/^[A-Za-z0-9_. -]+$/.test(s))||!filename.endsWith('.gguf')||/-\d{5}-of-\d{5}\.gguf$/i.test(filename))throw Error('Select exactly one ordinary single-file GGUF');
- bounded(sizeBytes,4,512*GIB,'expected file size');bounded(maxDownloadBytes,0,512*GIB,'download byte limit');bounded(minDiskBytes,0,1024*GIB,'disk reserve');bounded(timeoutMs,1000,6*3600000,'timeout');
+ bounded(sizeBytes,4,512*GIB,'expected file size');bounded(maxDownloadBytes,0,512*GIB,'download byte limit');bounded(maxTransferBytes,0,maxDownloadBytes,'transfer byte limit');bounded(minDiskBytes,0,1024*GIB,'disk reserve');bounded(timeoutMs,1000,6*3600000,'timeout');
  if(sizeBytes>maxDownloadBytes)throw Error('Artifact exceeds configured download budget');
  if(sha256!==undefined&&sha256!==null&&(typeof sha256!=='string'||!HASH.test(sha256)))throw Error('Invalid publisher SHA-256');
  if(typeof resume!=='boolean'||resume&&!sha256)throw Error('Resumable download requires an immutable publisher SHA-256');
@@ -33,7 +33,7 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
  const dir=path.join(root,repo.replace('/','--')+'@'+revision.toLowerCase(),createHash('sha256').update(filename).digest('hex').slice(0,16));
  const output=path.join(dir,basename);
  const available=await freeBytes(root);
- const plan={repo,revision:revision.toLowerCase(),filename,sizeBytes,expectedSha256:sha256?.toLowerCase()??null,output,availableBytes:available,maxDownloadBytes,minDiskBytes,dryRun:true,requiredBytes:sizeBytes+minDiskBytes,resume};
+ const plan={repo,revision:revision.toLowerCase(),filename,sizeBytes,expectedSha256:sha256?.toLowerCase()??null,output,availableBytes:available,maxDownloadBytes,maxTransferBytes,minDiskBytes,dryRun:true,requiredBytes:sizeBytes+minDiskBytes,resume};
  if(dryRun)return plan;
  if(enabled!==true)throw Error('Actual download requires explicit enabled=true');
  const deadline=AbortSignal.any([AbortSignal.timeout(timeoutMs),...(signal?[signal]:[])]);
@@ -86,7 +86,8 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
   }
   if(!fd){fd=await fs.open(stage,'wx',0o600);stageOwned=true;}
   if(bytes<sizeBytes){
-   if(await freeBytes(root)<sizeBytes-bytes+minDiskBytes)throw new Error('Insufficient disk headroom');
+   if(sizeBytes-bytes>maxTransferBytes)throw Object.assign(new Error('Remaining bytes exceed this cycle transfer budget'),{retryable:true});
+   if(await freeBytes(root)<sizeBytes-bytes+minDiskBytes)throw Object.assign(new Error('Insufficient disk headroom'),{retryable:true});
    // Pin a single immutable revision. A nonempty prefix requires a precisely honored HTTP range.
    let url=new URL(HUB+'/'+repo.split('/').map(encodeURIComponent).join('/')+'/resolve/'+revision+'/'+filename.split('/').map(encodeURIComponent).join('/'));
    let response;
@@ -119,9 +120,9 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
     if(deadline.aborted)throw cancelled();
     const {done,value}=await reader.read();if(done)break;
     received+=value.byteLength;
-    if(bytes+value.byteLength>sizeBytes||received>maxDownloadBytes)throw invalid('Download exceeded exact byte budget');
+    if(bytes+value.byteLength>sizeBytes||received>maxTransferBytes)throw invalid('Download exceeded exact byte budget');
     const next=bytes+value.byteLength;
-    if(next>=nextDisk){const remain=sizeBytes-next;if(await freeBytes(root)<minDiskBytes+remain+value.byteLength)throw new Error('Disk reserve crossed');nextDisk=next+32*2**20;}
+    if(next>=nextDisk){const remain=sizeBytes-next;if(await freeBytes(root)<minDiskBytes+remain+value.byteLength)throw Object.assign(new Error('Disk reserve crossed'),{retryable:true});nextDisk=next+32*2**20;}
     if(magic.length<4)magic=Buffer.concat([magic,Buffer.from(value.subarray(0,4-magic.length))]);
     if(magic.length===4&&magic.toString('ascii')!=='GGUF')throw invalid('Artifact is not GGUF');
     hash.update(value);
@@ -141,7 +142,7 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
   await fs.link(stage,output);
   return {...plan,dryRun:false,downloadedBytes:received,resumedBytes,reused:false,calculatedSha256:calculated,sourceChecksumVerified:Boolean(sha256)};
  }catch(e){
-  const transient=!e.invalidArtifact&&(deadline.aborted||e.retryable||e instanceof TypeError||['AbortError','TimeoutError'].includes(e.name));
+  const transient=!e.invalidArtifact&&(deadline.aborted||e.retryable||['ENOSPC','EDQUOT'].includes(e.code)||e instanceof TypeError||['AbortError','TimeoutError'].includes(e.name));
   if(resume&&stageOwned&&transient){
    try{
     await fd?.sync();

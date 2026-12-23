@@ -174,7 +174,7 @@ test('automation preference switches safe fit to maximum capacity without alteri
  const bytes=Math.round(5.6*2**30);
  const model={id:'large',repo:'fixture/large',revision:'a'.repeat(40),source:'huggingface',format:'gguf',complete:true,weightBytes:bytes,files:[{path:'large-Q4_K_M.gguf',sizeBytes:bytes,sha256:'a'.repeat(64)}],quantization:'Q4_K_M',shape:{architecture:'llama',contextLength:32768,layers:32,attentionHeads:32,kvHeads:4,keyHeadDim:64,valueHeadDim:64,vocabSize:32768}};
  const hardware={...hw,gpus:[{vendor:'nvidia',freeBytes:7.6*2**30,totalBytes:8*2**30}],memory:{totalBytes:8*2**30,availableBytes:4*2**30},runtimes:{'llama.cpp-cuda':{available:true,version:'fixture-v1',hybrid:true}}};
- const deps={detect:async()=>hardware,discover:async()=>({variants:[model],errors:[]})};
+ const deps={detect:async()=>hardware,diskFree:async()=>hardware.disk.freeBytes,discover:async()=>({variants:[model],errors:[]})};
  configureAutomation({home,updates:{runtime:'llama.cpp-cuda',allowDownloads:true}});
  const safe=await previewAutomation({home,store,refresh:true,deps});
  assert.equal(safe.candidates[0].eligible,false);
@@ -329,4 +329,25 @@ test('adaptive hosted policy dispatches an allowed lane only, persists separate 
  deps.discover=async()=>({variants:[variant('c',10),variant('d',100)],errors:[],incomplete:false});
  const r2=await runAutomation({home,store,deps,force:true});assert.equal(r2.status,'completed');assert.equal(r2.policyDecision.source,'deterministic-feedback');assert.equal(r2.policyDecision.reason,'daily-policy-call-limit');assert.equal(r2.policyDecision.observations,1);assert.equal(calls,1);assert.equal(counters().executions,2);
  assert.ok(getAutomationStatus({home,store}).archives[0].policyDecision);
+}));
+
+test('simulated near-reserve disk blocks new acquisition during partial backoff; due partial resumes and reports remaining bytes',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-all',intervalHours:.01,maxPendingDownloads:2}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ let free=2*2**30+100,requests=0;const t={value:Date.now()},now=()=>t.value;
+ deps.diskFree=async()=>free;
+ deps.download=async o=>{
+  requests++;assert.equal(o.sha256,hash(buffers.a));
+  if(requests===1){const d=await downloadHfGguf({...o,dryRun:true});mkdirSync(dirname(d.output),{recursive:true});writeFileSync(join(dirname(d.output),'.resume-'+o.sha256),buffers.a.subarray(0,8));throw Object.assign(Error('Download cancelled or timed out'),{downloadedBytes:8,partialPreserved:true});}
+  assert.equal(o.minDiskBytes,2*2**30);return downloadHfGguf({...o,fetchImpl:async(_url,opts)=>{assert.equal(opts.headers.range,'bytes=8-');return new Response(buffers.a.subarray(8),{status:206,headers:{'content-range':'bytes 8-'+(buffers.a.length-1)+'/'+buffers.a.length,'content-length':String(buffers.a.length-8)}})}});
+ };
+ assert.equal((await runAutomation({home,store,deps,now})).status,'partial-or-blocked');
+ deps.discover=async()=>({variants:[model('b',buffers.b)],errors:[],incomplete:false});
+ // B fits the underlying filesystem by itself, but not while preserving A.
+ free=2*2**30+buffers.b.length+1;
+ const waited=await runAutomation({home,store,deps,now,force:true});assert.equal(requests,1);
+ assert.match(waited.reason,/Waiting for an incomplete download/);assert.equal(waited.acquisition.pendingCount,1);
+ assert.equal(waited.acquisition.pendingRemainingBytes,buffers.a.length-8);assert.equal(counters().executions,0);
+ t.value+=3600000;
+ const resumed=await runAutomation({home,store,deps,now,force:true});assert.equal(resumed.status,'completed');assert.equal(resumed.results[0].id,'a');assert.equal(resumed.results[0].resumedBytes,8);assert.equal(requests,2);assert.equal(resumed.acquisitionAfter.pendingCount,0);
 }));

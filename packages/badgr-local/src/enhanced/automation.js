@@ -1,3 +1,4 @@
+import {pendingAcquisitions,prioritizeAcquisitions,acquisitionCheck,acquisitionSummary} from './acquisition-policy.js';
 import {prepareAdaptivePolicy,applyAdaptivePolicy} from './adaptive-policy.js';
 import {rankResearchCandidates} from './ai-research.js';
 import {childEnvironment} from './child-environment.js';
@@ -22,7 +23,7 @@ import {RESEARCH_MODES,RESEARCH_KNOBS,baseLaunchConfig,planConfigurations,select
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,promotionMode:'off',promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,promotionMode:'off',promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -32,7 +33,7 @@ function read(file,otherwise,max=64*1024*1024){
 function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
  for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch','aiJudge'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
- for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,6,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true],['aiDailyCallLimit',0,10000,true],['aiJudgeCases',1,2,true],['policyDailyCallLimit',0,10000,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,6,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true],['aiDailyCallLimit',0,10000,true],['aiJudgeCases',1,2,true],['policyDailyCallLimit',0,10000,true],['maxPendingDownloads',1,8,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
  if(!['off','ngram-cache','ngram-dynamic'].includes(p.ssdMode)||typeof p.ssdCachePath!=='string'||p.ssdCachePath.length>4096||(p.ssdCachePath&&!path.isAbsolute(p.ssdCachePath)))throw Error('Invalid SSD cache settings');
  if(p.ssdMode==='ngram-cache'&&!p.ssdCachePath)throw Error('SSD cache requires an explicitly selected existing local cache file');
  if([p.aiModel,p.aiJudgeModel,p.policyModel].some(m=>typeof m!=='string'||!/^gpt-[A-Za-z0-9._-]{1,80}$/.test(m)))throw Error('Invalid OpenAI research model');
@@ -100,6 +101,17 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=n
  if(!reason&&!research&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
  return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v,...(acquired?{acquired}:{}),...(research?{configurations,researchChoice,baselineFit}:{})};
 }
+async function managedFreeBytes(home,deps,observed){
+ try{
+  if(deps.diskFree){const bytes=await deps.diskFree(home);return Number.isSafeInteger(bytes)&&bytes>=0?bytes:null;}
+  const dir=path.join(home,'managed-models');let root=home;
+  try{const st=await fsp.lstat(dir);if(!st.isDirectory()||st.isSymbolicLink())return null;root=dir;}catch(e){if(e.code!=='ENOENT')return null;}
+  const st=await fsp.statfs(root),free=Number(st.bavail)*Number(st.bsize);
+  if(!Number.isSafeInteger(free)||free<0)return null;
+  return Number.isSafeInteger(observed)&&observed>=0?Math.min(free,observed):free;
+ }catch{return null;}
+}
+const reservationKey=v=>stableHash({repo:v.repo,revision:v.revision,filename:v.files?.[0]?.path,sha256:v.files?.[0]?.sha256});
 async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home),now=Date.now,manualModelId=null,manualForce=false}){
  const detect=deps.detect??detectHardware,discover=deps.discover??discoverModels;
  let ssdCache=null;
@@ -108,7 +120,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   if(!st.isFile()||st.isSymbolicLink()||st.size<=0||st.size>Math.floor(settings.maxSsdGiB*GIB))throw Error('Selected SSD n-gram cache must be a regular file within the SSD ceiling');
   ssdCache=await fingerprint(settings.ssdCachePath,signal);
  }
- const h=await detect({diskPath:home,llamaBinary:settings.binary}),runtime=runtimeFor(h,settings),scope=scopeFor(h,runtime,settings,ssdCache?.sha256);
+ const detected=await detect({diskPath:home,llamaBinary:settings.binary}),freeBytes=await managedFreeBytes(home,deps,detected.disk?.freeBytes),h={...detected,disk:{...detected.disk,freeBytes}},runtime=runtimeFor(h,settings),scope=scopeFor(h,runtime,settings,ssdCache?.sha256);
  let ssdBlocker=null;
  if(settings.ssdMode!=='off'&&runtime){
   try{
@@ -150,7 +162,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
  // recorded in this private catalog, and reapply all current admission gates.
  const variants=[...(row?.payload.variants??[])].slice(0,1500),knownIds=new Set(variants.map(v=>v.id)),nowMs=now();
  const pending=new Map();
- for(const a of Object.values(state.attempts))if(a.status==='failed'&&HASH.test(a.sha256??'')&&/cancel|timeout|interrupt|network|stream|transient/i.test(a.reason??''))pending.set(a.sha256,a);
+ for(const a of Object.values(state.attempts))if(a.status==='failed'&&HASH.test(a.sha256??'')&&(a.partialPreserved===true||a.pendingVariant||/cancel|timeout|interrupt|network|stream|transient/i.test(a.reason??'')))pending.set(a.sha256,a);
  if(!settings.localOnly&&settings.allowDownloads&&(pending.size||Object.keys(state.owned).length)){
   for(const [sha,attempt] of pending){const v=attempt.pendingVariant;if(v?.source==='huggingface'&&v.files?.[0]?.sha256===sha&&!knownIds.has(v.id)&&variants.length<2000){variants.push(v);knownIds.add(v.id);}}
   for(const [sha,entry] of Object.entries(state.owned)){const v=entry.sourceVariant;if(!entry.deletedAt&&v?.source==='huggingface'&&v.files?.[0]?.sha256===sha&&!knownIds.has(v.id)&&variants.length<2000){variants.push(v);knownIds.add(v.id);}}
@@ -167,16 +179,17 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
    const partial=entry?await resumePrefixBytes({variant:v,bytes:v.weightBytes,sha256:sha},managed):0;
    let owned=false;
    if(own&&!own.deletedAt)try{const expected=await downloadHfGguf({repo:v.repo,revision:v.revision,filename:v.files[0].path,sizeBytes:v.weightBytes,sha256:sha,destinationRoot:managed,maxDownloadBytes:v.weightBytes,minDiskBytes:0,resume:true,dryRun:true});const st=await fsp.lstat(own.file);owned=st.isFile()&&!st.isSymbolicLink()&&st.ino===own.ino&&st.dev===own.dev&&st.size===own.size&&st.mtimeMs===own.mtimeMs&&await fsp.realpath(own.file)===expected.output&&within(await fsp.realpath(managed),expected.output);}catch{}
-   if(partial||owned)acquired={resumeBytes:partial,owned,backoff:!!(entry?.retryAt&&Date.parse(entry.retryAt)>nowMs),now:nowMs,manual:manualModelId===v.id,force:manualForce===true};
+   if(partial||owned)acquired={reservationKey:reservationKey(v),resumeBytes:partial,owned,retryAt:entry?.retryAt??null,backoff:!!(entry?.retryAt&&Date.parse(entry.retryAt)>nowMs),now:nowMs,manual:manualModelId===v.id,force:manualForce===true};
   }
   const view=candidateView(v,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker,research,acquired);
+  if(acquired?.resumeBytes>=4)acquired.reserve=!!(view.eligible||/^Outside guarded disk headroom/.test(view.reason??'')||/^No untested compatible configuration/.test(view.reason??'')&&view.configurations?.some(x=>x.eligible));
   if(acquired?.backoff&&!(acquired.manual&&acquired.force)){view.eligible=false;view.reason='Exact partial transfer waiting for normal backoff';}
   views.push(view);
  }
  const candidates=rankCandidates(views,{attempts:state.attempts,scope,benchmarkMode:settings.benchmarkMode,now:nowMs});
- const priority=c=>c.eligible?(c.acquired?.owned?2:c.acquired?.resumeBytes>0?1:0):0;
- candidates.sort((a,b)=>priority(b)-priority(a));
- return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates,exploration:row?.payload.exploration??null,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
+ const pendingTransfers=pendingAcquisitions(views);
+ prioritizeAcquisitions(candidates,freeBytes,pendingTransfers,settings.maxPendingDownloads);
+ return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates,acquisition:acquisitionSummary(pendingTransfers,freeBytes,settings.maxPendingDownloads),exploration:row?.payload.exploration??null,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
 }
 export async function previewAutomation({home,store,refresh=false,signal,deps={}}){
  if(!refresh)return preview({home,store,refresh,signal,deps});
@@ -196,7 +209,7 @@ export function getAutomationStatus({home,store,now=Date.now}){
  const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
  const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
   const p=r.payload;
-  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
  })??[];
  return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
 }
@@ -276,11 +289,13 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   if(!dryRun&&!manual&&!force&&s.nextDueAt&&Date.parse(s.nextDueAt)>now())return {...base,status:'not-due'};
   const deadline=AbortSignal.any([AbortSignal.timeout(p.maxRunMinutes*60000),...(signal?[signal]:[])]);
   const started=now(),save=()=>atomicPrivateJson(stateFile(home),s);
+  if(!dryRun)for(const a of Object.values(s.attempts))if(a.status==='acquiring'){a.status='failed';a.reason='Interrupted acquisition before publication';a.finishedAt=nowISO(now);a.partialPreserved=true;}
   if(!dryRun){s.lastStartedAt=base.startedAt;s.nextDueAt=new Date(started+Math.min(p.intervalHours,1)*HOUR).toISOString();save();}
   let failed=false,previewed=null,downloaded=0,dispatched=0,acquisitions=0,researchHelp=null;
   try{
    previewed=await preview({home,store,refresh:!manual||!store.list({kind:'catalog',limit:100}).some(r=>r.payload.automationCatalog===true),signal:deadline,persist:!dryRun,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force});
-   base.catalogId=previewed.catalogId;
+   base.catalogId=previewed.catalogId;base.acquisition=previewed.acquisition;
+   const pendingTransfers=pendingAcquisitions(previewed.candidates);
    if(dryRun)return {...base,status:'preview',runtime:previewed.runtime,candidates:previewed.candidates,errors:previewed.errors};
    const candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
    if(manual&&!candidates.length)throw Error('Model is not in the current discovered catalog; refresh discovery');
@@ -362,7 +377,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(p.policyMode==='openai'&&!permitted&&prepared.lanes.length>=2)base.policyDecision.reason='daily-policy-call-limit';
     }
    }
-   if(!selected.length){base.reason=manual?candidates[0]?.reason:'No new compatible candidates';}
+   if(!selected.length){base.reason=manual?candidates[0]?.reason:pendingTransfers.size?'Waiting for an incomplete download: current backoff or guarded disk reserve blocks new work':'No new compatible candidates';}
    const needsSandbox=selected.length&&p.benchmarkMode==='agent';
    const image=needsSandbox?await (deps.sandboxChoice??sandboxChoice)(p):null;
    if(needsSandbox&&!image)throw Error('No approved local Python sandbox image found. Install rootless Podman/cgroup v2 and preload a trusted Python image; no images are pulled automatically.');
@@ -396,9 +411,18 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        result.reason='Verified resumable prefix no longer available';base.results.push(result);continue;
       }
       if(acquisitions>=p.maxCandidates){result.reason='Cycle acquisition budget exhausted';base.results.push(result);continue;}
-      if(downloaded+c.bytes>p.maxDownloadGiB*GIB){result.reason='Cycle download budget exhausted';base.results.push(result);continue;}
-      const available=Math.floor(p.maxDownloadGiB*GIB-downloaded);
-      acquisitions++;const d=await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:available,resume:true,enabled:true,dryRun:false,signal:deadline});
+      const livePrefix=await resumePrefixBytes(c,managed)||0;
+      const diskFree=await managedFreeBytes(home,deps,previewed.hardware.disk?.freeBytes);
+      const disk=acquisitionCheck({candidate:c,freeBytes:diskFree,pending:pendingTransfers,maxPendingDownloads:p.maxPendingDownloads,prefixBytes:livePrefix});
+      result.acquisition=disk;
+      if(!disk.allowed){result.reason=disk.reason;base.results.push(result);continue;}
+      const available=Math.max(0,Math.floor(p.maxDownloadGiB*GIB-downloaded));
+      if(disk.transferBytes>available){result.reason='Cycle transfer budget exhausted';base.results.push(result);continue;}
+      // Persist exact immutable acquisition descriptor before network I/O,
+      // so a process interruption cannot strand an unknown partial.
+      s.attempts[key]={...existing,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,sha256:c.sha256,status:'acquiring',attempt:(existing?.attempt??0)+1,pendingVariant:c.variant,startedAt:nowISO(now),retryAt:new Date(now()+Math.max(.25,Math.min(p.intervalHours,2))*HOUR).toISOString()};save();
+      acquisitions++;const d=await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:Math.floor(p.maxDownloadGiB*GIB),maxTransferBytes:available,minDiskBytes:disk.diskReserveBytes,resume:true,enabled:true,dryRun:false,signal:deadline});
+      pendingTransfers.delete(reservationKey(c.variant));
       downloaded+=d.downloadedBytes;result.downloadedBytes=d.downloadedBytes;result.resumedBytes=d.resumedBytes??0;
       // Canonicalize the acquired regular file, not an arbitrary returned path.
       // macOS temporary homes commonly have /var -> /private/var aliases.
@@ -419,8 +443,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       if(historical&&!archived&&existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,sha256:fp.sha256,status:'completed',archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute};
       result.reason='Already tested';base.results.push(result);save();continue;
      }
-     if(existing?.retryAt&&Date.parse(existing.retryAt)>now()&&!resumeOverride){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
-     const attempt=(existing?.attempt??0)+1;
+     if(existing?.status!=='acquiring'&&existing?.retryAt&&Date.parse(existing.retryAt)>now()&&!resumeOverride){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
+     const attempt=existing?.status==='acquiring'?existing.attempt:(existing?.attempt??0)+1;
      s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
      dispatched++;
      const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started)),jobBudget=p.maxJobMinutes?Math.min(remaining,p.maxJobMinutes*60000):remaining;
@@ -445,15 +469,19 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt)continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
      }
     }catch(e){failed=true;result.status='failed';result.reason=e.message;
-     if(Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;result.downloadedBytes=e.downloadedBytes;result.resumedBytes=e.resumedBytes??0;result.partialPreserved=e.partialPreserved===true;}
-     if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,policyLane:result.policyLane,selection:c.selection,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,...(result.partialPreserved===true&&!c.installed?{pendingVariant:c.variant}:{}),finishedAt:nowISO(now),retryAt:new Date(now()+Math.min(p.intervalHours,2**Math.min(attempt,5))*HOUR).toISOString()};save();}}
+     if(Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;result.downloadedBytes=e.downloadedBytes;result.resumedBytes=e.resumedBytes??0;result.partialPreserved=e.partialPreserved===true;
+      if(result.partialPreserved&&!c.installed){const prefix=await resumePrefixBytes(c,managed)||0;if(prefix>=4)pendingTransfers.set(reservationKey(c.variant),{key:reservationKey(c.variant),prefixBytes:prefix,remainingBytes:c.bytes-prefix,backoff:true,retryAt:null});}}
+     if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,policyLane:result.policyLane,selection:c.selection,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,partialPreserved:result.partialPreserved===true,...(result.partialPreserved===true&&!c.installed?{pendingVariant:c.variant}:{}),finishedAt:nowISO(now),retryAt:new Date(now()+Math.min(p.intervalHours,2**Math.min(attempt,5))*HOUR).toISOString()};save();}}
     }
     base.results.push(result);
    }
+   if(dispatched===0&&acquisitions===0&&pendingTransfers.size&&!base.reason)base.reason='Waiting for an incomplete download: current backoff or guarded disk reserve blocks new work';
+   base.acquisitionAfter=acquisitionSummary(pendingTransfers,await managedFreeBytes(home,deps),p.maxPendingDownloads);
    if(deadline.aborted)failed=true;
   }catch(e){failed=true;base.reason=e.message;}
   if(previewed)s.best=p.researchMode==='balanced'?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
   s.failures=failed?Math.min(10,s.failures+1):0;s.lastFinishedAt=nowISO(now);s.nextDueAt=new Date(now()+(failed?Math.max(.25,Math.min(p.intervalHours,2**Math.min(s.failures,6))):p.intervalHours)*HOUR).toISOString();
+  if(!failed&&!manual&&dispatched===0&&base.reason?.startsWith('Waiting for an incomplete download')&&base.acquisition?.nextRetryAt&&Date.parse(base.acquisition.nextRetryAt)>Date.parse(s.nextDueAt))s.nextDueAt=base.acquisition.nextRetryAt;
   const result={...base,status:failed?'partial-or-blocked':'completed',runtime:previewed?.runtime??null,benchmarkMode:p.benchmarkMode,finishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,downloadedBytes:downloaded,best:s.best,bestHeldout:previewed?bestHeldoutResearchResult(s.attempts,previewed.scope):[],discoveryErrors:previewed?.errors??[],catalogIncomplete:previewed?.incomplete??false};
   const cycleId=add(store,'plan',{kind:'automation-cycle',...result});s.lastCycleId=cycleId;save();
   return {...result,archiveId:cycleId};
