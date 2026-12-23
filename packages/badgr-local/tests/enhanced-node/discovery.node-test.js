@@ -6,7 +6,7 @@ import path from 'node:path';
 import {groupWeightFiles,groupVariants,discoverModels,discoverHfRepo,discoverLocalModels,discoverOllamaManifests,fetchRemoteGgufHeader,nextLink,discoverHuggingFace} from '../../src/enhanced/discovery.js';
 import {parseGgufBuffer,fromGguf} from '../../src/enhanced/gguf.js';
 import {estimateCompatibility,kvEstimate,estimateContextLadder,compareMeasuredFootprint,buildOverheadCalibration,predictCalibratedFootprint,GIB} from '../../src/enhanced/compatibility.js';
-import {parseNvidia,parseLinuxMem,parseMacVm,detectHardware} from '../../src/enhanced/hardware.js';
+import {parseNvidia,parseLinuxMem,parseMacVm,parseLlamaDevices,parseLlamaVersion,detectHardware} from '../../src/enhanced/hardware.js';
 const SHA='a'.repeat(40);
 const io=(path,size=99)=>({path,size,type:'file'});
 const file=(name,size=99)=>({path:name,sizeBytes:size});
@@ -142,4 +142,26 @@ test('calibration retains scope, refuses extrapolation by default, enables expli
  const p=predictCalibratedFootprint(test,c,scope,{diagnosticExtrapolation:true});assert.equal(p.available,true);assert.equal(p.status,'diagnostic-extrapolation');assert.equal(p.usableAsLaunchGuarantee,false);
  assert.equal(predictCalibratedFootprint(test,c,{...scope,flashAttention:true},{diagnosticExtrapolation:true}).available,false);
  assert.throws(()=>buildOverheadCalibration(scope,[{scope:{...scope,flashAttention:true},estimate,observation}]),/mismatched/);
+});
+
+test('llama-server version and accelerator list distinguish actual devices from logs',async()=>{
+ const log='\nmetal_init: initializing\nversion: 8680 (15f786e65)\nbuilt with clang';
+ const devices='metal_init: MTL0 registered\nAvailable devices:\n  BLAS: Accelerate\n  MTL0: Apple GPU (16 GiB)\n';
+ assert.equal(parseLlamaVersion(log),'8680 (15f786e65)');
+ assert.equal(parseLlamaVersion('metal_init: MTL0 registered'),null);
+ assert.deepEqual(parseLlamaDevices(devices),{cuda:false,metal:true,vulkan:false,rocm:false});
+ assert.equal(parseLlamaDevices('Metal0: setup log'),null);
+ assert.equal(parseLlamaDevices('Available devices:\n  BLAS: Accelerate\n  Metal0: GPU').metal,true);
+ assert.equal(parseLlamaDevices('Available devices:\n  BLAS: Accelerate\nmetal_init: CUDA registered').cuda,false);
+ assert.equal(parseLlamaDevices('Available devices:\n  CUDA0: NVIDIA GPU\n  Vulkan1: example').cuda,true);
+ const osModule={platform:()=> 'darwin',arch:()=> 'arm64',cpus:()=>[{model:'Generic Apple CPU'}],totalmem:()=>16*GIB,freemem:()=>12*GIB,release:()=> 'test'};
+ const h=await detectHardware({osModule,statfs:async()=>({bavail:500,bsize:4096}),exec:async(file,args)=>{
+   if(file==='llama-server'&&args[0]==='--version')return log;
+   if(file==='llama-server'&&args[0]==='--list-devices')return devices;
+   throw Error('fixture unavailable');
+ }});
+ assert.equal(h.runtimes['llama.cpp-metal'].available,true);
+ assert.equal(h.runtimes['llama.cpp-metal'].version,'8680 (15f786e65)');
+ assert.equal(h.runtimes['llama.cpp-cpu'].version,'8680 (15f786e65)');
+ assert.equal(h.runtimes['llama.cpp-cuda'].available,false);
 });

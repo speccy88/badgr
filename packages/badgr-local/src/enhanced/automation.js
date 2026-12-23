@@ -66,7 +66,7 @@ function candidateView(v,h,r,p,scope,state){
  else if(!installed&&bytes>p.maxDownloadGiB*GIB)reason='Outside download budget';
  const known=sha&&!installed?state.attempts[artifactKey(scope,sha)]:null;
  if(!reason&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
- return {id:v.id,model:v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,eligible:!reason,reason:reason||null,variant:v};
+ return {id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,eligible:!reason,reason:reason||null,variant:v};
 }
 async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home)}){
  const detect=deps.detect??detectHardware,discover=deps.discover??discoverModels;

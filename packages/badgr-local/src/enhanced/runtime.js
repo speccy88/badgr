@@ -1,3 +1,4 @@
+import {parseLlamaDevices} from './hardware.js';
 /**
  * Badgr enhanced local inference runtime interface.
  * Standalone adapters never download weights, execute repository code, or
@@ -404,8 +405,8 @@ export class ManagedServerBackend extends OpenAIBackend {
         config.gpuLayers=0;
         for(const f of ['--device','--no-kv-offload','--no-op-offload'])if(!hasFlag(this.help,f))fail('unsupported_runtime','Strict CPU mode requires '+f+' to avoid hidden GPU compute/KV offload; use auto with unknown residency if these flags are not available.');
       }else if(a!=='auto'){
-        const match=a==='rocm'?/(ROCm|HIP\d|ROCm\d)/i:new RegExp(a,'i');
-        if(!this.devices||!match.test(this.devices))fail('unsupported_runtime','Requested acceleration not reported by installed binary --list-devices: '+a);
+        const detected=parseLlamaDevices(this.devices);
+        if(detected?.[a]!==true)fail('unsupported_runtime','Requested acceleration not reported by installed binary --list-devices: '+a);
         if(config.gpuLayers===0)fail('invalid_config','GPU acceleration requested with zero GPU layers.');
       }
     }

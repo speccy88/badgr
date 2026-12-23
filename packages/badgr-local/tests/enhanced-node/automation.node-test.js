@@ -58,7 +58,7 @@ test('disabled, no-candidates, preview, cadence and matching historical results 
  const {deps,counters}=fixtureDeps(store,[model('a',buffers.a,local)]);
  assert.equal((await runAutomation({home,store,deps})).status,'disabled');
  assert.equal((await runAutomation({home,store,deps,dryRun:true})).status,'preview');assert.equal(store.countSummary().catalogSnapshots,0);
- const catalog=await previewAutomation({home,store,refresh:true,deps});assert.equal(catalog.candidates[0].eligible,true);
+ const catalog=await previewAutomation({home,store,refresh:true,deps});assert.equal(catalog.candidates[0].eligible,true);assert.equal(catalog.candidates[0].model,'a.gguf');assert.equal(catalog.candidates[0].id,'a');
  // Same artifact, benchmark profile, model test scope, hardware and runtime version.
  const old=envelope('agent',{kind:'run',level:'quick',model:'fixture/a',artifactId:'sha256:'+hash(buffers.a),runtimeKind:'llama.cpp-cpu',hardware:hw,profileConfig:{budget:{context:4096,maxTokens:256,timeoutMs:60000,requestTimeoutMs:30000},launchConfig:{gpuLayers:0,contextTokens:4096},seed:42},summary:{measured:4,attempted:4,strictSuccessRate:1,correctTasksPerMinute:2,timeouts:0}});
  store.add(old);

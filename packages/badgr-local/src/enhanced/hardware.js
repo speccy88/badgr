@@ -21,6 +21,27 @@ export function parseMacVm(s){
  const val=k=>Number(new RegExp('^'+k+':\\s+(\\d+)','m').exec(s)?.[1]??0);
  return (val('Pages free')+val('Pages inactive')+val('Pages speculative'))*size;
 }
+/** Parse only the actual device-list section, never initialization log messages. */
+export function parseLlamaDevices(output){
+ if(typeof output!=='string')return null;
+ const lines=output.split(/\r?\n/),start=lines.findIndex(l=>/^\s*Available devices\s*:\s*$/i.test(l));
+ if(start<0)return null;
+ const detected={cuda:false,metal:false,vulkan:false,rocm:false};
+ for(const line of lines.slice(start+1)){
+  const label=/^\s*([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$/.exec(line);
+  if(!label)break;
+  const name=label[1];
+  if(/^CUDA\d*$/i.test(name))detected.cuda=true;
+  else if(/^(?:MTL|Metal)\d*$/i.test(name))detected.metal=true;
+  else if(/^Vulkan\d*$/i.test(name))detected.vulkan=true;
+  else if(/^(?:HIP|ROCm)\d*$/i.test(name))detected.rocm=true;
+ }
+ return detected;
+}
+export function parseLlamaVersion(output){
+ if(typeof output!=='string')return null;
+ return /^\s*(?:llama(?:\.cpp|-server)?\s+)?version\s*:?\s+(\d[^\r\n]*)$/im.exec(output)?.[1]?.trim().slice(0,180)??null;
+}
 export async function detectHardware({exec=execDefault,osModule=os,readFile=(p)=>fs.readFile(p,'utf8'),diskPath='.',statfs=fs.statfs,llamaBinary=process.env.BADGR_LLAMA_SERVER??'llama-server'}={}){
  const platform=osModule.platform(),architecture=osModule.arch(),cpus=osModule.cpus();
  const unity=platform==='darwin'&&architecture==='arm64';
@@ -54,12 +75,12 @@ export async function detectHardware({exec=execDefault,osModule=os,readFile=(p)=
  }
  const stat=await safe(()=>statfs(diskPath));const disk={freeBytes:stat?Number(stat.bavail)*Number(stat.bsize):null,source:'statfs'};
  const probe=async(command,args)=>{const out=await safe(()=>exec(command,args));return {available:out!==null,version:out?.split('\n')?.[0]?.slice(0,180)??null,source:'command probe',cpu:false,hybrid:false,tensorSplit:false};};
- const llama=await probe(llamaBinary,['--version']);const devices=llama.available?await safe(()=>exec(llamaBinary,['--list-devices'])):null;const deviceEvidence=devices?.slice(0,4096)??null;const availableDevices=devices?.split(/Available devices:?/i)?.[1]??'';const ollama=await probe('ollama',['--version']);
+ const llamaVersion=await safe(()=>exec(llamaBinary,['--version']));const llama={available:llamaVersion!==null,version:parseLlamaVersion(llamaVersion),source:'command probe',cpu:false,hybrid:false,tensorSplit:false};const devices=llama.available?await safe(()=>exec(llamaBinary,['--list-devices'])):null;const deviceEvidence=devices?.slice(0,4096)??null;const availableDevices=parseLlamaDevices(devices);const ollama=await probe('ollama',['--version']);
  const mlx=unity?await probe('mlx_lm.generate',['--help']):{available:false,source:'platform unsupported'};
  // Installed llama-server alone does not prove acceleration or a supported model architecture.
  const runtimes={'llama.cpp':{...llama,cpu:true},'llama.cpp-cpu':{...llama,cpu:true},
-    'llama.cpp-cuda':{...llama,available:devices===null?null:/\bCUDA\d*\s*:/i.test(availableDevices),hybrid:true,deviceEvidence},'llama.cpp-metal':{...llama,available:devices===null?null:/\bMetal\s*:/i.test(availableDevices),unified:unity,hybrid:false,deviceEvidence},
-    'llama.cpp-vulkan':{...llama,available:devices===null?null:/\bVulkan\d*\s*:/i.test(availableDevices),hybrid:true,deviceEvidence},'llama.cpp-rocm':{...llama,available:devices===null?null:/\b(?:HIP|ROCm)\d*\s*:/i.test(availableDevices),hybrid:true,deviceEvidence},mlx:{...mlx,unified:unity},'mlx-lm':{...mlx,unified:unity},ollama:{...ollama,cpu:true}};
+    'llama.cpp-cuda':{...llama,available:availableDevices?.cuda??null,hybrid:true,deviceEvidence},'llama.cpp-metal':{...llama,available:availableDevices?.metal??null,unified:unity,hybrid:false,deviceEvidence},
+    'llama.cpp-vulkan':{...llama,available:availableDevices?.vulkan??null,hybrid:true,deviceEvidence},'llama.cpp-rocm':{...llama,available:availableDevices?.rocm??null,hybrid:true,deviceEvidence},mlx:{...mlx,unified:unity},'mlx-lm':{...mlx,unified:unity},ollama:{...ollama,cpu:true}};
  return {profileVersion:1,source:'detected',timestamp:new Date().toISOString(),platform,release:osModule.release(),architecture,cpu,memory,gpus,disk,runtimes,
   missing:['measured memory bandwidth','measured PCIe bandwidth','measured storage throughput','thermal throttling','architecture support until runtime capability/launch test']};
 }
