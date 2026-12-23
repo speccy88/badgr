@@ -133,7 +133,10 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   const headerCeilingBytes=Math.max(1,Math.min(settings.maxModelGiB*GIB,memoryCeiling));
   const headerTargetBytes=Math.max(1,headerCeilingBytes*.86); // leave rough context/runtime overhead; not an admission gate
   const data=await discover({huggingFace:!settings.localOnly,query:settings.query,sort:'auto',pipelineTag:'text-generation',formats:['gguf'],maxPages:settings.discoveryPages,pageSize:plan.budget.pageSize,maxRepos:settings.discoveryRepos,
-    searchLanes:plan.selected,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,headerTargetBytes,headerCeilingBytes,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
+    searchLanes:plan.selected,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,
+    // Bound all range reads to at most 128 MiB across repo detail requests. Larger tokenizer
+    // tables may still be incomplete; don't relax complete metadata/launch guards.
+    maxHeaderBytes:Math.min(8*2**20,Math.floor(128*2**20/(2*settings.discoveryRepos))),headerTargetBytes,headerCeilingBytes,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
   const pagination=data.sources?.find(x=>x.source==='huggingface')?.pagination??data.pagination??[];
   data.exploration=settings.localOnly?prior:advanceExploration(plan,{pagination});
   if(persist){add(store,'hardware',h);catalogId=add(store,'catalog',{...data,automationCatalog:true});}else catalogId=null;row={id:catalogId,payload:data};

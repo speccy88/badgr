@@ -65,7 +65,7 @@ test('discovery lanes process varied query/sort/cursor and preserve incomplete m
 });
 test('unguarded historical telemetry and mismatched contexts cannot authorize a capacity override',async()=>{
  const {exactGuardedFitReview}=await import('../../src/enhanced/exploration.js');
- const scope={artifactSha256:HASH,runtimeBinarySha256:'c'.repeat(64),hardwareFingerprint:'d'.repeat(64),runtime:'llama.cpp-cuda',runtimeVersion:'fixture',launchConfig:{contextTokens:4096,cacheTypeK:'f16',cacheTypeV:'f16',microbatchSize:512}};
+ const scope={artifactSha256:HASH,runtimeBinarySha256:'c'.repeat(64),hardwareFingerprint:'d'.repeat(64),runtime:'llama.cpp-cuda',runtimeVersion:'fixture',launchConfig:{contextTokens:4096,cacheTypeK:'f16',cacheTypeV:'f16',flashAttention:'off',batchSize:512,microbatchSize:512}};
  const safety={kind:'llama.cpp-cuda',breach:null,cleanup:{confirmed:true},residency:'gpu-reported-full',strictCudaEvidence:{state:'verified'},peakGpuProcessBytes:6*GIB,devicePeakBytes:6*GIB,processSamples:8,swapoutDelta:0,minHostAvailableBytes:3*GIB,hostReserveBytes:GIB,minGpuFreeBytes:GIB,gpuReserveBytes:256*2**20,ceilingBytes:8*GIB};
  const sample={scope,runId:'one',completed:true,memorySafety:safety};
  assert.equal(exactGuardedFitReview({scope,observations:[sample,{...sample,runId:'two',scope:{...scope,launchConfig:{contextTokens:8192}}}],fit:{usableBytes:7.9*GIB}}).status,'unavailable');

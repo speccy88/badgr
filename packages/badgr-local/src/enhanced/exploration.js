@@ -84,7 +84,7 @@ function evidenceFor(v,fit,{now=Date.now(),attempts=[],benchmarkMode='agent'}={}
  const date=normDate(v.modifiedAt??v.updatedAt??v.createdAt);
  const ageDays=date===null?null:Math.max(0,(now-date)/86400000);
  const freshness=ageDays===null?.25:Math.exp(-ageDays/90);
- const popularity=Math.log10(1+Math.max(0,v.downloads??0));
+ const popularity=Math.log10(1+Math.max(0,finite(v.downloads)?v.downloads:0));
  const popularityHint=clamp(popularity/6);
  const utilization=positive(fit?.requiredBytes)&&positive(fit?.usableBytes)?fit.requiredBytes/fit.usableBytes:null;
  // Reward use of the actual available memory pool, but do not reward crossing it.
@@ -143,15 +143,17 @@ export function rankCandidates(rows,{attempts={},scope,now=Date.now(),benchmarkM
 export function exactGuardedFitReview({scope,observations=[],fit}={}){
  const reject=reason=>({status:'unavailable',reason,admissionOverride:false});
  if(!scope||!SHA.test(scope.artifactSha256??'')||!SHA.test(scope.runtimeBinarySha256??'')||
-    !SHA.test(scope.hardwareFingerprint??'')||scope.runtime!=='llama.cpp-cuda'||typeof scope.runtimeVersion!=='string'||
-    !scope.launchConfig||!Number.isSafeInteger(scope.launchConfig.contextTokens)||scope.launchConfig.contextTokens<1)return reject('Exact artifact, binary, hardware, and effective launch context identities required');
+    !SHA.test(scope.hardwareFingerprint??'')||scope.runtime!=='llama.cpp-cuda'||typeof scope.runtimeVersion!=='string'||!scope.runtimeVersion.trim()||
+    !scope.launchConfig||!Number.isSafeInteger(scope.launchConfig.contextTokens)||scope.launchConfig.contextTokens<1||!['f16','f32','bf16','q8_0','q4_0'].includes(scope.launchConfig.cacheTypeK)||!['f16','f32','bf16','q8_0','q4_0'].includes(scope.launchConfig.cacheTypeV)||
+    !['on','off','auto'].includes(scope.launchConfig.flashAttention)||!Number.isSafeInteger(scope.launchConfig.batchSize)||scope.launchConfig.batchSize<1||
+    !Number.isSafeInteger(scope.launchConfig.microbatchSize)||scope.launchConfig.microbatchSize<1)return reject('Exact artifact, binary, hardware, and effective launch context identities required');
  const scopeId=stableHash(scope),seen=new Set(),rows=[];
  for(const observation of observations){
    if(!observation?.scope||stableHash(observation.scope)!==scopeId||typeof observation.runId!=='string'||seen.has(observation.runId))continue;
    const m=observation.memorySafety;
    if(observation.completed!==true||m?.kind!=='llama.cpp-cuda'||m.breach!==null||m.cleanup?.confirmed!==true||m.residency!=='gpu-reported-full'||m.strictCudaEvidence?.state!=='verified'||
       !positive(m.peakGpuProcessBytes)||m.devicePeakBytes!==m.peakGpuProcessBytes||!positive(m.processSamples)||m.processSamples<3||
-      m.swapoutDelta!==0||!positive(m.minHostAvailableBytes)||m.minHostAvailableBytes<m.hostReserveBytes||!positive(m.minGpuFreeBytes)||m.minGpuFreeBytes<m.gpuReserveBytes||
+      m.swapoutDelta!==0||!positive(m.hostReserveBytes)||!positive(m.gpuReserveBytes)||!positive(m.minHostAvailableBytes)||m.minHostAvailableBytes<m.hostReserveBytes||!positive(m.minGpuFreeBytes)||m.minGpuFreeBytes<m.gpuReserveBytes||
       !positive(m.ceilingBytes)||m.devicePeakBytes>m.ceilingBytes)continue;
    seen.add(observation.runId);rows.push({runId:observation.runId,peakBytes:m.peakGpuProcessBytes,processSamples:m.processSamples,gpuReserveBytes:m.gpuReserveBytes,hostReserveBytes:m.hostReserveBytes});
  }
