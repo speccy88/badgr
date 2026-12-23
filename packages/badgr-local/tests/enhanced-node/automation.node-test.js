@@ -862,3 +862,9 @@ test('exact recent cross-artifact contention holds Nexus-like download, reports 
  const expired=await runAutomation({home,store,deps,now:()=>t+24*3600000+1000,force:true,dryRun:true});
  assert.equal(expired.candidates.find(c=>c.id==='nexus').eligible,true);
 }));
+test('domain measurement policy is opt-in and validates enum',()=>exchange(async(home)=>{
+ let out,err;const io={say:s=>out=JSON.parse(s),err:s=>err=s};
+ assert.equal(await enhancedCli(['automation-status','--home',home],io),0,err);assert.equal(out.settings.domainStudyPolicy,'promoted');
+ assert.equal(await enhancedCli(['automation-config','--home',home,'--domain-study','true','--domain-study-policy','all-completed'],io),0,err);assert.equal(out.domainStudyPolicy,'all-completed');
+ assert.notEqual(await enhancedCli(['automation-config','--home',home,'--domain-study-policy','invalid'],io),0);
+}));

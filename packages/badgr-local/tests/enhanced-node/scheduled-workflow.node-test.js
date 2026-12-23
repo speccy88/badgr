@@ -359,3 +359,17 @@ test('adaptive 30-second loading stability cannot be silently shortened to user 
   assert.equal(life.resourceDeferral.reason,'adaptive-stable-window-time-budget');assert.equal(life.resourceDeferral.runtimeStarted,false);assert.equal(life.hostLoading.measured,false);
  }finally{await clean(f);}
 });
+test('all-completed dedicated domain policy measures weak quick results before optional heldout without fabricating evidence',async()=>{
+ for(const [policy,weak,expected,condition] of [['all-completed',true,['quick','domain-scorecard-v1']],['promoted',true,['quick']],['all-completed',false,['quick','domain-scorecard-v1','standard-heldout-screening']],['all-completed',true,['quick'],'budget'],['all-completed',true,['quick'],'resume'],['all-completed',true,['quick'],'unsafe']]){
+ const f=await fixture();const calls=[];
+ const factory=()=>{const b={model:'fixture',kind:'fixture',child:null,load:async()=>{b.child={pid:123,exitCode:null,signalCode:null,kill(){throw Error('unexpected kill')}};return {managed:true}},unload:async()=>{b.child=null;return {ok:true}},generate:async()=>{throw Error('mock suite')}};return b};
+ const suite=async({level,cases,onResult,budget})=>{calls.push(level);const pass=level!=='quick'||!weak,results=cases.map(c=>({id:c.id,version:c.version,category:c.category,mode:c.mode,seed:c.seed,fixtureHash:createHash('sha256').update(JSON.stringify(c.fixture??{})).digest('hex'),status:condition==='unsafe'&&level==='quick'?'cancelled':pass?'completed':'model_failure',strictSuccess:pass,elapsedSeconds:1,budget:{...c.budget,...budget},framework:'reference',adapter:'fixture',isolation:c.mode==='agent'?{verified:true,imageId:'mock-only'}:null}));for(const r of results)await onResult(r);return {level,results,summary:{attempted:results.length,measured:results.length,strictSuccessRate:pass?1:0,correctTasksPerMinute:pass?60:0,disabled:0,infrastructureFailures:0,cancelled:condition==='unsafe'&&level==='quick'?4:0,timeouts:0}}};
+ try{const config={...f.config,limits:{...f.config.limits,maxRuntimeMs:600000,maxJobMs:500000},domainStudy:{enabled:true,policy,resume:condition==='resume',maxCases:9,maxDurationMs:condition==='budget'?120000:300000},promotion:{enabled:true,maxStandardCases:3,minRemainingMs:1000}};
+ const result=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory:factory,perf:async()=>({summary:{infrastructureFailures:0},trials:[]}),suite,coverageIdentity:async()=>{throw Error('synthetic proof unavailable')}});
+ assert.equal(result.results[0].status,condition==='unsafe'?'failed':'completed');assert.deepEqual(calls,expected);
+ const card=f.store.list({kind:'agent'}).find(r=>r.payload.level==='domain-scorecard-v1'&&r.payload.kind==='run');
+ if(policy==='all-completed'&&!condition){assert.equal(card.payload.domainScorecard.rows.filter(r=>r.measured===1).length,9);assert.equal(card.payload.requestedCases,9);}else assert.equal(card,undefined);
+ if(condition){const decision=f.store.list({kind:'plan'}).find(r=>r.payload.domainStudyPolicy==='all-completed'&&r.payload.domainPromotion);assert.equal(decision.payload.domainPromotion,({budget:'insufficient-balanced-time-budget',resume:'exact-coverage-unavailable',unsafe:'quick-unsafe-or-incomplete'})[condition]);}
+ }finally{await clean(f)}
+ }
+});

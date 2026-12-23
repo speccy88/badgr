@@ -21,8 +21,10 @@ export async function selectCoverageReuse({settings:p,state,store,candidates,sco
    const original=store.findCompletedAutomation(key),life=original?.payload;
    if(life?.completed!==true||life.artifactId!=='sha256:'+a.sha256||life.memorySafety?.breach!==null||life.memorySafety?.cleanup?.confirmed!==true||life.memorySafety?.swapoutDelta!==0||life.memorySafety?.killRequested!==false||!Array.isArray(life.reportIds)||life.reportIds.length>100)continue;
    const records=life.reportIds.map(id=>store.get(id)),quick=records.find(r=>r?.payload?.kind==='run'&&r.payload.level==='quick');
-   if(!fullyMeasured(quick,4)||!qualifying(quick,p))continue;
-   {
+   const all=p.domainStudyPolicy==='all-completed';
+   if(all){const q=quick?.payload,s=q?.summary;if(quick?.kind!=='agent'||q?.kind!=='run'||q.requestedCases!==4||q.completedCases!==4||s?.attempted!==4||s.measured!==4||s.infrastructureFailures!==0||s.disabled!==0||s.cancelled!==0||!Number.isFinite(s.strictSuccessRate)||!Number.isFinite(s.correctTasksPerMinute))continue;}
+   else if(!fullyMeasured(quick,4)||!qualifying(quick,p))continue;
+   if(!all){
     const heldout=records.find(r=>r?.payload?.kind==='run'&&(p.promotionProtocol==='practical-heldout-v2'?r.payload.level==='practical-heldout-v2'&&r.payload.practicalScorecard?.complete===true:['standard-heldout','standard-heldout-screening'].includes(r.payload.level)));
     if(!heldout||(!Number.isInteger(heldout.payload.requestedCases)||heldout.payload.requestedCases<1||heldout.payload.requestedCases>48||(p.promotionMode==='heldout'&&heldout.payload.requestedCases!==p.promotionCases))||!fullyMeasured(heldout,heldout.payload.requestedCases)||!qualifying(heldout,p))continue;
    }

@@ -46,3 +46,8 @@ test('unknown cleanup terminal and bounded attempts do not retry indefinitely',a
  assert.equal(await selectCoverageReuse(f.args),null);
  const g=fixture();g.state.coverageReuse[g.cohortId]={calls:6};assert.equal(await selectCoverageReuse(g.args),null);
 });
+test('all-completed permits exact finalized retained low-score quick cohort without heldout, never unmeasured',async()=>{
+ const f=fixture();f.settings.domainStudyPolicy='all-completed';f.quick.payload.summary={...f.quick.payload.summary,attempted:4,strictSuccessRate:0,correctTasksPerMinute:0,timeouts:2};f.life.payload.reportIds=['q','b'];
+ assert(await selectCoverageReuse(f.args));
+ for(const mutate of [r=>r.quick.payload.summary.attempted=3,r=>r.quick.payload.summary.cancelled=1,r=>r.quick.payload.summary.infrastructureFailures=1,r=>r.args.verifyChain=()=>{throw Error('unfinalized')}]){const g=fixture();g.settings.domainStudyPolicy='all-completed';g.quick.payload.summary.attempted=4;mutate(g);assert.equal(await selectCoverageReuse(g.args),null);}
+});
