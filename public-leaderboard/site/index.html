@@ -36,6 +36,14 @@
 <table id="benchmark-table" class="compact-columns"><thead><tr id="heads"></tr></thead><tbody id="results"></tbody></table>
 </div>
 <div id="empty" class="empty" role="status" hidden></div>
+<details id="domain-matrix-panel" class="domain-matrix-panel">
+<summary>All-domain evidence matrix</summary>
+<p>One row per exact scorecard, or an explicit missing-evidence row. Uses the explorer's current filters. Distinct dedicated, legacy and cumulative protocols remain separate. Click a domain to sort observed strict percentages (missing last); this is informational ordering, never a cross-protocol rank.</p>
+<label>Evidence view<select id="matrix-tier"><option value="all">All visible scorecards</option><option value="dedicated">Dedicated domain / professional</option><option value="coverage-resume-v1">Finalized cumulative coverage</option><option value="legacy-partial">Legacy partial</option><option value="missing">No visible scorecard</option></select></label>
+<p id="matrix-count" role="status" class="muted"></p>
+<div class="table-scroll" tabindex="0" aria-label="Scrollable domain coverage matrix"><table id="domain-matrix"><thead><tr id="matrix-heads"></tr></thead><tbody id="matrix-results"></tbody></table></div>
+<p class="muted">Not measured = this scorecard includes the domain but no measured cases. Outside protocol = this exact scorecard does not include that domain. No scorecard = no visible scorecard was published for this configuration. Filtered out means evidence exists in the contribution but is excluded by the active filters. Partial and legacy evidence are not ranked.</p>
+</details>
 </section>
 <section class="panel"><h2>How to interpret results</h2><div class="method-grid"><div><strong>Matched protocol only</strong><p>Quality rates are compared only for identical suite, case set, seed, token budget, context and Badgr source commit. A different protocol remains a separate observation. Missing metrics are not measured or filtered out; no reason for an unmeasured test is inferred. Use similar recorded workload to inspect multiple runner versions side by side; this does not establish equivalence.</p></div><div><strong>Observed memory</strong><p>Completed guarded runs include independent process peak counters, ceiling, cleanup and reserve evidence. Sampled CUDA peaks can miss brief transients.</p></div><div><strong>Community submissions</strong><p>Schema validation checks consistency, not whether another user’s measurements are independently reproducible. Verify comparable hardware and runtime flags.</p></div></div></section>
 </main><footer>Badgr · Apache-2.0 · Community benchmark summaries</footer>

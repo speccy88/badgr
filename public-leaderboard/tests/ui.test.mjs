@@ -19,7 +19,7 @@ class E {
  dispatch(name){this.events[name]?.()}
 }
 async function ui(row){
- const ids=['count-hardware','count-models','count-results','count-submissions','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','reset','match-note','shown','results','empty'];
+ const ids=['count-hardware','count-models','count-results','count-submissions','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty'];
  const options=['hardware','model','backend','version','quantization','context','suite','workload','protocol','sort','direction','secondary','view','columns','domain','domain-protocol'];
  const map=Object.fromEntries(ids.map(id=>[id,new E(options.includes(id)?'select':'div')]));
  map.sort.append(...['hardware','model','peak','limit','speed','quality','useful'].map(x=>new E('option',x,x)));map.sort.value='hardware';
@@ -108,4 +108,17 @@ test('professional accounting, tabular and bilingual domain columns keep separat
 test('cumulative scope is separate, cohort-wide peak labeled, partial cumulative rows cannot rank',async()=>{
  const make=(n)=>{const r=summarizeGuardedArchive(domainFixture({cap:27,completed:n}),args),d=r.results.find(x=>x.protocol.suite==='domain-scorecard-v1'),card=d.domainScorecard;delete d.domainScorecard;d.protocol.suite='coverage-resume-v1';d.metrics.functionalSuccesses=null;d.coverageScorecard={protocol:'coverage-resume-v1',fixtureProtocol:'domain-scorecard-v1',batches:n===27?3:1,expected:27,measured:n,complete:n===27,scorecard:card};r.provenance.evidence='completed-guarded-coverage-cohort';r.results=[d];return valid(r)};
  const m=await ui([make(27),make(9),summarizeGuardedArchive(domainFixture(),args)]);assert.equal(m.results.children.length,3);assert.ok(m.results.children.some(r=>text(r).includes('Cohort maximum')));change(m,'domain','python_coding');const opts=m['domain-protocol'].children.filter(o=>o.value.startsWith('coverage-resume-v1@'));assert.equal(opts.length,1);change(m,'domain-protocol',opts[0].value);assert.equal(m.results.children.length,1);assert.match(text(m.results.children[0]),/3 finalized batches/);assert.match(m['match-note'].textContent,/Exact matched complete/);
+});
+
+test('all-domain matrix keeps protocols separate and differentiates missing, outside protocol, unmeasured and partial evidence',async()=>{
+ const domain=summarizeGuardedArchive(domainFixture(),args),partial=summarizeGuardedArchive(domainFixture({cap:9,completed:0}),args),professional=summarizeGuardedArchive(professionalFixture(),args),none=summarizeGuardedArchive(fixture(),args);const m=await ui([domain,partial,professional,none]);
+ m['domain-matrix-panel'].open=true;m['domain-matrix-panel'].dispatch('toggle');
+ const matrix=m['matrix-results'],heads=m['matrix-heads'];
+ assert.equal(matrix.children.length,4);assert.equal(heads.children.length,20);assert.match(text(matrix),/Outside protocol/);assert.match(text(matrix),/No scorecard/);assert.match(text(matrix),/Not measured/);assert.match(text(matrix),/Partial/);assert.match(text(matrix),/strict/);
+ const py=heads.children.find(x=>x.attrs['data-key']==='python_coding');py.children[0].dispatch('click');assert.match(text(matrix.children[0]),/Domain study/);assert.match(text(matrix.children[0]),/3\/3 measured/);assert.match(m['matrix-count'].textContent,/informational ordering only/);
+ change(m,'matrix-tier','missing');assert.equal(matrix.children.length,1);assert.match(text(matrix),/No scorecard/);
+ change(m,'matrix-tier','dedicated');assert.equal(matrix.children.length,3);
+ change(m,'view','observations');assert.equal(matrix.children.length,3);
+ m.reset.dispatch('click');assert.equal(matrix.children.length,4);
+ change(m,'min-quality','51');assert.equal(m.results.children.length,1);assert.equal(matrix.children.length,1);assert.match(text(matrix),/Domain study/);
 });

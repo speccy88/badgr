@@ -271,3 +271,20 @@ For reproducible conversion, check out the exact archived runner source revision
 from trusted Git history; an unrelated newer working tree is not a substitute
 for its evaluator bytes. Verification is intentionally conservative and does not
 prove a contributor's claimed private measurements independently of their archive.
+
+### Inspect domain coverage
+
+Expand **All-domain evidence matrix** below the benchmark explorer. It follows the
+current explorer filters and shows the full domain/professional capability roster
+without combining separate scorecards. Each row represents one public
+contribution and exact scorecard protocol; the same model may appear more than once.
+Dedicated, cumulative and legacy evidence can be viewed separately. A cell
+distinguishes a protocol that excludes a domain, a planned but unmeasured domain,
+partial evidence, a complete row, and a configuration without a visible scorecard.
+The strict-success numerator and measured/expected denominator accompany every
+observed percentage. Sorting by a domain is informational, with absent values last;
+use the explorer's complete domain protocol selector for actual matched comparisons.
+The matrix renders at most 250 filtered rows at a time and reports its full count.
+The explorer's minimum strict-quality filter includes all observed agent-suite
+aggregates, including dedicated and cumulative scorecards, but never unmeasured
+zero-denominator results.
