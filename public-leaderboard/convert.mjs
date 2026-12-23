@@ -137,6 +137,7 @@ export function summarizeGuardedArchive(records,{runId,modelRepo,revision,quanti
  const byId=new Map(records.map(r=>[r.id,r]));
  const guardRow=byId.get(runId),guard=guardRow?.payload;
  assert(guardRow?.kind==='plan'&&guard?.kind==='scheduled-result'&&guard.scheduled===true&&guard.completed===true&&Array.isArray(guard.reportIds)&&guard.reportIds.length>0&&guard.reportIds.length<=4096,'Select a completed guarded scheduled-result record');
+ assert(!guard.reportIds.some(id=>byId.get(id)?.payload?.kind==='coverage-batch'),'Cumulative coverage cannot be published as a single guarded lifecycle; use the private coverage audit until cohort-wide publication provenance is defined');
  const artifactSha=HASH.exec(guard.artifactId??'')?.[1]?.toLowerCase();
  assert(artifactSha&&typeof guard.scheduleRunId==='string','Verified artifact identity missing');
  const rows=guard.reportIds.map(id=>byId.get(id)).filter(r=>['performance','agent'].includes(r?.kind)&&r.payload?.kind==='run');

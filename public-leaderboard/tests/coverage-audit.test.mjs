@@ -1,0 +1,21 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import fs from 'node:fs';
+import {coverageManifest,runCoverageBatch} from '../../packages/badgr-local/src/enhanced/coverage-resume.js';
+import {verifyPrivateCoverageArchive} from '../coverage-audit.mjs';
+import {summarizeGuardedArchive} from '../convert.mjs';
+const sha='a'.repeat(64),rev='b'.repeat(40),raw=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),files=['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js'];
+async function archive(){
+ const hw={platform:'linux',architecture:'x64',release:'fixture',memory:{totalBytes:8*2**30,unified:false},cpu:{model:'Intel Core i7'},gpus:[]},adapter={kind:'llama.cpp-cpu',model:'fixture'},sandbox={verified:true,adapter:'rootless-podman',imageId:'sha256:'+sha,memoryMiB:256,cpus:1,maxPids:64};
+ const identity=coverageManifest({protocol:'domain-scorecard-v1',artifactSha256:sha,revision:rev,instance:sha,engine:{executable:sha,version:'1234',libraries:[]},hardware:hw,launchConfig:{contextTokens:4096},actualConfig:{contextTokens:4096},args:['-m','/private/model.gguf'],sandbox,budget:{context:4096,maxTokens:768},adapter,runnerHashes:Object.fromEntries(files.map(f=>[f,createHash('sha256').update(fs.readFileSync(new URL('../../packages/badgr-local/src/enhanced/'+f,import.meta.url))).digest('hex')])),residency:'cpu-reported'});
+ const records=[],store={listCoverageBatches:()=>records.filter(r=>r.payload.kind==='coverage-batch'),findCoverageLifecycle:id=>records.find(r=>r.payload.kind==='scheduled-result'&&r.payload.scheduleRunId===id),get:id=>records.find(r=>r.id===id)};
+ let final;for(let i=0;i<3;i++){
+  const record=(kind,payload)=>{const id='r-'+String(records.length).padStart(4,'0');records.push({schema:1,id,kind,at:new Date(1700000000000+records.length*1000).toISOString(),payload:{...payload,scheduled:true,scheduleRunId:'batch-'+i,artifactId:'sha256:'+sha,hardware:hw}});return id};
+  const b=await runCoverageBatch({identity,store,adapter,sandbox,batchCap:9,maxStudyMs:900000,record,suite:async({cases})=>({results:cases.map(c=>({id:c.id,version:c.version,category:c.category,mode:c.mode,seed:c.seed,budget:identity.manifest.budget,model:adapter.model,adapter:adapter.kind,framework:'reference',frameworkVersion:null,fixtureHash:raw(c.fixture),isolation:c.mode==='agent'?sandbox:null,status:'completed',strictSuccess:true,functionalSuccess:true,elapsedSeconds:2}))})});
+  const batchId=record('plan',b),peak=(i+1)*2**30;final=record('plan',{kind:'scheduled-result',completed:true,failure:null,reportIds:[batchId],engineEvidence:{version:'1234'},memorySafety:{kind:'llama.cpp-cpu',breach:null,cleanup:{confirmed:true},killRequested:false,swapoutDelta:0,residency:'cpu-reported',devicePeakBytes:peak,peakRssBytes:peak,ceilingBytes:8*2**30,hostReserveBytes:2**30,minHostAvailableBytes:4*2**30-i*2**29,processSamples:4,sampleIntervalMs:200}});
+ }
+ return {records,runId:final,revision:rev,artifactSha256:sha};
+}
+test('private cumulative audit verifies exact 3-batch history, all guards and cumulative peak; never publishes',async()=>{const {records,...o}=await archive(),r=verifyPrivateCoverageArchive(records,o);assert.equal(r.batches,3);assert.equal(r.measured,27);assert.equal(r.complete,true);assert.equal(r.memory.peakBytes,3*2**30);assert.equal(r.publishable,false);assert.ok(!JSON.stringify(r).includes('cohortId'));assert.throws(()=>summarizeGuardedArchive(records,{...o,modelRepo:'fixture/model',quantization:'Q4_K_M',badgrCommit:'c'.repeat(40)}),/Cumulative coverage cannot be published/)});
+test('missing preceding batch/trial, changed source or guard, or duplicate measurement fails closed',async()=>{for(const alter of [r=>r.splice(r.findIndex(x=>x.payload.kind==='coverage-batch'),1),r=>r.splice(r.findIndex(x=>x.payload.kind==='coverage-trial'),1),r=>r.find(x=>x.payload.kind==='scheduled-result').payload.memorySafety.cleanup.confirmed=false,r=>r.find(x=>x.payload.kind==='coverage-batch').payload.priorMeasured=8,r=>r.find(x=>x.payload.kind==='coverage-batch').payload.trialRefs.push(r.find(x=>x.payload.kind==='coverage-batch').payload.trialRefs[0])]){const {records,...o}=await archive();alter(records);assert.throws(()=>verifyPrivateCoverageArchive(records,o));}});
