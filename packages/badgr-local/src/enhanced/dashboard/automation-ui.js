@@ -6,11 +6,11 @@ const display=value=>value===undefined||value===null||value===''?'—':String(va
 const bool=value=>String(value===true);
 const fields={
  mode:'auto-mode',intervalHours:'auto-interval',retention:'auto-retention',runtime:'auto-runtime',
- benchmarkMode:'auto-benchmark-mode',discoveryRepos:'auto-discovery-repos',discoveryPages:'auto-discovery-pages',maxModelGiB:'auto-max-size',maxCandidates:'auto-max-candidates',query:'auto-query',enabled:'auto-enabled',
+ benchmarkMode:'auto-benchmark-mode',discoveryRepos:'auto-discovery-repos',discoveryPages:'auto-discovery-pages',minModelGiB:'auto-min-size',maxModelGiB:'auto-max-size',maxCandidates:'auto-max-candidates',query:'auto-query',enabled:'auto-enabled',
  binary:'auto-binary',modelRoots:'auto-root',sandboxImage:'auto-sandbox',localOnly:'auto-local-only',
  maxDownloadGiB:'auto-download-limit',maxRunMinutes:'auto-duration',contextTokens:'auto-context',allowDownloads:'auto-downloads',allowMissingTemperature:'auto-temperature'
 };
-const numberKeys=new Set(['intervalHours','maxModelGiB','maxCandidates','maxDownloadGiB','maxRunMinutes','contextTokens','discoveryRepos','discoveryPages']);
+const numberKeys=new Set(['intervalHours','minModelGiB','maxModelGiB','maxCandidates','maxDownloadGiB','maxRunMinutes','contextTokens','discoveryRepos','discoveryPages']);
 const boolKeys=new Set(['enabled','localOnly','allowDownloads','allowMissingTemperature']);
 export function initAutomation({demo=false,onRefresh=()=>{}}={}){
  if(demo){byId('auto-disabled-demo').hidden=false;for(const element of byId('auto-controls').querySelectorAll('input,select,textarea,button'))element.disabled=true;}

@@ -16,7 +16,7 @@ import {PodmanSandbox,redact} from './agent.js';
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',runtime:'auto',binary:'llama-server',modelRoots:[],maxModelGiB:8,maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -26,7 +26,8 @@ function read(file,otherwise,max=64*1024*1024){
 function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
  for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
- for(const [k,min,max,int] of [['intervalHours',.25,720,false],['maxModelGiB',.125,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ for(const [k,min,max,int] of [['intervalHours',.25,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ if(p.minModelGiB>p.maxModelGiB)throw Error('Minimum model size exceeds maximum');
  if(!['agent','inference'].includes(p.benchmarkMode)||!['manual','automatic'].includes(p.mode)||!RETENTION.includes(p.retention)||!RUNTIMES.includes(p.runtime))throw Error('Invalid mode, retention or runtime');
  for(const k of ['binary','sandboxImage','query'])if(typeof p[k]!=='string'||p[k].length>(k==='query'?160:4096)||(!p[k]&&k!=='query'))throw Error('Invalid '+k);
  if(!Array.isArray(p.modelRoots)||p.modelRoots.length>20||p.modelRoots.some(x=>typeof x!=='string'||!path.isAbsolute(x)))throw Error('Model roots must be absolute paths');
@@ -69,8 +70,12 @@ function candidateView(v,h,r,p,scope,state){
  const sha=HASH.test(f?.sha256??'')?f.sha256.toLowerCase():null;
  let reason='';
  const estimate=r?estimateCompatibility(v,h,{runtime:r,contextTokens:p.contextTokens}):null;
+ const selection=selectionEvidence(v);
+ const declared=v.totalParameters??v.shape?.totalParameters;
  if(v.format!=='gguf'||v.complete!==true||v.files?.length!==1||!f?.path?.endsWith('.gguf'))reason='Requires a complete single-file GGUF';
- else if(!Number.isSafeInteger(bytes)||bytes>Math.floor(p.maxModelGiB*GIB)||bytes<4)reason='Outside model size budget';
+ else if(/(?:^|[-_.\/])(?:imatrix|mmproj|projector|tokenizer|vocab|adapter|lora)(?:[-_.\/]|$)/i.test(f.path))reason='Auxiliary file, not language-model weights';
+ else if(!installed&&Number.isFinite(declared)&&declared>0&&bytes/declared<.10)reason='Artifact is too small for declared model parameter count';
+ else if(!Number.isSafeInteger(bytes)||bytes>Math.floor(p.maxModelGiB*GIB)||bytes<Math.max(4,p.minModelGiB*GIB))reason='Outside model size budget';
  else if(!r)reason='No supported installed llama-server runtime detected';
  else if(v.pipeline&&!['text-generation','text2text-generation','conversational'].includes(v.pipeline))reason='Not a declared text-generation language model';
  else if(!['fully-gpu-resident','fully-unified-memory-resident','cpu-only'].includes(estimate?.placement)||estimate.status==='unsupported-context'||estimate.status==='unsupported-runtime')reason='Insufficient verified memory/architecture information or fit';
@@ -81,7 +86,7 @@ function candidateView(v,h,r,p,scope,state){
  else if(!installed&&bytes>p.maxDownloadGiB*GIB)reason='Outside download budget';
  const known=sha&&!installed?state.attempts[artifactKey(scope,sha)]:null;
  if(!reason&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
- return {selection:selectionEvidence(v),id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,eligible:!reason,reason:reason||null,variant:v};
+ return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,eligible:!reason,reason:reason||null,variant:v};
 }
 async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home)}){
  const detect=deps.detect??detectHardware,discover=deps.discover??discoverModels;

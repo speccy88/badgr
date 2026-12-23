@@ -134,3 +134,12 @@ test('automatic selection tests the highest capacity eligible candidate, not the
  assert.equal(r.status,'completed');assert.equal(r.results[0].model,'fixture/b');assert.equal(r.results[0].selection.policy,'capacity-and-precision-v1');
  assert.equal(counters().executions,1);assert.equal(counters().downloads,1);
 }));
+
+test('automatic screening rejects imatrix and undersized non-weight artifacts',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,maxCandidates:1}});
+ const aux={...model('a',buffers.a),totalParameters:9_000_000_000,files:[{path:'model.imatrix.gguf',sha256:hash(buffers.a),sizeBytes:buffers.a.length}]};
+ const good={...model('b',buffers.b)};
+ const {deps,counters}=fixtureDeps(store,[aux,good]);
+ const p=await previewAutomation({home,store,refresh:true,deps});assert.equal(p.candidates.find(x=>x.id==='a').eligible,false);
+ const r=await runAutomation({home,store,deps});assert.equal(r.results[0].id,'b');assert.equal(counters().downloads,1);
+}));

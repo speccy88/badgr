@@ -7,7 +7,7 @@ import {readGgufMetadata,parseGgufBuffer,fromGguf,fromConfig} from './gguf.js';
 const HUB='https://huggingface.co';
 const REPO=/^[\w.-]+\/[\w.-]+$/;
 const SAFE_SHA=/^[a-f0-9]{40,64}$/i;
-const ANCILLARY=/(?:^|[-_.\/])(?:mmproj|projector|adapter|lora|controlvector|mtp|draft|dspark|dflash|embed|reranker)(?:[-_.\/]|$)/i;
+const ANCILLARY=/(?:^|[-_.\/])(?:mmproj|projector|adapter|lora|controlvector|imatrix|importance-matrix|tokenizer|vocab|mtp|draft|dspark|dflash|embed|reranker)(?:[-_.\/]|$)/i;
 const SPLIT_GGUF=/^(.*)-(\d{5})-of-(\d{5})\.gguf$/i;
 const SPLIT_SAFE=/^(.*)-(\d{5})-of-(\d{5})\.safetensors$/i;
 const QUANT=/(?:^|[-.])((?:I?Q[1-8](?:_[A-Z0-9]+)*|MXFP4|TQ[12]_0|BF16|F16|F32|FP16|FP32|FP8|INT[248]|TERNARY|UD-IQ[1-8](?:_[A-Z0-9]+)*|UD-Q[1-8](?:_[A-Z0-9]+)*))(?=$|[-.])/i;

@@ -487,6 +487,7 @@ export const automationPreferenceFields=Object.freeze([
  {key:'benchmarkMode',label:'Benchmark workload',type:'enum',choices:['agent','inference'],help:'Agent quality and inference, or inference speed only.'},
  {key:'retention',label:'Keep downloaded model weights',type:'enum',choices:['keep-all','delete-after-test','keep-best'],help:'Only verified downloads owned by Badgr can be removed. Original models and results remain.'},
  {key:'runtime',label:'Inference runtime',type:'enum',choices:['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal']},
+ {key:'minModelGiB',label:'Minimum model size (GiB)',type:'number',min:0,max:128},
  {key:'maxModelGiB',label:'Max model size (GiB)',type:'number',min:.125,max:128},
  {key:'maxCandidates',label:'Max models per run',type:'int',min:1,max:10},
  {key:'query',label:'Optional model search',type:'string'},
