@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "6c3cbd67bd3e186cabeed5f3f43d35f5ef699523e4b3010d5b7dca236e47f683",
+  "provenance": {
+    "badgrCommit": "f3e7bcb93cfbbc39bf8d8b624bf98b847db002b5",
+    "evidence": "completed-guarded-lifecycle",
+    "artifactCheck": "sha256-verified-by-workflow",
+    "modelMetadata": "operator-declared-public-revision"
+  },
+  "hardware": {
+    "kind": "dedicated-gpu",
+    "platform": "linux",
+    "architecture": "x64",
+    "device": "NVIDIA GeForce RTX 2060 SUPER",
+    "deviceMemoryBytes": 8589934592,
+    "systemMemoryBytes": 7721418752
+  },
+  "model": {
+    "repository": "unsloth/Seed-Coder-8B-Instruct-GGUF",
+    "revision": "d94c768a507fc138c3b792b7a65a4db8938a0f15",
+    "quantization": "UD-IQ1_S",
+    "artifactSha256": "aefa304d0c9b0cbc0cdda22ed07e16cf9c5ec07a8b3bce040d85fbc17d77c9fd"
+  },
+  "runtime": {
+    "backend": "llama.cpp-cuda",
+    "version": "0.7.0-dev-b12178-03ec60072",
+    "contextTokens": 2048,
+    "cacheTypeK": "f16",
+    "cacheTypeV": "f16",
+    "flashAttention": "on",
+    "batchSize": null,
+    "microbatchSize": 512,
+    "threads": null,
+    "optimization": "none"
+  },
+  "memory": {
+    "scope": "cuda-process-vram",
+    "peakBytes": 2589982720,
+    "ceilingBytes": 8589934592,
+    "hostReserveBytes": 1073741824,
+    "gpuReserveBytes": 268435456,
+    "minHostAvailableBytes": 5234847744,
+    "minGpuFreeBytes": 5571084288,
+    "samples": 27,
+    "samplingIntervalMs": 200
+  },
+  "results": [
+    {
+      "kind": "performance",
+      "protocol": {
+        "version": "runtime-smoke-v1",
+        "suite": "runtime-smoke",
+        "caseSetSha256": "528df9a97ab9a9f1cce5d1fc7ad44bf48b51035284539d0b9427560f594b431d",
+        "samples": 3,
+        "seed": 42,
+        "contextTokens": 2048,
+        "maxTokens": 128,
+        "timeoutMs": null,
+        "requestTimeoutMs": 30000,
+        "repetitions": 1,
+        "warmups": 0,
+        "framework": null,
+        "frameworkVersion": null,
+        "temperature": 0.2,
+        "topP": 0.95,
+        "topK": 20,
+        "thinking": false
+      },
+      "protocolSha256": "6f79f51a044cf19191e945b6d9eeae23a3107ea158733cce3d891648ccbb0a9d",
+      "comparable": false,
+      "metrics": {
+        "completed": 3,
+        "generationTokensPerSecond": 60.0896086288678,
+        "promptTokensPerSecond": 512.3825789923143,
+        "ttftMs": 54.07917299994733,
+        "endToEndOutputTokensPerSecond": 49.854661664975545
+      }
+    },
+    {
+      "kind": "agent",
+      "protocol": {
+        "version": "badgr-agent-case-v1",
+        "suite": "quick",
+        "caseSetSha256": "60b6a272c59cb13d32541554dd9376b2e909d375e1aeb73b6a34ce5871d49790",
+        "samples": 4,
+        "seed": 42,
+        "contextTokens": 2048,
+        "maxTokens": 256,
+        "timeoutMs": 60000,
+        "requestTimeoutMs": 30000,
+        "repetitions": 1,
+        "warmups": 0,
+        "framework": "reference",
+        "frameworkVersion": null,
+        "temperature": null,
+        "topP": null,
+        "topK": null,
+        "thinking": null
+      },
+      "protocolSha256": "f3935cdbb7ddc4e1d73e434a1774b8d7b9e749d11726abcd7b8af271f82e1839",
+      "comparable": true,
+      "metrics": {
+        "measured": 4,
+        "strictSuccesses": 2,
+        "functionalSuccesses": 2,
+        "elapsedSeconds": 2.2132662280000512
+      }
+    }
+  ]
+}
