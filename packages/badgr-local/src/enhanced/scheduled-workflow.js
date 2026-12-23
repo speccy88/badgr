@@ -1,5 +1,6 @@
 import {waitForStableResources} from './resource-stabilization.js';
 import {buildOpenEndedCases,generateSyntheticAnswer,judgeSyntheticAnswer} from './ai-eval.js';
+import {normalizeSampling,samplingRequest} from './context-sampling-research.js';
 import {childEnvironment} from './child-environment.js';
 // Actual opt-in local scheduled benchmark workflow. SPDX-License-Identifier: Apache-2.0
 import os from 'node:os';
@@ -17,7 +18,7 @@ import {fitReserves,evaluateFitPolicy} from './fit-policy.js';
 import {createBackend,BackendError} from './runtime.js';
 import {createMemoryWatchdog,sampleMemoryTelemetry,timedTelemetryProbe,DEFAULT_MAX_MEMORY_BYTES} from './memory-watchdog.js';
 import {benchmarkBackend} from './tune.js';
-import {runSuite,buildCases,PodmanSandbox,redact,ModelProtocolError,InfrastructureError} from './agent.js';
+import {runSuite,buildCases,summarize,PodmanSandbox,redact,ModelProtocolError,InfrastructureError} from './agent.js';
 
 const exec=promisify(execFile),GIB=2**30;
 const INFERENCE_PROMPTS=[
@@ -53,6 +54,15 @@ function candidate(c){
  const key=artifactId+':'+stableHash({kind:options.kind,binary:options.binary,config:options.config,engineProfile:options.engineProfile??null,optimization:options.optimization??null}).slice(0,32);
  return {id:c.id,key,artifactId,sha256,modelPath:c.modelPath,modelName:c.modelName,backend:options};
 }
+function studySettings(value,contextTokens){
+ if(value===undefined)return null;
+ if(!value||typeof value!=='object'||!isHash(value.identity)||!['context','sampling'].includes(value.kind)||!Array.isArray(value.seeds)||!value.seeds.every(x=>Number.isInteger(x)&&x>=0&&x<=2147483647))throw Error('Invalid guarded research study');
+ const c=value.contextStudy;
+ if(value.kind==='context'){
+   if(value.workload!=='long-context-retrieval-v1'||!c||c.protocol!=='long-context-retrieval-v1'||c.targetContextTokens!==contextTokens||c.promptTargetFraction!==.7||c.cases!==2||value.seeds.length!==1||value.seeds[0]!==42)throw Error('Invalid bounded context study');
+ }else if(c!==null||!['sampling-quick-repeat-v1','sampling-confirmation-v1'].includes(value.workload)||JSON.stringify(value.seeds)!==JSON.stringify(value.workload==='sampling-confirmation-v1'?[223344,557799]:[42,100045]))throw Error('Invalid matched sampling repeat study');
+ return {kind:value.kind,identity:value.identity,workload:value.workload,seeds:[...value.seeds],contextStudy:c};
+}
 function settings(config){
  const l=config.limits??{},p=config.promotion??{},b=config.benchmark??{},j=config.aiJudge??{},z=config.stabilization??{};
  const stableMs=integer(z.stableMs,10000,1000,30000,'stableMs'),maxWaitMs=integer(z.maxWaitMs,60000,stableMs,180000,'maxWaitMs'),intervalMs=integer(z.intervalMs,1000,100,stableMs,'stabilizationIntervalMs');
@@ -72,6 +82,7 @@ function settings(config){
   allowBattery:config.allowBattery===true,
   allowMissingTemperature:config.allowMissingTemperature===true,
   contextTokens:integer(b.contextTokens,4096,512,131072,'contextTokens'),
+  sampling:normalizeSampling(b.sampling??{}),study:studySettings(b.study,b.contextTokens??4096),
   maxTokens:integer(b.maxTokens,256,16,1536,'maxTokens'), seed:integer(b.seed,42,0,2147483647,'seed'),
   taskTimeoutMs:integer(b.taskTimeoutMs,60000,1000,240000,'taskTimeoutMs'),
   requestTimeoutMs:integer(b.requestTimeoutMs,30000,1000,120000,'requestTimeoutMs'),
@@ -238,7 +249,8 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   }
  }
  const mode=config.benchmarkMode??'agent';if(!['agent','inference'].includes(mode))throw Error('Invalid benchmark mode');
- const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1',settings:s,sandboxImage:config.sandboxImage??null};
+ if(s.study?.kind==='sampling'&&mode!=='agent')throw Error('Taguchi sampling study requires the agent quality workload');
+ const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:s.study?.workload??(mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null};
  if(dryRun)return runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
  if(config.enabled!==true||!store?.add||(mode==='agent'&&(!config.sandboxImage||typeof config.sandboxImage!=='string')))throw Error('Real workflow requires enabled=true, private store, and an explicitly selected local sandbox image');
  if(config.allowDownloads===true)throw Error('Scheduled automatic download is not implemented; acquire and verify artifacts separately');
@@ -308,11 +320,35 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(!await watchdog.verifyLoaded(load)){failure=watchdog.reason()??'Memory or residency safety check failed';return {completed:false}}
 
    const adapter=backendAdapter(backend);
-   const budget={context:s.contextTokens,maxTokens:s.maxTokens,timeoutMs:s.taskTimeoutMs,requestTimeoutMs:s.requestTimeoutMs};
-   const profileConfig={runtimeKind:c.backend.kind,launchConfig,budget,seed:s.seed,maxMemoryBytes:s.maxMemoryBytes,strictGpu:c.backend.kind==='llama.cpp-cuda',...(c.backend.engineProfile?{engineProfile:c.backend.engineProfile}:{}),...(c.backend.optimization?{optimization:c.backend.optimization}: {})};
+   const budget={context:s.contextTokens,maxTokens:s.maxTokens,timeoutMs:s.taskTimeoutMs,requestTimeoutMs:s.requestTimeoutMs,...(config.benchmark?.sampling? s.sampling:{})};
+   const profileConfig={runtimeKind:c.backend.kind,launchConfig,budget,seed:s.seed,...(s.study?{study:s.study,sampling:s.sampling}:{}),maxMemoryBytes:s.maxMemoryBytes,strictGpu:c.backend.kind==='llama.cpp-cuda',...(c.backend.engineProfile?{engineProfile:c.backend.engineProfile}:{}),...(c.backend.optimization?{optimization:c.backend.optimization}: {})};
+   if(s.study?.kind==='context'){
+    stage='context-retrieval';
+    const {runLongContextStudy}=await import('./long-context.js');
+    const report=await runLongContextStudy({backend,contextStudy:{...s.study.contextStudy,maxOutputTokens:128},requestSettings:samplingRequest(s.sampling),signal:watchdog.signal,timeoutMs:s.requestTimeoutMs,maxStudyMs:Math.max(1000,maxRunMs-(now()-start)-1000)});
+    completed=report.completed===true&&report.contextEvidence?.verified===true&&!watchdog.signal.aborted;
+    reportIds.push(record('plan',{kind:'scheduled-study',runId,studyIdentity:s.study.identity,workload:s.study.workload,repetitions:1,matched:completed,strictSuccessRate:report.correctRate??null,report:{profileConfig,...report}}));
+    if(!completed)failure='Context study lacked complete verified evidence';
+    return {completed};
+   }
+   if(s.study?.kind==='sampling'){
+    stage='sampling-taguchi';
+    const all=[];
+    for(const seed of s.study.seeds){
+     if(watchdog.signal.aborted)throw Error('Sampling cancelled');
+     const cases=buildCases('quick',seed);
+     const trial=await suite({level:'quick',cases,adapter,sandbox:p.sandbox,budget,signal:watchdog.signal});
+     if(trial.results.length!==cases.length||trial.summary?.infrastructureFailures||trial.summary?.disabled||trial.summary?.cancelled||watchdog.signal.aborted)throw Error('Sampling repeated workload incomplete');
+     all.push(...trial.results);
+    }
+    const summary=summarize(all);
+    completed=summary.measured===all.length&&all.length===8&&!watchdog.signal.aborted;
+    reportIds.push(record('plan',{kind:'scheduled-study',runId,studyIdentity:s.study.identity,workload:s.study.workload,repetitions:s.study.seeds.length,matched:completed,strictSuccessRate:summary.strictSuccessRate,correctTasksPerMinute:summary.correctTasksPerMinute,report:{profileConfig,summary}}));
+    return {completed};
+   }
    stage='performance';
    const maxOutput=Math.min(s.maxTokens,128);
-   const perfResult=await perf(backend,{...(mode==='inference'?{prompts:INFERENCE_PROMPTS}:{}),load:false,unload:false,repetitions:1,warmups:mode==='inference'?1:0,maxTokens:maxOutput,timeoutMs:s.requestTimeoutMs,seed:s.seed,signal:watchdog.signal,requestSettings:{temperature:.2,top_p:.95,top_k:20,thinking:false},
+   const perfResult=await perf(backend,{...(mode==='inference'?{prompts:INFERENCE_PROMPTS}:{}),load:false,unload:false,repetitions:1,warmups:mode==='inference'?1:0,maxTokens:maxOutput,timeoutMs:s.requestTimeoutMs,seed:s.seed,signal:watchdog.signal,requestSettings:samplingRequest(s.sampling),
      onTrial:trial=>record('performance',{kind:'trial',runId,backend:c.backend.kind,trial})});
    const comparable=mode==='inference'&&perfResult.trials?.length===INFERENCE_PROMPTS.length&&perfResult.trials.every(t=>t.status==='ok'&&t.usage?.outputTokens===maxOutput&&Number.isFinite(t.metrics?.generationTokensPerSecond));
    reportIds.push(record('performance',{...perfResult,kind:'run',runId,backend:c.backend.kind,profileConfig,...(mode==='inference'?{benchmarkVersion:'automation-inference-v1',comparable,matchedGenerationLength:maxOutput,qualityEvaluated:false}:{} )}));

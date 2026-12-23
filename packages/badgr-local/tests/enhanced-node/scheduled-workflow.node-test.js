@@ -161,3 +161,15 @@ test('persistent post-checksum swap pressure defers before any owned child is la
   assert.ok(await fs.stat(f.config.candidates[0].modelPath));
  }finally{await clean(f);}
 });
+test('sampling study executes two seeded matched quick workloads through owned runtime, archives separately and propagates exact sampling knobs',{skip:process.platform==='win32'},async()=>{
+ const f=await fixture();let owned,requests=[];
+ try{
+  const config={...f.config,benchmark:{...f.config.benchmark,contextTokens:4096,sampling:{temperature:.7,topP:.8,topK:40},study:{kind:'sampling',identity:'a'.repeat(64),workload:'sampling-quick-repeat-v1',contextStudy:null,seeds:[42,100045]}}};
+  const factory=opts=>{owned=createBackend(opts);const generate=owned.generate.bind(owned);owned.generate=req=>{requests.push({temperature:req.temperature,top_p:req.top_p,top_k:req.top_k,seed:req.seed});return generate(req)};return owned};
+  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory:factory});
+  assert.equal(r.results[0].status,'completed');assert.equal(owned.child,null);assert.ok(requests.length>=8);assert.ok(requests.every(x=>x.temperature===.7&&x.top_p===.8&&x.top_k===40));
+  assert.ok(new Set(requests.map(x=>x.seed)).size>1);
+  const study=f.store.list({kind:'plan'}).find(r=>r.payload.kind==='scheduled-study').payload;
+  assert.equal(study.matched,true);assert.equal(study.repetitions,2);assert.equal(study.report.summary.measured,8);assert.equal(f.store.list({kind:'agent'}).length,0);
+ }finally{await owned?.unload();await clean(f);}
+});

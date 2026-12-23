@@ -1,10 +1,11 @@
 // Bounded native launch-configuration research. No raw command strings, installs, or offload.
+import {planContextSampling} from './context-sampling-research.js';
 import {stableHash} from './store.js';
 import {evaluateFitPolicy} from './fit-policy.js';
 import {buildLaunchArgs,supportedLaunchKnobs} from './runtime.js';
 const GIB=2**30,HASH=/^[a-f0-9]{64}$/i;
 export const RESEARCH_MODES=Object.freeze(['off','balanced']);
-export const RESEARCH_KNOBS=Object.freeze(['all','cache','flash','batch']);
+export const RESEARCH_KNOBS=Object.freeze(['all','cache','flash','batch','context','taguchi']);
 export function baseLaunchConfig(runtime,settings){
  return {gpuLayers:runtime==='llama.cpp-cpu'?0:settings.fitPolicy==='maximum-capacity'?10000:99};
 }
@@ -28,13 +29,14 @@ function advertisedValue(help,flag,value){
 /** Exact backend argument identity. Engine + version + selected binary + native
  * settings recorded separately; same workload scope remains available for matched comparison. */
 export function configurationScope(baseScope,{engineId='llama.cpp',binary,version,fitPolicy,configuration}={}){
- return stableHash({schema:'configuration-research-v1',baseScope,engineId,binary:binary??null,version:version??null,fitPolicy:fitPolicy??null,launchConfig:configuration?.launchConfig??{}});
+ return stableHash({schema:'configuration-research-v1',baseScope,engineId,binary:binary??null,version:version??null,fitPolicy:fitPolicy??null,launchConfig:configuration?.launchConfig??{},...(configuration?.studyIdentity?{studyIdentity:configuration.studyIdentity}:{})});
 }
 export function researchArtifactKey(scope,sha){if(!HASH.test(sha??''))throw Error('Immutable artifact SHA-256 required');return stableHash({scope,sha:sha.toLowerCase()});}
 export function planConfigurations({model,hardware,runtime,help='',settings,baseConfig=baseLaunchConfig(runtime,settings)}={}){
  if(!settings||typeof settings!=='object')throw Error('Research settings required');
  const mode=settings.researchMode??'off',knobs=settings.researchKnobs??'all',max=settings.maxResearchConfigs??4;
- if(!RESEARCH_MODES.includes(mode)||!RESEARCH_KNOBS.includes(knobs)||!Number.isInteger(max)||max<1||max>6)throw Error('Invalid bounded configuration research settings');
+ if(!RESEARCH_MODES.includes(mode)||!RESEARCH_KNOBS.includes(knobs)||!Number.isInteger(max)||max<1||max>12)throw Error('Invalid bounded configuration research settings');
+ if(mode==='balanced'&&['context','taguchi'].includes(knobs))return planContextSampling({model,hardware,runtime,settings:{...settings,maxStudyTrials:max},baseLaunchConfig:baseConfig,kind:knobs==='context'?'context':'sampling',prior:settings.studyHistory??[],baseScope:settings.studyBaseScope??null,includeTerminal:true});
  const baseline={id:'baseline',label:'Baseline',baseline:true,launchConfig:{...baseConfig},changes:[]};
  const plans=[baseline];
  const knownVersion=typeof hardware?.runtimes?.[runtime]?.version==='string'&&hardware.runtimes[runtime].version.trim().length>0;
@@ -254,12 +256,12 @@ export function assessTerminalResearchGroup({configurations,planVerified,baseSco
 /** Same quick workload/hardware/context scope; compare quality first, speed second.
  * No held-out/historical suite mixing or ranking unobserved outcomes. */
 export function bestResearchResult(attempts,baseScope,benchmarkMode){
- const rows=Object.values(attempts).filter(a=>a.status==='completed'&&(a.workloadScope===baseScope||a.scope===baseScope)&&(a.benchmarkMode??'agent')===benchmarkMode);
+ const rows=Object.values(attempts).filter(a=>a.status==='completed'&&!a.configuration?.studyKind&&(a.workloadScope===baseScope||a.scope===baseScope)&&(a.benchmarkMode??'agent')===benchmarkMode);
  return rows.filter(a=>benchmarkMode==='inference'?a.comparable===true&&Number.isFinite(a.generationTokensPerSecond):Number.isFinite(a.strictSuccessRate)&&Number.isFinite(a.correctTasksPerMinute))
   .sort((a,b)=>benchmarkMode==='inference'?b.generationTokensPerSecond-a.generationTokensPerSecond||String(a.id).localeCompare(String(b.id)):b.strictSuccessRate-a.strictSuccessRate||b.correctTasksPerMinute-a.correctTasksPerMinute||String(a.id).localeCompare(String(b.id)))[0]??null;
 }
 export function bestHeldoutResearchResult(attempts,baseScope){
- const rows=Object.values(attempts).filter(a=>a.status==='completed'&&(a.workloadScope===baseScope||a.scope===baseScope)&&a.heldout?.comparable===true&&Number.isFinite(a.heldout.strictSuccessRate)&&Number.isFinite(a.heldout.correctTasksPerMinute));
+ const rows=Object.values(attempts).filter(a=>a.status==='completed'&&!a.configuration?.studyKind&&(a.workloadScope===baseScope||a.scope===baseScope)&&a.heldout?.comparable===true&&Number.isFinite(a.heldout.strictSuccessRate)&&Number.isFinite(a.heldout.correctTasksPerMinute));
  const groups=new Map();
  for(const a of rows){const key=a.heldout.workloadId;if(!key)continue;const g=groups.get(key)??[];g.push(a);groups.set(key,g);}
  return [...groups.entries()].map(([workloadId,values])=>({workloadId,matchedCases:values[0].heldout.measured,candidates:values.length,comparative:values.length>1,best:values.sort((a,b)=>b.heldout.strictSuccessRate-a.heldout.strictSuccessRate||b.heldout.correctTasksPerMinute-a.heldout.correctTasksPerMinute||String(a.id).localeCompare(String(b.id)))[0]}));

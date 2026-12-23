@@ -21,11 +21,12 @@ import {evaluateFitPolicy,FIT_POLICIES} from './fit-policy.js';
 import {downloadHfGguf} from './hf-download.js';
 import {runScheduledWorkflow} from './scheduled-workflow.js';
 import {PodmanSandbox,redact} from './agent.js';
+import {contextCapacity,taguchiSummary} from './context-sampling-research.js';
 import {RESEARCH_MODES,RESEARCH_KNOBS,baseLaunchConfig,planConfigurations,selectConfiguration,configurationScope,researchArtifactKey,bestResearchResult,bestHeldoutResearchResult,assessTerminalResearchGroup} from './config-research.js';
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,promotionMode:'off',promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2,stabilizationSeconds:10,stabilizationWaitSeconds:60,deleteTerminalFailures:false};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,maxContextTokens:16384,promotionMode:'off',promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2,stabilizationSeconds:10,stabilizationWaitSeconds:60,deleteTerminalFailures:false};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -35,7 +36,7 @@ function read(file,otherwise,max=64*1024*1024){
 function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
  for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch','aiJudge','deleteTerminalFailures'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
- for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,6,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true],['aiDailyCallLimit',0,10000,true],['aiJudgeCases',1,2,true],['policyDailyCallLimit',0,10000,true],['maxPendingDownloads',1,8,true],['stabilizationSeconds',1,30,true],['stabilizationWaitSeconds',2,180,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,12,true],['maxContextTokens',512,32768,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true],['aiDailyCallLimit',0,10000,true],['aiJudgeCases',1,2,true],['policyDailyCallLimit',0,10000,true],['maxPendingDownloads',1,8,true],['stabilizationSeconds',1,30,true],['stabilizationWaitSeconds',2,180,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
  if(!['off','ngram-cache','ngram-dynamic'].includes(p.ssdMode)||typeof p.ssdCachePath!=='string'||p.ssdCachePath.length>4096||(p.ssdCachePath&&!path.isAbsolute(p.ssdCachePath)))throw Error('Invalid SSD cache settings');
  if(p.ssdMode==='ngram-cache'&&!p.ssdCachePath)throw Error('SSD cache requires an explicitly selected existing local cache file');
  if([p.aiModel,p.aiJudgeModel,p.policyModel].some(m=>typeof m!=='string'||!/^gpt-[A-Za-z0-9._-]{1,80}$/.test(m)))throw Error('Invalid OpenAI research model');
@@ -48,6 +49,9 @@ function check(p){
  if(p.minModelGiB>p.maxModelGiB)throw Error('Minimum model size exceeds maximum');
  if(!['agent','inference'].includes(p.benchmarkMode)||!['manual','automatic'].includes(p.mode)||!RETENTION.includes(p.retention)||!RUNTIMES.includes(p.runtime))throw Error('Invalid mode, retention or runtime');
  for(const k of ['binary','sandboxImage','query'])if(typeof p[k]!=='string'||p[k].length>(k==='query'?160:4096)||(!p[k]&&k!=='query'))throw Error('Invalid '+k);
+ if(p.researchMode==='balanced'&&p.researchKnobs==='taguchi'&&p.maxResearchConfigs<10)throw Error('Taguchi L9 requires --max-research-configs 10 or greater');
+ if(p.researchMode==='balanced'&&p.researchKnobs==='taguchi'&&p.benchmarkMode!=='agent')throw Error('Taguchi study requires agent benchmark mode');
+ if(p.researchMode==='balanced'&&p.researchKnobs==='context'&&p.maxContextTokens<p.contextTokens)throw Error('Context study cap must not be below baseline context');
  if(!Array.isArray(p.modelRoots)||p.modelRoots.length>20||p.modelRoots.some(x=>typeof x!=='string'||!path.isAbsolute(x)))throw Error('Model roots must be absolute paths');
  return p;
 }
@@ -59,7 +63,7 @@ export function configureAutomation({home,updates={}}){
 }
 const nowISO=now=>new Date(now()).toISOString();
 const hardwareIdentity=h=>({platform:h.platform,architecture:h.architecture,cpu:h.cpu?.model,ram:h.memory?.totalBytes,unified:h.memory?.unified,gpus:(h.gpus??[]).map(g=>({name:g.name,vendor:g.vendor,totalBytes:g.totalBytes}))});
-function scopeFor(h,r,p,ssdSha=null){return stableHash({schema:'automation-quick-v1',benchmarkMode:p.benchmarkMode??'agent',hardware:hardwareIdentity(h),runtime:r,version:h.runtimes?.[r]?.version??null,contextTokens:p.contextTokens,seed:42,...(['ngram-cache','ngram-dynamic'].includes(p.ssdMode)?{optimization:p.ssdMode,staticCacheSha256:ssdSha,maxSsdGiB:p.maxSsdGiB}:{})});}
+function scopeFor(h,r,p,ssdSha=null){return stableHash({schema:'automation-quick-v1',benchmarkMode:p.benchmarkMode??'agent',hardware:hardwareIdentity(h),runtime:r,version:h.runtimes?.[r]?.version??null,contextTokens:p.contextTokens,seed:42,...(p.researchMode==='balanced'&&['context','taguchi'].includes(p.researchKnobs)?{study:p.researchKnobs,maxContextTokens:p.maxContextTokens}:{}),...(['ngram-cache','ngram-dynamic'].includes(p.ssdMode)?{optimization:p.ssdMode,staticCacheSha256:ssdSha,maxSsdGiB:p.maxSsdGiB}:{})});}
 function runtimeFor(h,p){
  const eligible=RUNTIMES.slice(1).filter(r=>h.runtimes?.[r]?.available===true);
  if(p.runtime!=='auto')return eligible.includes(p.runtime)?p.runtime:null;
@@ -78,7 +82,7 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=n
  const baselineFit=evaluateFitPolicy(v,h,{runtime:r,contextTokens:p.contextTokens,fitPolicy:p.fitPolicy,maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)});
  let configurations=null,researchChoice=null;
  if(research&&r){
-   configurations=research.planConfigurations({model:v,hardware:h,runtime:r,help:research.help,settings:p,baseConfig:research.baseLaunchConfig(r,p)});
+   configurations=research.planConfigurations({model:v,hardware:h,runtime:r,help:research.help,settings:{...p,studyHistory:Object.values(state.attempts).filter(a=>a.sha256===sha&&a.workloadScope===scope).map(a=>({...a,studyIdentity:a.configuration?.studyIdentity})),studyBaseScope:scope},baseConfig:research.baseLaunchConfig(r,p)});
    researchChoice=research.selectConfiguration({configurations,baseScope:scope,artifactSha:sha,settings:p,hardware:h,runtime:r,attempts:state.attempts,store:research.store,manual:acquired?.manual===true,force:acquired?.force===true,verifiedResume:acquired?.resumeBytes>0,verifiedOwned:acquired?.owned===true,now:acquired?.now});
  }
  const chosen=researchChoice?.configuration??researchChoice;
@@ -243,7 +247,7 @@ export function getAutomationStatus({home,store,now=Date.now}){
   const p=r.payload;
   return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
  })??[];
- return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
+ return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,studies:studySummaries(s.attempts),aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
 }
 async function sandboxChoice(p){
  if(p.sandboxImage!=='auto')return p.sandboxImage;
@@ -283,9 +287,16 @@ async function deleteOwned(entry,managed,signal){
  const st=await fsp.lstat(actual);if(st.isSymbolicLink()||st.ino!==fp.ino||st.dev!==fp.dev||st.mtimeMs!==fp.mtimeMs)throw Error('Owned artifact changed before deletion');
  await fsp.unlink(actual);return true;
 }
+function studySummaries(attempts,scope){
+ const groups=new Map();
+ for(const row of Object.values(attempts)){if(!row.configuration?.studyKind||!row.sha256||(scope&&row.workloadScope!==scope))continue;const key=row.sha256+':'+row.workloadScope;const group=groups.get(key)??[];group.push(row);groups.set(key,group);}
+ return [...groups.values()].map(rows=>({artifact:rows[0].sha256,workloadScope:rows[0].workloadScope,kind:rows[0].configuration.studyKind,attempted:rows.length,completed:rows.filter(r=>r.status==='completed').length,failed:rows.filter(r=>r.status==='failed').length,...(rows[0].configuration.studyKind==='context'?contextCapacity(rows):taguchiSummary(rows))}));
+}
 function resultSummary(store,result){
  const row=result?.resultId?store.get(result.resultId):null;
  const ids=row?.payload.reportIds??[];
+ const study=ids.map(id=>store.get(id)).find(r=>r?.kind==='plan'&&r.payload.kind==='scheduled-study');
+ if(study){const p=study.payload;return {benchmarkMode:'study',studyMatched:p.matched===true,matched:p.matched===true,studyIdentity:p.studyIdentity,repetitions:p.repetitions,strictSuccessRate:p.strictSuccessRate??null,correctTasksPerMinute:p.correctTasksPerMinute??null,studyReport:p.report??null,archiveIds:[row.id,...ids]};}
  const agent=ids.map(id=>store.get(id)).find(r=>r?.kind==='agent'&&r.payload.level==='quick'&&r.payload.kind==='run');
  const perf=ids.map(id=>store.get(id)).find(r=>r?.kind==='performance'&&r.payload.kind==='run');
  const summary=agent?.payload.summary,mode=row?.payload.benchmarkMode??'agent';
@@ -333,13 +344,13 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    if(manual&&!candidates.length)throw Error('Model is not in the current discovered catalog; refresh discovery');
    if(!previewed.runtime&&candidates.length)throw Error('No installed supported llama-server runtime detected');
    if(previewed.errors.length)failed=true;
-   const research=p.researchMode==='balanced';
+   const research=p.researchMode==='balanced',study=research&&['context','taguchi'].includes(p.researchKnobs);
    // Preview integration supplies configurations using one installed-help probe;
    // fallback here keeps low-level callers safe and independently testable.
    if(research&&candidates.some(c=>c.eligible&&!Array.isArray(c.configurations))){
     try{const probe=deps.researchHelp??(async()=>{const {inspectExecutable}=await import('./runtime.js');return inspectExecutable(p.binary);});researchHelp=await probe();}catch{researchHelp='';}
    }
-   const configFor=c=>Array.isArray(c.configurations)&&c.configurations.length?c.configurations:research?planConfigurations({model:c.variant,hardware:previewed.hardware,runtime:previewed.runtime,help:researchHelp??'',settings:p}):[{id:'baseline',label:'Baseline',baseline:true,launchConfig:baseLaunchConfig(previewed.runtime,p),eligible:c.eligible,fit:c.fit}];
+   const configFor=c=>Array.isArray(c.configurations)&&c.configurations.length?c.configurations:research?planConfigurations({model:c.variant,hardware:previewed.hardware,runtime:previewed.runtime,help:researchHelp??'',settings:{...p,studyHistory:Object.values(s.attempts).filter(a=>a.sha256===c.sha256&&a.workloadScope===previewed.scope).map(a=>({...a,studyIdentity:a.configuration?.studyIdentity})),studyBaseScope:previewed.scope}}):[{id:'baseline',label:'Baseline',baseline:true,launchConfig:baseLaunchConfig(previewed.runtime,p),eligible:c.eligible,fit:c.fit}];
    const choose=(c,sha,{allowManual=true}={})=>{
     const configurations=configFor(c);
     if(research&&sha){
@@ -355,6 +366,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    const bestCurrent=()=>research?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
    const retentionReports=new Map();
    const cleanTerminalOwned=async()=>{
+    if(study&&p.retention==='keep-best')return false;
     if(!research||p.retention==='keep-all'||deadline.aborted)return 0;
     s.best=bestCurrent();
     if(p.retention==='keep-best'&&!s.best)return 0;
@@ -402,7 +414,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    let selected=candidates.filter(c=>c.eligible&&(manual||!c.selection?.backoffActive||research));
    // Never ask the adviser to choose ineligible, previously completed or backed-off
    // artifacts. It only reorders already admitted objects and cannot alter config.
-   if(p.aiResearch&&!manual&&selected.length&& !deadline.aborted){
+   if(p.aiResearch&&!study&&!manual&&selected.length&& !deadline.aborted){
     const eligible=selected.filter(c=>!c.installed&&!c.acquired?.owned&&!c.acquired?.resumeBytes&&c.sha256&&!c.selection?.backoffActive&&(()=>{
       const x=choose(c,c.sha256,{allowManual:false});if(!x)return false;
       const a=s.attempts[x.key];return a?.status!=='completed'&&!archiveCompletion(store,x.key)&&!(a?.retryAt&&Date.parse(a.retryAt)>now())&&(research||!previousComparable(store,x.scope,c.sha256,previewed.runtime,p.contextTokens));
@@ -434,7 +446,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    }
 
    let policyLanes=new Map();
-   if(p.policyMode!=='off'&&!manual&&!deadline.aborted&&selected.length){
+   if(p.policyMode!=='off'&&!study&&!manual&&!deadline.aborted&&selected.length){
     const choices=new Map();
     for(const c of selected){
      // Exact public immutable identity only. No local names or files, no acquired
@@ -538,7 +550,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,retryKind:result.retryKind,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
      dispatched++;
      const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started)),jobBudget=p.maxJobMinutes?Math.min(remaining,p.maxJobMinutes*60000):remaining;
-     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:p.contextTokens},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},aiJudge:{enabled:p.aiJudge,model:p.aiJudgeModel,cases:p.aiJudgeCases},promotion:{enabled:p.promotionMode==='heldout',maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}};
+     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:choice.configuration.contextTokens??p.contextTokens,...(choice.configuration.studyKind?{study:{kind:choice.configuration.studyKind,identity:choice.configuration.studyIdentity,contextStudy:choice.configuration.contextStudy??null,seeds:choice.configuration.seeds,workload:choice.configuration.workload},sampling:choice.configuration.sampling}:{})},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},aiJudge:{enabled:p.aiJudge&&!study,model:p.aiJudgeModel,cases:p.aiJudgeCases},promotion:{enabled:p.promotionMode==='heldout'&&!study,maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}};
      const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
      const run=w.results?.find(x=>x.status==='completed');
      if(!run){
@@ -548,10 +560,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       throw Error(w.guardStops?.[0]?.reason??lifecycle?.failure??w.stopped??'Benchmark incomplete');
      }
      const metrics=resultSummary(store,run);
-     if(!metrics.archiveIds.length||(p.benchmarkMode==='agent'?(!Number.isFinite(metrics.strictSuccessRate)||metrics.measured!==4):metrics.measured!==3))throw Error('Missing complete benchmark archive');
+     if(!metrics.archiveIds.length||(study?!metrics.studyMatched:(p.benchmarkMode==='agent'?(!Number.isFinite(metrics.strictSuccessRate)||metrics.measured!==4):metrics.measured!==3)))throw Error('Missing complete benchmark archive');
      Object.assign(result,{status:'completed',sha256:fp.sha256,...metrics});
      s.attempts[key]={...s.attempts[key],...result,scope:attemptScope,workloadScope:previewed.scope,finishedAt:nowISO(now),retryAt:null};
-     s.best=bestCurrent();save();
+     if(!study)s.best=bestCurrent();save();
      if(!research&&(p.retention==='delete-after-test'||p.retention==='keep-best'&&s.best)){
       const completeGroup=()=>true;
       const remove=p.retention==='delete-after-test'?(completeGroup(fp.sha256)?[fp.sha256]:[]):Object.keys(s.owned).filter(sha=>sha!==s.best?.sha256&&completeGroup(sha)&&Object.values(s.attempts).some(a=>a.sha256===sha&&(a.scope===previewed.scope||a.workloadScope===previewed.scope)&&a.status==='completed'));
@@ -569,10 +581,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    base.acquisitionAfter=acquisitionSummary(pendingTransfers,await managedFreeBytes(home,deps),p.maxPendingDownloads);
    if(deadline.aborted)failed=true;
   }catch(e){failed=true;base.reason=e.message;}
-  if(previewed)s.best=p.researchMode==='balanced'?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
+  if(previewed&&!(p.researchMode==='balanced'&&['context','taguchi'].includes(p.researchKnobs)))s.best=p.researchMode==='balanced'?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
   s.failures=failed?Math.min(10,s.failures+1):0;s.lastFinishedAt=nowISO(now);s.nextDueAt=new Date(now()+(failed?Math.max(.25,Math.min(p.intervalHours,2**Math.min(s.failures,6))):p.intervalHours)*HOUR).toISOString();
   if(!failed&&!manual&&dispatched===0&&base.reason?.startsWith('Waiting for an incomplete download')&&base.acquisition?.nextRetryAt&&Date.parse(base.acquisition.nextRetryAt)>Date.parse(s.nextDueAt))s.nextDueAt=base.acquisition.nextRetryAt;
-  const result={...base,status:failed?'partial-or-blocked':'completed',runtime:previewed?.runtime??null,benchmarkMode:p.benchmarkMode,finishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,downloadedBytes:downloaded,best:s.best,bestHeldout:previewed?bestHeldoutResearchResult(s.attempts,previewed.scope):[],discoveryErrors:previewed?.errors??[],catalogIncomplete:previewed?.incomplete??false};
+  const result={...base,status:failed?'partial-or-blocked':'completed',runtime:previewed?.runtime??null,benchmarkMode:p.benchmarkMode,finishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,downloadedBytes:downloaded,best:s.best,studies:previewed?studySummaries(s.attempts,previewed.scope):[],bestHeldout:previewed?bestHeldoutResearchResult(s.attempts,previewed.scope):[],discoveryErrors:previewed?.errors??[],catalogIncomplete:previewed?.incomplete??false};
   const cycleId=add(store,'plan',{kind:'automation-cycle',...result});s.lastCycleId=cycleId;save();
   return {...result,archiveId:cycleId};
  }finally{release();}
