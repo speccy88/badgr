@@ -22,6 +22,7 @@ import {runScheduled} from './schedule-runner.js';
 import {detectHardware,parseLinuxMem,parseMacVm} from './hardware.js';
 import {readGgufMetadata,fromGguf} from './gguf.js';
 import {standaloneModelRole} from './compatibility.js';
+import {hostLoadingAdmission} from './host-loading-admission.js';
 import {fitReserves,evaluateFitPolicy} from './fit-policy.js';
 import {createBackend,BackendError} from './runtime.js';
 import {createMemoryWatchdog,sampleMemoryTelemetry,timedTelemetryProbe,DEFAULT_MAX_MEMORY_BYTES} from './memory-watchdog.js';
@@ -89,6 +90,7 @@ function settings(config){
   fitPolicy,
   minRamBytes:number(reserves.ramReserveBytes,2*GIB,512*2**20,256*GIB,'minRamBytes'),
   minVramBytes:number(reserves.gpuReserveBytes,768*2**20,256*2**20,64*GIB,'minVramBytes'),
+  cudaLoadMarginBytes:integer(l.cudaLoadMarginBytes,512*2**20,512*2**20,4096*2**20,'cudaLoadMarginBytes'),
   maxHostLoad:number(l.maxHostLoad,.8,.1,1,'maxHostLoad'),
   maxGpuUtilization:number(l.maxGpuUtilization,10,0,30,'maxGpuUtilization'),
   maxTemperatureC:number(l.maxTemperatureC,75,45,90,'maxTemperatureC'),
@@ -167,6 +169,8 @@ async function preflightDefault(c,info,config,s,home){
  if(!Number.isFinite(hw.disk?.freeBytes)||hw.disk.freeBytes<s.minDiskBytes+(c.backend.optimization?.maxBytes??0))return {allowed:false,reason:'Insufficient disk headroom including opted-in SSD optimization budget'};
  const cacheBudget=c.backend.optimization?.maxBytes??0;
  if(!Number.isFinite(hw.memory?.availableBytes)||hw.memory.availableBytes<s.minRamBytes+cacheBudget)return {allowed:false,deferable:true,reason:'Insufficient host RAM headroom including opted-in SSD lookup cache budget'};
+ const hostLoading=hostLoadingAdmission({hardware:hw,runtime:c.backend.kind,weightBytes:info.size,hostReserveBytes:s.minRamBytes,cacheBytes:cacheBudget,loaderMarginBytes:s.cudaLoadMarginBytes});
+ if(hostLoading.allowed===false)return {allowed:false,deferable:true,reason:hostLoading.reason,hostLoading,hardware:hw};
  if(cacheBudget>s.maxMemoryBytes)return {allowed:false,reason:'SSD lookup cache budget exceeds configured host memory ceiling'};
  let modelBudget=info.size*1.2+GIB; // safe-fit conservative coarse gate
  let fit=null;
@@ -193,7 +197,7 @@ async function preflightDefault(c,info,config,s,home){
   const temp=await temperatures();
   if((!temp.length&&!s.allowMissingTemperature)||temp.some(v=>v>s.maxTemperatureC))return {allowed:false,deferable:true,reason:'Temperature unavailable or above margin'};
  }
- return {allowed:true,hardware:hw,estimatedSafetyBudgetBytes:modelBudget,fit};
+ return {allowed:true,hardware:hw,estimatedSafetyBudgetBytes:modelBudget,fit,hostLoading};
 }
 async function thermalDefault(c,s,{signal}={}){
  if(signal?.aborted)return false;
@@ -288,11 +292,12 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   const c=byKey.get(id),p=prepared.get(id),start=now();
   if(!c||!p)return {completed:false};
   const reportIds=[],runId=randomUUID();
-  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null;
+  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null;
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
    await verifyArtifact(p.info,c,signal);
    const refreshed=await preflight(c,p.info,config,s,home);
+   hostLoading=refreshed?.hostLoading??null;
    if(!refreshed?.allowed&&!refreshed?.deferable){failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
    p.hardware=refreshed.hardware??p.hardware;
    stage='memory-stabilization';
@@ -301,15 +306,16 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     failure='Prelaunch stabilization has insufficient remaining job time';resourceDeferral={category:'prelaunch-resource-stabilization',reason:'insufficient-time-budget',runtimeStarted:false};
     return {completed:false};
    }
-   stabilization=await stabilize({kind:c.backend.kind,limits:s,modelBytes:refreshed.estimatedSafetyBudgetBytes??0,cacheBytes:c.backend.optimization?.maxBytes??0,sample:memorySample,thermal:sig=>thermal(c,s,{signal:sig}),signal,...s.stabilization,maxWaitMs:remainingForWait,
+   stabilization=await stabilize({kind:c.backend.kind,limits:s,modelBytes:refreshed.estimatedSafetyBudgetBytes??0,cacheBytes:c.backend.optimization?.maxBytes??0,hostLoadingRequiredBytes:hostLoading?.requiredHostBytes??0,sample:memorySample,thermal:sig=>thermal(c,s,{signal:sig}),signal,...s.stabilization,maxWaitMs:remainingForWait,
     confirm:async sig=>{
      if(sig.aborted)return {allowed:false,deferable:true,reason:'Stabilization cancelled'};
      const x=await preflight(c,p.info,config,s,home);
+     if(x?.hostLoading)hostLoading=x.hostLoading;
      if(x.allowed&&p.sandbox)try{await p.sandbox.verify();}catch{return {allowed:false,deferable:false,reason:'Agent sandbox verification failed'};}
      return x;
     }});
    if(!stabilization?.allowed){failure=stabilization?.report?.status==='denied'?stabilization.confirmation?.reason??'Final resource preflight denied':'Prelaunch resources did not stabilize: '+(stabilization?.report?.lastReason??'telemetry unavailable');
-    if(stabilization?.report?.status!=='denied')resourceDeferral={category:'prelaunch-resource-stabilization',reason:stabilization?.report?.lastReason??'telemetry-unavailable',runtimeStarted:false};
+    if(stabilization?.report?.status!=='denied')resourceDeferral={category:hostLoading?.applicable&&(hostLoading.allowed===false||stabilization?.report?.lastReason==='host-loading-headroom')?'prelaunch-host-loading-headroom':'prelaunch-resource-stabilization',reason:stabilization?.report?.lastReason??'telemetry-unavailable',runtimeStarted:false};
     guardStops.push({id,reason:failure,resourceDeferral});return {completed:false};
    }
    p.hardware=stabilization.confirmation?.hardware??p.hardware;
@@ -494,7 +500,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(watchdog?.reason()){failure=watchdog.reason();completed=false;guardStops.push({id,reason:failure,memorySafety:true})}
    if(signal.aborted||watchdog?.signal.aborted)completed=false;
    const memorySafety=watchdog?.report(cleanup)??null;
-   const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence,stabilization:stabilization?.report??null,resourceDeferral});
+   const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence,hostLoading,stabilization:stabilization?.report??null,resourceDeferral});
    // Link finalization only after the original immutable lifecycle and confirmed cleanup exist.
    for(const batchId of reportIds.filter(id=>store.get(id)?.payload.kind==='coverage-batch')){
     try{

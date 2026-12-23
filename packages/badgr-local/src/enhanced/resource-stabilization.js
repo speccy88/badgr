@@ -14,10 +14,11 @@ async function bounded(fn,signal){
  try{return await Promise.race([Promise.resolve().then(()=>fn(signal)),new Promise((_,reject)=>{listener=()=>reject(Error('cancelled'));signal.addEventListener('abort',listener,{once:true});if(signal.aborted)listener();})]);}
  finally{signal.removeEventListener('abort',listener);}
 }
-function sampleStatus(x,{kind,platform,limits,modelBytes,cacheBytes}){
+function sampleStatus(x,{kind,platform,limits,modelBytes,cacheBytes,hostLoadingRequiredBytes}){
  if(!x||!valid(x.hostAvailableBytes)||!valid(x.swapouts))return 'memory-telemetry-unavailable';
  const host=limits.minRamBytes+(kind==='llama.cpp-cuda'?cacheBytes:modelBytes);
  if(x.hostAvailableBytes<host)return 'host-memory-reserve';
+ if(kind==='llama.cpp-cuda'&&x.hostAvailableBytes<hostLoadingRequiredBytes)return 'host-loading-headroom';
  if(platform==='darwin'){
   if(!valid(x.pageouts)||!valid(x.pressureFreePercent)||x.pressureFreePercent>100||x.physicalProbeVerified!==true)return 'memory-telemetry-unavailable';
   if(x.pressureFreePercent<10)return 'host-memory-pressure';
@@ -28,10 +29,11 @@ function sampleStatus(x,{kind,platform,limits,modelBytes,cacheBytes}){
  }
  return null;
 }
-export async function waitForStableResources({kind,limits,modelBytes=0,cacheBytes=0,sample,thermal,confirm,signal,platform=process.platform,stableMs=8000,maxWaitMs=60000,intervalMs=1000,now=()=>performance.now(),sleep=delay}={}){
+export async function waitForStableResources({kind,limits,modelBytes=0,cacheBytes=0,hostLoadingRequiredBytes=0,sample,thermal,confirm,signal,platform=process.platform,stableMs=8000,maxWaitMs=60000,intervalMs=1000,now=()=>performance.now(),sleep=delay}={}){
+ if(!valid(hostLoadingRequiredBytes))throw Error('Invalid host loading budget');
  if(!Number.isInteger(stableMs)||stableMs<1000||!Number.isInteger(maxWaitMs)||maxWaitMs<stableMs||!Number.isInteger(intervalMs)||intervalMs<100||intervalMs>stableMs)throw Error('Invalid stabilization duration');
  const t0=now(),deadline=AbortSignal.any([AbortSignal.timeout(maxWaitMs),...(signal?[signal]:[])]);
- const stats={schema:1,status:'deferred',stableWindowMs:stableMs,maxWaitMs,intervalMs,samples:0,unstableSamples:0,swapCounterChanges:0,pageoutCounterChanges:0,lastReason:null,elapsedMs:0,minHostAvailableBytes:null,minGpuFreeBytes:null};
+ const stats={schema:1,status:'deferred',stableWindowMs:stableMs,maxWaitMs,intervalMs,samples:0,unstableSamples:0,swapCounterChanges:0,pageoutCounterChanges:0,lastReason:null,elapsedMs:0,minHostAvailableBytes:null,minGpuFreeBytes:null,hostLoadingRequiredBytes};
  let last=null,stableSince=null,health='waiting-for-stable-counters',confirmed=null;
  const report=()=>({...stats,elapsedMs:Math.max(0,Math.round(now()-t0)),lastReason:health});
  const sampleOnce=async()=>{
@@ -40,7 +42,7 @@ export async function waitForStableResources({kind,limits,modelBytes=0,cacheByte
   stats.samples++;
   if(valid(x?.hostAvailableBytes))stats.minHostAvailableBytes=Math.min(stats.minHostAvailableBytes??Infinity,x.hostAvailableBytes);
   if(valid(x?.gpuFreeBytes))stats.minGpuFreeBytes=Math.min(stats.minGpuFreeBytes??Infinity,x.gpuFreeBytes);
-  let reason=sampleStatus(x,{kind,platform,limits,modelBytes,cacheBytes})??(cool===true?null:'thermal-or-idle-guard');
+  let reason=sampleStatus(x,{kind,platform,limits,modelBytes,cacheBytes,hostLoadingRequiredBytes})??(cool===true?null:'thermal-or-idle-guard');
   if(last){
    if(valid(x?.swapouts)&&x.swapouts!==last.swapouts){stats.swapCounterChanges++;reason=x.swapouts<last.swapouts?'swap-counter-inconsistent':'host-swap-outs-changing';}
    if(platform==='darwin'&&valid(x?.pageouts)&&x.pageouts!==last.pageouts){stats.pageoutCounterChanges++;reason=x.pageouts<last.pageouts?'pageout-counter-inconsistent':'host-page-outs-changing';}

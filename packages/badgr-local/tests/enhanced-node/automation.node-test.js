@@ -181,9 +181,15 @@ test('automation preference switches safe fit to maximum capacity without alteri
  assert.equal(safe.candidates[0].eligible,false);
  configureAutomation({home,updates:{fitPolicy:'maximum-capacity'}});
  const max=await previewAutomation({home,store,deps});
- assert.equal(max.candidates[0].eligible,true);
- assert.equal(max.candidates[0].fit.policy,'maximum-capacity');
- assert.equal(safe.scope,max.scope);
+ assert.equal(max.candidates[0].fit.allowed,true);
+ // The older GPU fit result remains valid, but this near-host-sized file
+ // requires independent fresh host loading headroom before admission.
+ assert.equal(max.candidates[0].eligible,false);assert.equal(max.candidates[0].hostLoading.category,'prelaunch-host-loading-headroom');
+ hardware.memory.availableBytes=7.5*2**30;
+ const recovered=await previewAutomation({home,store,deps});
+ assert.equal(recovered.candidates[0].eligible,true);
+ assert.equal(recovered.candidates[0].fit.policy,'maximum-capacity');
+ assert.equal(safe.scope,max.scope);assert.equal(max.scope,recovered.scope);
 }));
 
 test('memory and SSD budgets are operator preferences; SSD is opt-in, fingerprinted and dispatched separately',()=>exchange(async(home,store)=>{
@@ -765,4 +771,22 @@ test('static-cap cache eviction re-admits exact immutable descriptor only after 
  const observe=await runAutomation({home,store,deps,now,force:true});assert.equal(observe.admissionDecisions.find(x=>x.artifactId==='sha256:'+sha).state,'observing');assert.equal(reacquired,0);
  t+=20000;const readmit=await runAutomation({home,store,deps,now,force:true});assert.equal(readmit.admissionDecisions.find(x=>x.artifactId==='sha256:'+sha).state,'readmitted');assert.equal(reacquired,1);
  assert.equal(counters().executions,1); // only original target; no model load in interrupted reacquisition
+}));
+
+test('near-host-sized CUDA model is deferred before network acquisition despite estimated VRAM fit, no benchmark score',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,fitPolicy:'maximum-capacity',runtime:'llama.cpp-cuda',maxMemoryGiB:8}});
+ const bytes=6_200_000_000,large={...model('a',buffers.a),weightBytes:bytes,files:[{path:'a.gguf',sizeBytes:bytes,sha256:'a'.repeat(64)}]};large.shape={...large.shape,vocabSize:256,metadataComplete:true,metadataSource:'gguf-header'};
+ const {deps,counters}=fixtureDeps(store,[large]);
+ deps.detect=async()=>({...hw,memory:{totalBytes:8*2**30,availableBytes:5_720_000_000,unified:false,source:'/proc/meminfo'},gpus:[{vendor:'nvidia',totalBytes:8*2**30,freeBytes:8*2**30,unified:false}],runtimes:{'llama.cpp-cuda':{available:true,version:'fixture-v1',gpu:true}}});
+ const preview=await previewAutomation({home,store,refresh:true,deps});
+ assert.equal(preview.candidates[0].fit.allowed,true);
+ assert.equal(preview.candidates[0].eligible,false);
+ assert.equal(preview.candidates[0].hostLoading.category,'prelaunch-host-loading-headroom');
+ const r=await runAutomation({home,store,deps,force:true});
+ assert.equal(counters().downloads,0);assert.equal(counters().executions,0);assert.equal(r.hostLoadingDeferrals.length,1);
+ assert.equal(r.hostLoadingDeferrals[0].runtimeStarted,false);assert.equal(r.hostLoadingDeferrals[0].measured,false);
+ assert.equal(getAutomationStatus({home,store}).completed,0);
+ const manual=await runAutomation({home,store,deps,modelId:'a',force:true});assert.equal(counters().downloads,0);assert.equal(manual.hostLoadingDeferrals.length,1);
+ assert.throws(()=>configureAutomation({home,updates:{cudaLoadMarginMiB:256}}),/Invalid cudaLoadMarginMiB/);
+ const saved=configureAutomation({home,updates:{cudaLoadMarginMiB:1024}});assert.equal(saved.cudaLoadMarginMiB,1024);
 }));

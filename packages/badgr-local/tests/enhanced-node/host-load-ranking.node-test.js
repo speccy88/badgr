@@ -65,3 +65,21 @@ test('deadline-only evidence never changes exact/family/size ranking even with u
  f.add('b',5.5*G,'flash','swap');e=f.read();assert.equal(e.status,'matched-guarded-operating-envelope');assert.equal(e.evidenceQuality,'weak-local-corroboration-not-causal-memory-proof');assert.deepEqual(e.corroboratedArtifacts.map(x=>[x.confirmedGlobalSwapConfigurations,x.telemetryDeadlineConfigurations]),[[1,3]]);
  assert.equal(applyHostLoadRanking(candidates,e,'maximum-capacity')[0].id,'mid');
 });
+
+test('two distinct confirmed post-stable pre-residency global swap breaches inform weak cross-artifact ranking, not a permanent ban',()=>{
+ const f=fixture(),stabilization={status:'stable',samples:12,stableWindowMs:10000,swapCounterChanges:0,minHostAvailableBytes:5_740_000_000,minGpuFreeBytes:8_164_000_000};
+ const a=f.add('a',6.2*G,'base','swap',{stabilization}),b=f.add('b',6.1*G,'base','swap',{stabilization});
+ Object.assign(a.payload.memorySafety,{peakRssBytes:2_841_300_992,peakGpuProcessBytes:94_371_840,minHostAvailableBytes:5_492_326_400,swapoutDelta:54,processSamples:27});
+ Object.assign(b.payload.memorySafety,{peakRssBytes:2_852_065_280,peakGpuProcessBytes:94_371_840,minHostAvailableBytes:5_482_819_584,swapoutDelta:38,processSamples:28});
+ const e=f.read();
+ assert.equal(e.status,'matched-distinct-artifact-loading-risk');assert.equal(e.crossArtifactPressure.distinctArtifacts,2);
+ assert.equal(e.crossArtifactPressure.permanentExclusion,false);assert.equal(e.crossArtifactPressure.admissionOverride,false);
+ assert.equal(e.crossArtifactPressure.observations.find(x=>x.globalSwapoutDeltaPages===54).peakHostRssBytes,2_841_300_992);
+ const big=c('big',6.3*G,'c'),moderate=c('moderate',4.3*G,'d'),owned=c('owned',6.3*G,'e',{acquired:{owned:true}});
+ const ranked=applyHostLoadRanking([owned,big,moderate],e,'maximum-capacity');
+ assert.deepEqual(ranked.map(x=>x.id),['owned','moderate','big']);assert.ok(ranked.every(x=>x.eligible));
+ b.payload.stabilization={...stabilization,swapCounterChanges:1};
+ assert.equal(f.read().crossArtifactPressure,null);
+ b.payload.stabilization=stabilization;b.payload.memorySafety.peakSwapBytes=1;
+ assert.equal(f.read().crossArtifactPressure,null);
+});

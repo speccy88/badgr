@@ -289,3 +289,16 @@ test('optional practical holdout is independent and exact, with guarded duplicat
   assert.equal((await runScheduledWorkflow(args)).executed,0);assert.equal(calls.length,2);
  }finally{await clean(f)}
 });
+
+test('post-checksum CUDA loading headroom archive is a no-child prelaunch deferral, not a measured watchdog failure',async()=>{
+ const f=await fixture();let launched=0;
+ try{
+  const config={...f.config,benchmarkMode:'inference',sandboxImage:undefined,stabilization:{stableMs:1000,maxWaitMs:1500,intervalMs:100},candidates:[{...f.config.candidates[0],backend:{kind:'llama.cpp-cuda',binary,config:{gpuLayers:10000}}}]};
+  const hostLoading={schema:1,applicable:true,allowed:false,requiredHostBytes:7_810_000_000,category:'prelaunch-host-loading-headroom',physicalImpossibilityProven:false,measured:false};
+  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:async()=>({allowed:false,deferable:true,reason:'Conservative loading headroom',hostLoading,hardware:{source:'synthetic'}}),thermal:safeThermal,memorySample:async()=>({hostAvailableBytes:5_720_000_000,swapouts:50,gpuFreeBytes:8*2**30,gpuTotalBytes:8*2**30,gpuGlobalUsedBytes:0,gpuProcessPresent:false,gpuProcessBytes:0}),backendFactory:()=>{launched++;throw Error('must not launch')}});
+  assert.equal(launched,0);const life=f.store.get(r.results[0].resultId).payload;
+  assert.equal(life.completed,false);assert.equal(life.stage,'memory-stabilization');assert.equal(life.memorySafety,null);assert.deepEqual(life.reportIds,[]);
+  assert.equal(life.resourceDeferral.category,'prelaunch-host-loading-headroom');assert.equal(life.resourceDeferral.runtimeStarted,false);
+  assert.equal(life.hostLoading.measured,false);assert.equal(life.stabilization.swapCounterChanges,0);
+ }finally{await clean(f);}
+});

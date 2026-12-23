@@ -515,6 +515,7 @@ export const automationPreferenceFields=Object.freeze([
  {key:'runtime',label:'Inference runtime',type:'enum',choices:['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal']},
  {key:'minModelGiB',label:'Minimum model size (GiB)',type:'number',min:0,max:128},
  {key:'maxModelGiB',label:'Max model size (GiB)',type:'number',min:.125,max:128},
+ {key:'cudaLoadMarginMiB',label:'Near-host-sized CUDA loading margin (MiB)',type:'int',min:512,max:4096,help:'Extra conservative staging margin for Linux low-RAM discrete CUDA hosts. Does not replace watchdog ceiling.'},
  {key:'maxMemoryGiB',label:'Memory watchdog ceiling (GiB)',type:'number',min:.25,max:1024},
  {key:'ssdCachePath',label:'Existing static n-gram cache absolute path',type:'string'},
  {key:'maxSsdGiB',label:'Maximum SSD cache (GiB)',type:'number',min:.001,max:128},

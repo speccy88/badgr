@@ -25,6 +25,7 @@
 <label>Hardware fit strategy<select id="auto-fit-policy"><option value="safe-fit">Safe fit (conservative)</option><option value="maximum-capacity">Absolute best / maximum capacity</option></select></label>
 <label>Inference runtime<select id="auto-runtime"><option value="auto">Detect automatically</option><option value="llama.cpp-cpu">llama.cpp CPU</option><option value="llama.cpp-cuda">llama.cpp CUDA</option><option value="llama.cpp-metal">llama.cpp Metal</option></select></label>
 <label>Max model size (GiB)<input id="auto-max-size" type="number" min="0.125" max="128" step="any" value="8"></label>
+<label>Near-host-sized CUDA loading margin (MiB)<input id="auto-cuda-load-margin" type="number" min="512" max="4096" step="1" value="512"></label>
 <label>Hard memory ceiling (GiB)<input id="auto-memory-limit" type="number" min="0.25" max="1024" step="any" value="8"></label>
 <label>SSD optimization (explicit opt-in)<select id="auto-ssd-mode"><option value="off">Disabled</option><option value="ngram-cache">SSD-sourced static n-gram cache</option><option value="ngram-dynamic">Bounded cold dynamic n-gram cache</option></select></label>
 <label>Maximum SSD cache size (GiB)<input id="auto-ssd-limit" type="number" min="0.001" max="128" step="any" value="1"></label>
