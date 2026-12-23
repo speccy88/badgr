@@ -1,3 +1,4 @@
+import {childEnvironment} from './child-environment.js';
 // Actual opt-in local scheduled benchmark workflow. SPDX-License-Identifier: Apache-2.0
 import os from 'node:os';
 import fs from 'node:fs/promises';
@@ -104,12 +105,12 @@ async function linuxAc(){
  return battery?(acKnown?ac:null):true;
 }
 async function onAc(){
- if(process.platform==='darwin')try{const {stdout}=await exec('pmset',['-g','batt'],{timeout:4000,maxBuffer:4096});return /AC Power/.test(stdout)?true:/Battery Power/.test(stdout)?false:null}catch{return null}
+ if(process.platform==='darwin')try{const {stdout}=await exec('pmset',['-g','batt'],{timeout:4000,maxBuffer:4096,env:childEnvironment()});return /AC Power/.test(stdout)?true:/Battery Power/.test(stdout)?false:null}catch{return null}
  if(process.platform==='linux')return linuxAc();return null;
 }
 async function gpuIdle(max){
  try{
-  const [apps,util]=await Promise.all([exec('nvidia-smi',['--query-compute-apps=pid','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:64000}),exec('nvidia-smi',['--query-gpu=utilization.gpu','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:64000})]);
+  const [apps,util]=await Promise.all([exec('nvidia-smi',['--query-compute-apps=pid','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:64000,env:childEnvironment()}),exec('nvidia-smi',['--query-gpu=utilization.gpu','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:64000,env:childEnvironment()})]);
   const vals=util.stdout.trim().split('\n').map(Number);
   return !apps.stdout.trim()&&vals.length>0&&vals.every(n=>Number.isFinite(n)&&n<=max);
  }catch{return false}
@@ -166,17 +167,17 @@ async function thermalDefault(c,s,{signal}={}){
  if(s.fitPolicy==='maximum-capacity'){
   try{
    const available=process.platform==='linux'?parseLinuxMem(await fs.readFile('/proc/meminfo','utf8')).availableBytes:
-    process.platform==='darwin'?parseMacVm((await exec('vm_stat',[],{timeout:4000,maxBuffer:4096})).stdout):os.freemem();
+    process.platform==='darwin'?parseMacVm((await exec('vm_stat',[],{timeout:4000,maxBuffer:4096,env:childEnvironment()})).stdout):os.freemem();
    if(!Number.isFinite(available)||available<s.minRamBytes)return false;
    if(c.backend.kind==='llama.cpp-cuda'){
-    const {stdout}=await exec('nvidia-smi',['--query-gpu=memory.free','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:1024});
+    const {stdout}=await exec('nvidia-smi',['--query-gpu=memory.free','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:1024,env:childEnvironment()});
     const values=stdout.trim().split('\n').map(Number);
     if(!stdout.trim()||values.length!==1||!Number.isFinite(values[0])||values[0]*2**20<s.minVramBytes)return false;
    }
   }catch{return false}
  }
  if(c.backend.kind==='llama.cpp-cuda')try{
-  const {stdout}=await exec('nvidia-smi',['--query-gpu=temperature.gpu','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:1024});
+  const {stdout}=await exec('nvidia-smi',['--query-gpu=temperature.gpu','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:1024,env:childEnvironment()});
   const vals=stdout.trim().split('\n').map(Number);return vals.length===1&&Number.isFinite(vals[0])&&vals[0]<=s.maxTemperatureC;
  }catch{return false}
  const vals=await temperatures();return (vals.length>0||s.allowMissingTemperature)&&vals.every(v=>v<=s.maxTemperatureC);

@@ -1,3 +1,4 @@
+import {childEnvironment} from './child-environment.js';
 // Private per-run n-gram cache staging and process-local disk write cap.
 import fs from 'node:fs/promises';
 import {constants} from 'node:fs';
@@ -50,7 +51,7 @@ export async function prepareSsdOptimization(options,capabilities,{execImpl=exec
   // explicitly disables both save flags. A valid empty file cannot manufacture
   // missing persistence support. Static-only lookup has an independent path.
   if(process.platform==='win32')throw Error('Dynamic n-gram cache requires a verified POSIX per-file byte cap; unsupported on Windows');
-  try{const r=await execImpl('python3',['-I','-S','-c','import resource; assert hasattr(resource, "RLIMIT_FSIZE"); print("bounded-file")'],{timeout:5000,maxBuffer:4096});if(!String(r.stdout??'').includes('bounded-file'))throw Error('Cap probe did not return expected evidence');}
+  try{const r=await execImpl('python3',['-I','-S','-c','import resource; assert hasattr(resource, "RLIMIT_FSIZE"); print("bounded-file")'],{timeout:5000,maxBuffer:4096,env:childEnvironment()});if(!String(r.stdout??'').includes('bounded-file'))throw Error('Cap probe did not return expected evidence');}
   catch{throw Error('Dynamic n-gram cache requires installed python3 with resource.RLIMIT_FSIZE; no automatic installation');}
  }
  const root=await ownedRoot(options.directory);

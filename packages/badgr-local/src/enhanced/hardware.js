@@ -1,10 +1,11 @@
+import {childEnvironment} from './child-environment.js';
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import {execFile} from 'node:child_process';
 const MIB=2**20;
 const num=v=>{const s=String(v??'').trim();const n=Number(s);return s&&Number.isFinite(n)?n:null;};
 const safe=async fn=>{try{return await fn();}catch{return null;}};
-const execDefault=(file,args)=>new Promise((resolve,reject)=>execFile(file,args,{timeout:5000,maxBuffer:2**20,windowsHide:true},(err,out,stderr)=>err?reject(err):resolve(String(out)+'\n'+String(stderr))));
+const execDefault=(file,args)=>new Promise((resolve,reject)=>execFile(file,args,{timeout:5000,maxBuffer:2**20,windowsHide:true,env:childEnvironment()},(err,out,stderr)=>err?reject(err):resolve(String(out)+'\n'+String(stderr))));
 export function parseNvidia(csv){
  return String(csv??'').trim().split('\n').filter(Boolean).map(l=>{
  const [name,total,used,free,driver,temp,power,gen,width,pstate]=l.split(',').map(x=>x.trim());

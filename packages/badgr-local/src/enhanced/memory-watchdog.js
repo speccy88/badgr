@@ -1,3 +1,4 @@
+import {childEnvironment} from './child-environment.js';
 // Independent sampled memory safety guard for owned local inference processes.
 // SPDX-License-Identifier: Apache-2.0
 import {readFile} from 'node:fs/promises';
@@ -82,7 +83,7 @@ if not r.ri_phys_footprint: raise ValueError("Physical footprint unavailable")
 print(json.dumps({"physicalFootprintBytes":r.ri_phys_footprint,"peakPhysicalFootprintBytes":r.ri_lifetime_max_phys_footprint,"physicalSource":"darwin proc_pid_rusage V4"}))
 `;
 export async function sampleMemoryTelemetry({kind,pid,signal,platform=process.platform,readImpl=readFile,execImpl=exec,python='python3'}={}){
- const opts={timeout:900,signal,maxBuffer:256*1024,windowsHide:true};
+ const opts={timeout:900,signal,maxBuffer:256*1024,windowsHide:true,env:childEnvironment()};
  let hostAvailableBytes=null,counters={},pressureFreePercent=null;
  if(platform==='linux'){hostAvailableBytes=linuxAvailable(await readImpl('/proc/meminfo','utf8'));counters=linuxSwapCounters(await readImpl('/proc/vmstat','utf8'));}
  else if(platform==='darwin'){

@@ -1,3 +1,4 @@
+import {childEnvironment} from './child-environment.js';
 // Local-first autonomous benchmark orchestration. Apache-2.0.
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -153,7 +154,7 @@ export function getAutomationStatus({home,store,now=Date.now}){
 async function sandboxChoice(p){
  if(p.sandboxImage!=='auto')return p.sandboxImage;
  try{
-  const {stdout}=await exec('podman',['images','--format','json'],{timeout:5000,maxBuffer:2*1024*1024});
+  const {stdout}=await exec('podman',['images','--format','json'],{timeout:5000,maxBuffer:2*1024*1024,env:childEnvironment()});
   const rows=JSON.parse(stdout);for(const image of rows)for(const tag of image.Names??image.RepoTags??[])if(/^(?:docker\.io\/library\/)?python:3\.(?:11|12|13)(?:-slim(?:-[a-z]+)?)?$/.test(tag))return tag;
  }catch{}
  return null;

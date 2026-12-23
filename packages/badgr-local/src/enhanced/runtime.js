@@ -1,3 +1,4 @@
+import {childEnvironment} from './child-environment.js';
 import {parseLlamaDevices,parseLlamaVersion} from './hardware.js';
 import {validateEngineProfile,installedEngineCapabilities,strictCudaDeviceArgs,strictCudaResidency} from './engine-profile.js';
 import {prepareSsdOptimization} from './ssd-optimization.js';
@@ -293,7 +294,7 @@ export class OllamaBackend {
 }
 
 export async function inspectExecutable(file,{execImpl=exec}={}) {
-  try { const r=await execImpl(file,['--help'],{timeout:12000,maxBuffer:2*1024*1024}); return String(r.stdout??'')+'\n'+String(r.stderr??''); }
+  try { const r=await execImpl(file,['--help'],{timeout:12000,maxBuffer:2*1024*1024,env:childEnvironment()}); return String(r.stdout??'')+'\n'+String(r.stderr??''); }
   catch(e) { if(e.stdout||e.stderr) return String(e.stdout??'')+'\n'+String(e.stderr??''); fail('runtime_missing','Runtime executable is unavailable or cannot report its options.'); }
 }
 const llamaKnobs = Object.freeze({
@@ -387,9 +388,9 @@ export class ManagedServerBackend extends OpenAIBackend {
   async probe() {
     this.help??=await inspectExecutable(this.binary,{execImpl:this.execImpl});
     if(this.kind!=='mlx'&&this.devices===null&&hasFlag(this.help,'--list-devices')){
-      try{const r=await this.execImpl(this.binary,['--list-devices'],{timeout:8000,maxBuffer:256000});this.devices=String(r.stdout??'')+'\n'+String(r.stderr??'');}catch{this.devices='';}
+      try{const r=await this.execImpl(this.binary,['--list-devices'],{timeout:8000,maxBuffer:256000,env:childEnvironment()});this.devices=String(r.stdout??'')+'\n'+String(r.stderr??'');}catch{this.devices='';}
     }
-    if(this.engineVersion===undefined){try{const r=await this.execImpl(this.binary,['--version'],{timeout:5000,maxBuffer:256000});this.engineVersion=this.kind==='mlx'?String(r.stdout??'').trim().slice(0,180)||null:parseLlamaVersion(String(r.stdout??'')+'\n'+String(r.stderr??''));}catch{this.engineVersion=null;}}
+    if(this.engineVersion===undefined){try{const r=await this.execImpl(this.binary,['--version'],{timeout:5000,maxBuffer:256000,env:childEnvironment()});this.engineVersion=this.kind==='mlx'?String(r.stdout??'').trim().slice(0,180)||null:parseLlamaVersion(String(r.stdout??'')+'\n'+String(r.stderr??''));}catch{this.engineVersion=null;}}
     return {engine:installedEngineCapabilities({...this.engine,version:this.engineVersion},this.help),strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??this.lastOptimization,kind:this.kind,reachable:true,managed:true,models:this.child?[this.model]:[],tunable:supportedLaunchKnobs(this.kind,this.help),toolCalls:'protocol-supported, model-specific',runtimeResidency:this.residency,accelerationRequested:this.acceleration,deviceListReported:this.devices!==null&&this.devices.length>0};
   }
   async load(model=this.requestedModel,config=this.launchConfig,{signal}={}) {
@@ -457,7 +458,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     const start=performance.now(),binary=this.binary.includes('/')&&!path.isAbsolute(this.binary)?path.resolve(this.binary):this.binary;
     const launch=this.optimizationStage?.wrap(binary,args)??{binary,args};
     // Managed launch configuration cannot be silently overridden by inherited runtime argument variables.
-    const environment={...process.env};
+    const environment=childEnvironment();
     for(const key of Object.keys(environment))if(/^LLAMA_ARG_/i.test(key)||key==='GGML_CUDA_ENABLE_UNIFIED_MEMORY')delete environment[key];
     if(this.kind==='mlx'){environment.HF_HUB_OFFLINE='1';environment.TRANSFORMERS_OFFLINE='1';}
     try{this.child=this.spawnImpl(launch.binary,launch.args,{stdio:['ignore','pipe','pipe'],windowsHide:true,env:environment,...(this.optimizationStage?{cwd:this.optimizationStage.cwd}:{})});}

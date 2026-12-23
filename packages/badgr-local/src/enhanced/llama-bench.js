@@ -1,3 +1,4 @@
+import {childEnvironment} from './child-environment.js';
 /**
  * Standardized llama-bench pp512 and tg128, using a local installed binary.
  * No chat prompt length approximation, no synthetic speed result.
@@ -53,7 +54,7 @@ export async function runLlamaBench({
     args.push(flag,val);
   }
   let result;
-  try{result=await execImpl(binary,args,{timeout:Number(bounded('timeoutMs',timeoutMs,1000,600000)),signal,maxBuffer:16*1024*1024,windowsHide:true});}
+  try{result=await execImpl(binary,args,{timeout:Number(bounded('timeoutMs',timeoutMs,1000,600000)),signal,maxBuffer:16*1024*1024,windowsHide:true,env:childEnvironment()});}
   catch(e){throw new BackendError(e.killed||e.name==='AbortError'?'timeout':'benchmark_failed','Native llama-bench exited without a successful result.');}
   let rows;try{rows=JSON.parse(result.stdout);}catch{throw new BackendError('protocol_error','llama-bench did not produce valid JSON.');}
   const tests=translateBenchRows(rows,{promptTokens,generationTokens});

@@ -1,3 +1,4 @@
+import {childEnvironment} from './child-environment.js';
 // Local synthetic agent benchmark harness. SPDX-License-Identifier: Apache-2.0
 import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, readdir } from 'node:fs/promises';
@@ -33,7 +34,7 @@ function bounded(cmd,args,{stdin='',timeoutMs=15000,maxOutput=MAX_OUTPUT, signal
     const finish=(err,r)=>{if(done)return;done=true;clearTimeout(timer);signal?.removeEventListener('abort',abort);err?reject(err):resolvePromise(r)};
     const abort=()=>{child?.kill('SIGKILL');finish(new Error('Operation cancelled or timed out'));};
     try{
-      child=spawn(cmd,args,{stdio:['pipe','pipe','pipe'],windowsHide:true});
+      child=spawn(cmd,args,{stdio:['pipe','pipe','pipe'],windowsHide:true,env:childEnvironment()});
       timer=setTimeout(()=>{child.kill('SIGKILL');finish(new Error('Process timeout'));},Math.max(1,timeoutMs));timer.unref?.();
       signal?.addEventListener('abort',abort,{once:true});
       if(signal?.aborted){abort();return;}
@@ -222,7 +223,7 @@ export class PodmanSandbox {
     // native agent host paths, provider credentials or sockets. Only bounded JSONL crosses.
     if(typeof workerSource!=='string'||workerSource.length>65536)throw new InfrastructureError('Invalid framework worker');
     const name='badgr-framework-'+randomUUID(),args=this.#containerArgs(name,['python','-I','-B','-c',workerSource]);
-    const child=spawn(this.command,args,{stdio:['pipe','pipe','pipe'],windowsHide:true});
+    const child=spawn(this.command,args,{stdio:['pipe','pipe','pipe'],windowsHide:true,env:childEnvironment()});
     const endSignal=AbortSignal.any([AbortSignal.timeout(timeoutMs),...(signal?[signal]:[])]);
     const abort=()=>child.kill('SIGKILL');
     endSignal.addEventListener('abort',abort,{once:true});if(endSignal.aborted)abort();
