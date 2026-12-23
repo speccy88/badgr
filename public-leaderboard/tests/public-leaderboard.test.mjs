@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fixture,args} from './fixture.mjs';
 import {summarizeGuardedArchive} from '../convert.mjs';
-import {validateContribution,contributionDigest,protocolDigest} from '../schema.mjs';
+import {validateContribution,contributionDigest,protocolDigest,normalizeRuntimeVersion} from '../schema.mjs';
 import {buildSite,loadContributions} from '../build.mjs';
 const generated=()=>summarizeGuardedArchive(fixture(),args);
 const rehash=r=>{r.contributionId=contributionDigest(r);return r;};
@@ -44,4 +44,11 @@ test('build copies only approved static assets and summaries; no examples, hidde
   await fs.writeFile(path.join(input,name),bad);await assert.rejects(loadContributions(input),/canonical/);
   await fs.writeFile(path.join(input,name),JSON.stringify(row,null,2)+'\n');await fs.symlink(path.join(input,name),path.join(input,'extra.json'));await assert.rejects(loadContributions(input),/Unexpected contribution/);
  }finally{await fs.rm(dir,{recursive:true,force:true})}
+});
+
+test('native Prism semantic version, build and commit retained; no truncated b0 fallback',()=>{
+ assert.equal(normalizeRuntimeVersion('0.7.0-dev (build 12178, commit 03ec60072)'), '0.7.0-dev-b12178-03ec60072');
+ assert.throws(()=>normalizeRuntimeVersion('0.7.0-dev'),/Unrecognized/);
+ const f=fixture();f[0].payload.hardware.runtimes['llama.cpp-cuda'].version='0.7.0-dev (build 12178, commit 03ec60072)';
+ assert.equal(summarizeGuardedArchive(f,args).runtime.version,'0.7.0-dev-b12178-03ec60072');
 });

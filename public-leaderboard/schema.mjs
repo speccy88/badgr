@@ -30,7 +30,9 @@ export function normalizeRuntimeVersion(value){
  if(typeof value!=='string')throw Error('Runtime version unavailable');
  // Keep only a native public numeric build and optional short source revision.
  // Compiler, executable paths, machine names, arbitrary suffixes are discarded.
- const m=/^\s*(?:version\s*:?\s*|b)?(\d{1,9})(?:\s*\(([a-f0-9]{7,40})\)|[- ]([a-f0-9]{7,40}))?/i.exec(value);
+ const fork=/^\s*(?:version\s*:?\s*)?(\d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:dev|alpha\d*|beta\d*|rc\d*))?)\s*\(build\s+(\d{1,9}),\s*commit\s+([a-f0-9]{7,40})\)/i.exec(value);
+ if(fork)return fork[1].toLowerCase()+'-b'+fork[2]+'-'+fork[3].toLowerCase();
+ const m=/^\s*(?:version\s*:?\s*|b)?(\d{1,9})(?=\s|$|[-(])(?:\s*\(([a-f0-9]{7,40})\)|[- ]([a-f0-9]{7,40}))?/i.exec(value);
  if(!m)throw Error('Unrecognized llama.cpp version');
  return 'b'+m[1]+((m[2]??m[3])?'-'+(m[2]??m[3]).toLowerCase():'');
 }
@@ -66,7 +68,7 @@ export function validateContribution(row,{filename=null}={}){
  str(row.model.repository,REPO,'model.repository');str(row.model.revision,REV,'model.revision');str(row.model.quantization,QUANT,'model.quantization');str(row.model.artifactSha256,SHA,'model.artifactSha256');
  const r=row.runtime;fields(r,['backend','version','contextTokens','cacheTypeK','cacheTypeV','flashAttention','batchSize','microbatchSize','threads','optimization'],'runtime');
  one(r.backend,['llama.cpp-cuda','llama.cpp-metal','llama.cpp-cpu'],'runtime.backend');
- str(r.version,/^b\d{1,9}(?:-[a-f0-9]{7,40})?$/,'runtime.version');small(r.contextTokens,'contextTokens');
+ str(r.version,/^(?:\d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:dev|alpha\d*|beta\d*|rc\d*))?-)?b\d{1,9}(?:-[a-f0-9]{7,40})?$/,'runtime.version');small(r.contextTokens,'contextTokens');
  for(const k of ['cacheTypeK','cacheTypeV'])one(r[k],[null,'f16','f32','bf16','q8_0','q4_0','q4_1','iq4_nl','q5_0','q5_1'],'runtime.'+k);
  one(r.flashAttention,[null,'on','off','auto'],'flashAttention');for(const k of ['batchSize','microbatchSize','threads'])small(r[k],k,true);
  one(r.optimization,['none','ngram-static','ngram-dynamic','ngram-cache'],'optimization');
