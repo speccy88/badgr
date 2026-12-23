@@ -51,6 +51,12 @@ export function inferenceView(record){
  }
  return {model:p.model??'Local artifact',runtime,hardware:hardwareLabel(p.hardware),protocol,config,detail,promptRate,generationRate,ttft};
 }
+/** Records arrive newest-first. Prefer observed generation throughput, not
+ * a newer endpoint response which measured only time to first token. */
+export function latestMeasuredInference(records){
+ const views=records.map(inferenceView).filter(Boolean);
+ return views.find(v=>Number.isFinite(v.generationRate))??views.find(v=>Number.isFinite(v.ttft))??null;
+}
 export function agentView(record){
  if(record.kind!=='agent'||!isRun(record))return null;
  const p=record.payload,s=p.summary;

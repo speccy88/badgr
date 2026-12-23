@@ -1,4 +1,4 @@
-import {isRun,hardwareLabel,inferenceView,agentView,tuningView} from './presentation.js';
+import {isRun,hardwareLabel,inferenceView,latestMeasuredInference,agentView,tuningView} from './presentation.js';
 import {initSimulator} from './simulator-ui.js';
 import {chartWithExport,matchedPlot} from './charts.js';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
@@ -21,7 +21,8 @@ function render(){
  hardware.append(el('p',p.source==='detected'?'Detected hardware snapshot · '+new Date(h.at).toLocaleString():'Manual / unverified hardware profile'));
  for(const [k,v] of items){const tile=el('div',undefined,'hw-tile');tile.append(el('span',k),el('strong',v));tiles.append(tile);}hardware.append(tiles,details(h));}
  else hardware.append(empty('No profile stored. Run badgr enhance hardware first.'));
- const latest=rows.map(inferenceView).find(v=>v&&(v.promptRate!==null||v.generationRate!==null||v.ttft!==null));
+ const latest=latestMeasuredInference(rows);
+ id('latest-title').textContent=latest?.generationRate===null?'Latest measured first response':'Latest measured throughput';
  const feature=id('latest-model');feature.replaceChildren();
  if(latest){feature.append(el('div',latest.model,'feature-name'),el('p',latest.runtime+' · '+latest.hardware),el('small',latest.protocol,'muted'));const stats=el('div',undefined,'feature-metrics');for(const [label,v,unit,cls] of [['Tokens / sec',latest.generationRate,'','speed'],['First response',latest.ttft===null?null:latest.ttft/1000,' s','response'],['Prompt tok / sec',latest.promptRate,'','coding']]){const metric=el('div',undefined,'metric');metric.append(el('strong',v===null?'Unavailable':fmt(v)+unit,cls),el('span',label));stats.append(metric);}feature.append(stats);}
  else feature.append(empty('No observed inference results yet.'));

@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {openStore,envelope} from '../../src/enhanced/store.js';
 import {createDashboard} from '../../src/enhanced/dashboard.js';
-import {isRun,hardwareLabel,inferenceView,agentView,tuningView} from '../../src/enhanced/dashboard/presentation.js';
+import {isRun,hardwareLabel,inferenceView,latestMeasuredInference,agentView,tuningView} from '../../src/enhanced/dashboard/presentation.js';
 const hw={platform:'linux',architecture:'x64',cpu:{model:'Synthetic CPU'},memory:{totalBytes:8*2**30},gpus:[{name:'Synthetic GPU'}]};
 const record=(kind,payload)=>({kind,payload});
 test('database overview counts run records and trial records separately, including beyond history window',async()=>{
@@ -37,4 +37,17 @@ test('measurement and framework identity, trial exclusion and held-out tuning sc
  assert.equal(agent.framework,'pi-core');assert.equal(agent.measured,4);assert.match(hardwareLabel(hw),/8 GiB RAM/);
  const tune=tuningView(record('tuning',{model:'X',runtimeKind:'mlx',objective:'generation-speed',recommendation:{config:{contextTokens:8192},heldOutValidated:true,baselineObjectiveScore:10,heldOutObjectiveScore:12,heldOutImproved:true}}));
  assert.equal(tune.heldOut,12);assert.equal(tune.baseline,10);assert.equal(tune.validated,true);
+});
+
+test('overview prefers latest measured generation throughput over a newer TTFT-only endpoint',()=>{
+ const placeholder=record('performance',{kind:'run',model:'default_model',summary:{ttftMs:{median:50}}});
+ const native=record('performance',{kind:'native-mlx',model:'Synthetic Model',summary:{matchedTokenLengths:2,generationTokensPerSecond:{median:20},promptTokensPerSecond:{median:100}}});
+ const older=record('performance',{kind:'native-bench',model:'Older Model',tests:[{test:'tg128',rateTokensPerSecond:30}]});
+ const trial=record('performance',{kind:'trial',model:'Excluded Trial',summary:{generationTokensPerSecond:{median:900}}});
+ const chosen=latestMeasuredInference([placeholder,trial,native,older]);
+ assert.equal(chosen.model,'Synthetic Model');
+ assert.equal(chosen.generationRate,20);
+ assert.equal(chosen.ttft,null);
+ assert.equal(latestMeasuredInference([placeholder,trial]).model,'default_model');
+ assert.equal(latestMeasuredInference([trial]),null);
 });
