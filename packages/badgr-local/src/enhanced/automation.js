@@ -176,7 +176,7 @@ function resultSummary(store,result){
  const agent=ids.map(id=>store.get(id)).find(r=>r?.kind==='agent'&&r.payload.level==='quick'&&r.payload.kind==='run');
  const perf=ids.map(id=>store.get(id)).find(r=>r?.kind==='performance'&&r.payload.kind==='run');
  const summary=agent?.payload.summary,mode=row?.payload.benchmarkMode??'agent';
- return {benchmarkMode:mode,...(row?.payload.memorySafety?{memorySafety:row.payload.memorySafety}:{}),...(row?.payload.optimizationSafety?{optimizationSafety:row.payload.optimizationSafety}:{}),generationTokensPerSecond:perf?.payload.summary?.generationTokensPerSecond?.median??null,comparable:mode==='inference'?perf?.payload.comparable===true:null,qualityEvaluated:mode==='agent',archiveIds:[...(row?[row.id]:[]),...ids],strictSuccessRate:summary?.strictSuccessRate??null,correctTasksPerMinute:summary?.correctTasksPerMinute??null,measured:mode==='inference'?perf?.payload.summary?.completed??null:summary?.measured??null};
+ return {benchmarkMode:mode,...(row?.payload.memorySafety?{memorySafety:row.payload.memorySafety}:{}),...(row?.payload.optimizationEvidence?{optimizationEvidence:row.payload.optimizationEvidence}:{}),generationTokensPerSecond:perf?.payload.summary?.generationTokensPerSecond?.median??null,comparable:mode==='inference'?perf?.payload.comparable===true:null,qualityEvaluated:mode==='agent',archiveIds:[...(row?[row.id]:[]),...ids],strictSuccessRate:summary?.strictSuccessRate??null,correctTasksPerMinute:summary?.correctTasksPerMinute??null,measured:mode==='inference'?perf?.payload.summary?.completed??null:summary?.measured??null};
 }
 function bestFor(s,scope){
  const candidates=Object.values(s.attempts).filter(a=>a.status==='completed'&&a.scope===scope);
@@ -273,7 +273,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(!run){
       const interrupted=w.results?.find(x=>x.resultId);
       const lifecycle=interrupted?store.get(interrupted.resultId)?.payload:null;
-      if(lifecycle){result.archiveIds=[interrupted.resultId,...(lifecycle.reportIds??[])];if(lifecycle.memorySafety)result.memorySafety=lifecycle.memorySafety;if(lifecycle.optimizationSafety)result.optimizationSafety=lifecycle.optimizationSafety;}
+      if(lifecycle){result.archiveIds=[interrupted.resultId,...(lifecycle.reportIds??[])];if(lifecycle.memorySafety)result.memorySafety=lifecycle.memorySafety;if(lifecycle.optimizationEvidence)result.optimizationEvidence=lifecycle.optimizationEvidence;}
       throw Error(w.guardStops?.[0]?.reason??lifecycle?.failure??w.stopped??'Benchmark incomplete');
      }
      const metrics=resultSummary(store,run);
