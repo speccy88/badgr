@@ -1,3 +1,4 @@
+import {diagnosticExplorationHint} from './failure-patterns.js';
 import {selectCoverageReuse,reserveCoverageReuse,settleCoverageReuse} from './coverage-reuse-queue.js';
 import {verifyRunnerSource} from './coverage-finalization.js';
 import {stagedEnabled,queueIdentity,stagedQueue,protectsArtifact,enqueuePromotion,finishPromotion,nextStageCell,reserveStageCell,settleStageCell} from './staged-study.js';
@@ -118,7 +119,11 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=n
  else if(!installed&&(!Number.isFinite(h.disk?.freeBytes)||h.disk.freeBytes<(acquired?.owned?0:Math.max(0,bytes-(acquired?.resumeBytes??0))+2*GIB)))reason='Outside guarded disk headroom (2 GiB reserve; downloader rechecks actual disk and resumable bytes)';
  const known=sha&&!installed?state.attempts[artifactKey(scope,sha)]:null;
  if(!reason&&!research&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
- return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v,...(acquired?{acquired}:{}),...(research?{configurations,researchChoice,baselineFit,configurationPlanVerified:typeof research.help==='string'&&/--(?:ctx-size|n-gpu-layers|gpu-layers)\b/.test(research.help)&&typeof h.runtimes?.[r]?.version==='string'&&h.runtimes[r].version.trim().length>0}:{})};
+ // Only annotate an already planner-admitted exact alternate configuration.
+ // Never change ranks, retry prior configuration or claim a root cause.
+ const diagnosticPrior=sha&&chosen?.eligible===true&&!reason?Object.values(state.attempts).find(a=>a.sha256===sha&&a.workloadScope===scope&&a.status==='completed'&&a.configuration?.id&&a.configuration.id!==chosen.id&&diagnosticExplorationHint(a.failurePatterns,{admittedAlternative:true})):null;
+ const diagnosticHint=diagnosticPrior?{...diagnosticExplorationHint(diagnosticPrior.failurePatterns,{admittedAlternative:true}),priorConfiguration:diagnosticPrior.configuration.id,admittedConfiguration:chosen.id}:null;
+ return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v,...(diagnosticHint?{diagnosticHint}:{}),...(acquired?{acquired}:{}),...(research?{configurations,researchChoice,baselineFit,configurationPlanVerified:typeof research.help==='string'&&/--(?:ctx-size|n-gpu-layers|gpu-layers)\b/.test(research.help)&&typeof h.runtimes?.[r]?.version==='string'&&h.runtimes[r].version.trim().length>0}:{})};
 }
 async function managedFreeBytes(home,deps,observed){
  try{
@@ -339,7 +344,7 @@ function resultSummary(store,result){
  const professional=ids.map(id=>store.get(id)).find(r=>r?.kind==='agent'&&r.payload.kind==='run'&&r.payload.level==='professional-work-v1');
  const coverage=ids.map(id=>store.get(id)).find(r=>r?.kind==='plan'&&r.payload.kind==='coverage-batch');
  const judge=ids.map(id=>store.get(id)).find(r=>r?.kind==='plan'&&r.payload.kind==='scheduled-ai-judge');
- return {benchmarkMode:mode,heldout,...(domain?{domainScorecard:domain.payload.domainScorecard}:{}),...(professional?{professionalScorecard:professional.payload.professionalScorecard}:{}),...(coverage&&row?.payload.completed===true&&row.payload.memorySafety?.breach===null&&row.payload.memorySafety?.cleanup?.confirmed===true?{coverageReport:coverage.payload.coverageReport}:{}),aiJudge:judge?.payload.records??[],...(row?.payload.stabilization?{stabilization:row.payload.stabilization}:{}),...(row?.payload.memorySafety?{memorySafety:row.payload.memorySafety}:{}),...(row?.payload.optimizationEvidence?{optimizationEvidence:row.payload.optimizationEvidence}:{}),generationTokensPerSecond:perf?.payload.summary?.generationTokensPerSecond?.median??null,comparable:mode==='inference'?perf?.payload.comparable===true:null,qualityEvaluated:mode==='agent',archiveIds:[...(row?[row.id]:[]),...ids],strictSuccessRate:summary?.strictSuccessRate??null,correctTasksPerMinute:summary?.correctTasksPerMinute??null,measured:mode==='inference'?perf?.payload.summary?.completed??null:summary?.measured??null};
+ return {benchmarkMode:mode,heldout,...(domain?{domainScorecard:domain.payload.domainScorecard}:{}),...(professional?{professionalScorecard:professional.payload.professionalScorecard}:{}),...(coverage&&row?.payload.completed===true&&row.payload.memorySafety?.breach===null&&row.payload.memorySafety?.cleanup?.confirmed===true?{coverageReport:coverage.payload.coverageReport}:{}),aiJudge:judge?.payload.records??[],...(row?.payload.stabilization?{stabilization:row.payload.stabilization}:{}),...(row?.payload.memorySafety?{memorySafety:row.payload.memorySafety}:{}),...(row?.payload.optimizationEvidence?{optimizationEvidence:row.payload.optimizationEvidence}:{}),generationTokensPerSecond:perf?.payload.summary?.generationTokensPerSecond?.median??null,comparable:mode==='inference'?perf?.payload.comparable===true:null,qualityEvaluated:mode==='agent',...(summary?.failurePatterns?{failurePatterns:summary.failurePatterns}:{}),archiveIds:[...(row?[row.id]:[]),...ids],strictSuccessRate:summary?.strictSuccessRate??null,correctTasksPerMinute:summary?.correctTasksPerMinute??null,measured:mode==='inference'?perf?.payload.summary?.completed??null:summary?.measured??null};
 }
 function bestFor(s,scope){
  const candidates=Object.values(s.attempts).filter(a=>a.status==='completed'&&a.scope===scope);
@@ -539,7 +544,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    for(const c of selected){
     if(deadline.aborted||dispatched>=p.maxCandidates)break;
     let key=null,fp,file,resumeOverride=false,choice=null,attemptScope=previewed.scope;
-    const result={id:c.id,model:c.model,selection:c.selection,fitPolicy:p.fitPolicy,...(c.acquired?.prefixHeader?{provisionalHeader:{source:'managed-resumable-prefix',status:c.acquired.prefixHeader.status,bytesRead:c.acquired.prefixHeader.bytesRead,publisherShaVerified:false}}:{}),...(policyLanes.has(c)?{policyLane:policyLanes.get(c)}:{}),status:'skipped'};
+    const result={id:c.id,model:c.model,selection:c.selection,...(c.diagnosticHint?{diagnosticHint:c.diagnosticHint}:{}),fitPolicy:p.fitPolicy,...(c.acquired?.prefixHeader?{provisionalHeader:{source:'managed-resumable-prefix',status:c.acquired.prefixHeader.status,bytesRead:c.acquired.prefixHeader.bytesRead,publisherShaVerified:false}}:{}),...(policyLanes.has(c)?{policyLane:policyLanes.get(c)}:{}),status:'skipped'};
     try{
      if(c.installed){
       file=await fsp.realpath(c.variant.files[0].path);if(!(await rootsFor(p,home)).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');
