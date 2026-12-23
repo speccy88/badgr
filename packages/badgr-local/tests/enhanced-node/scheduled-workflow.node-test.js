@@ -17,7 +17,7 @@ async function fixture(){
  const root=path.join(dir,'model-root');await fs.mkdir(root);
  const modelPath=path.join(root,'fixture.gguf');await fs.writeFile(modelPath,content);
  const home=path.join(dir,'private');const store=await openStore(home);
- const config={enabled:true,sandboxImage:'test-only-not-real-sandbox',modelRoots:[root],candidates:[{id:'fixture',modelPath,modelName:'fixture',sha256,backend:{kind:'llama.cpp-cpu',binary,config:{gpuLayers:0}}}],limits:{maxCandidates:1,maxRuntimeMs:60000,maxJobMs:50000},benchmark:{maxTokens:16,requestTimeoutMs:3000,taskTimeoutMs:5000}};
+ const config={enabled:true,stabilization:{stableMs:1000,maxWaitMs:4000,intervalMs:200},sandboxImage:'test-only-not-real-sandbox',modelRoots:[root],candidates:[{id:'fixture',modelPath,modelName:'fixture',sha256,backend:{kind:'llama.cpp-cpu',binary,config:{gpuLayers:0}}}],limits:{maxCandidates:1,maxRuntimeMs:60000,maxJobMs:50000},benchmark:{maxTokens:16,requestTimeoutMs:3000,taskTimeoutMs:5000}};
  return {dir,root,home,store,config};
 }
 const clean=async f=>{f.store.close();await fs.rm(f.dir,{recursive:true,force:true})};
@@ -148,4 +148,16 @@ test('optional synthetic judge runs only after strong quick results, under watch
   assert.equal(r.results[0].status,'completed');assert.equal(calls,1);assert.equal(loaded,false);
   const j=f.store.list().find(x=>x.payload.kind==='scheduled-ai-judge');assert.equal(j.payload.supplementary,true);assert.equal(j.payload.records[0].status,'unscored');assert.ok(!JSON.stringify(j).includes('synthetic-only'));
  }finally{await clean(f)}
+});
+test('persistent post-checksum swap pressure defers before any owned child is launched and archives the categorical reason',async()=>{
+ const f=await fixture();let samples=0,launches=0;
+ try{
+  const config={...f.config,stabilization:{stableMs:1000,maxWaitMs:1500,intervalMs:100}};
+  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:async p=>({...await safeMemory(p),swapouts:++samples}),sandboxFactory,backendFactory:()=>{launches++;throw Error('must not launch')}});
+  assert.equal(launches,0);assert.equal(r.results[0].status,'failed');
+  const row=f.store.get(r.results[0].resultId).payload;
+  assert.equal(row.stage,'memory-stabilization');assert.equal(row.resourceDeferral.runtimeStarted,false);assert.equal(row.resourceDeferral.category,'prelaunch-resource-stabilization');
+  assert.equal(row.stabilization.status,'deferred');assert.ok(row.stabilization.swapCounterChanges>0);assert.equal(row.reportIds.length,0);assert.equal(row.memorySafety,null);
+  assert.ok(await fs.stat(f.config.candidates[0].modelPath));
+ }finally{await clean(f);}
 });

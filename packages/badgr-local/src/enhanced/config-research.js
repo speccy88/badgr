@@ -78,10 +78,31 @@ function legacyBaselineMatch(entry,configuration,store,settings,runtime){
  const actualKind=observed.payload.profileConfig.runtimeKind??observed.payload.runtimeKind;
  return actualKind===runtime;
 }
+/** Exactly one additional owned CUDA attempt after a cleanly terminated,
+ * scoreless run whose only archived violation was global host swap-outs.
+ * No inference, launch or scheduler guard is disabled by this evidence. */
+export function globalSwapOnlyRetry(entry,store,key,artifactSha){
+ if(entry?.status!=='failed'||entry.attempt!==1||entry.sha256!==artifactSha||store?.findCompletedAutomation?.(key))return false;
+ const row=store?.findLatestScheduledAutomation?.(key),p=row?.payload,m=p?.memorySafety;
+ const n=x=>Number.isSafeInteger(x)&&x>=0;
+ const incompletePerformance=Array.isArray(p?.reportIds)&&p.reportIds.length<=1&&p.reportIds.every(id=>{
+  const r=store?.get?.(id),x=r?.payload;
+  // A single aborted 3-trial performance run may contain an isolated
+  // observation. Never retry any completed performance protocol or agent score.
+  return r?.kind==='performance'&&x?.kind==='run'&&x.automationIdentity===key&&x.artifactId==='sha256:'+artifactSha&&x.scheduleRunId===p.scheduleRunId&&Number.isSafeInteger(x.summary?.completed)&&x.summary.completed>=0&&x.summary.completed<3&&x.comparable!==true;
+ });
+ return !!(p&&p.automationIdentity===key&&p.artifactId==='sha256:'+artifactSha&&p.completed===false&&p.stage==='performance'&&
+  incompletePerformance&&m?.kind==='llama.cpp-cuda'&&m.breach?.code==='host_swap_pressure'&&m.breach?.phase==='inference'&&
+  m.residency==='gpu-reported-full'&&m.strictCudaEvidence?.state==='verified'&&m.peakSwapBytes===0&&
+  n(m.swapoutDelta)&&m.swapoutDelta>0&&m.processSamples>0&&m.killRequested===true&&m.killAccepted===true&&
+  m.cleanup?.attempted===true&&m.cleanup.confirmed===true&&n(m.devicePeakBytes)&&n(m.peakRssBytes)&&n(m.ceilingBytes)&&
+  m.devicePeakBytes<=m.ceilingBytes&&m.peakRssBytes<=m.ceilingBytes&&n(m.minHostAvailableBytes)&&n(m.hostReserveBytes)&&
+  m.minHostAvailableBytes>=m.hostReserveBytes&&n(m.minGpuFreeBytes)&&n(m.gpuReserveBytes)&&m.minGpuFreeBytes>=m.gpuReserveBytes);
+}
 /** For an immutable artifact, completed attempts are never retried. Research also
  * avoids failed identical configuration work automatically; explicitly interrupted
  * manual resume is still independently checked at acquisition by automation. */
-export function selectConfiguration({configurations,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,manual=false,force=false,verifiedResume=false,now=Date.now()}={}){
+export function selectConfiguration({configurations,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,manual=false,force=false,verifiedResume=false,verifiedOwned=false,now=Date.now()}={}){
  if(!Array.isArray(configurations))return null;
  const options=configurations.filter(c=>c.eligible);
  const research=settings.researchMode==='balanced';
@@ -92,8 +113,16 @@ export function selectConfiguration({configurations,baseScope,artifactSha,settin
   const entry=attempts[key];
   if(entry?.status==='completed'||store?.findCompletedAutomation?.(key))continue;
   if(research&&configuration.baseline&&legacyBaselineMatch(attempts[researchArtifactKey(baseScope,artifactSha)],configuration,store,settings,runtime))continue;
-  if(research&&entry&&!(entry.status==='failed'&&(entry.partialPreserved===true||entry.pendingVariant||/cancel|timeout|interrupt|network|stream|transient/i.test(entry.reason??''))&&verifiedResume&&(manual&&force||!entry.retryAt||Date.parse(entry.retryAt)<=now)))continue;
-  return {configuration,scope,key};
+  let retryKind=null;
+  if(research&&entry){
+   const due=!entry.retryAt||Date.parse(entry.retryAt)<=now;
+   const resuming=entry.status==='failed'&&(entry.partialPreserved===true||entry.pendingVariant||/cancel|timeout|interrupt|network|stream|transient/i.test(entry.reason??''))&&verifiedResume&&(manual&&force||due);
+   const deferred=entry.status==='failed'&&entry.resourceDeferred===true&&verifiedOwned&&due;
+   const globalSwap=verifiedOwned&&due&&globalSwapOnlyRetry(entry,store,key,artifactSha);
+   if(!resuming&&!deferred&&!globalSwap)continue;
+   retryKind=globalSwap?'global-swap-only-second-attempt':deferred?'prelaunch-resource-deferral':resuming?'exact-resume':null;
+  }
+  return {configuration,scope,key,...(retryKind?{retryKind}:{})};
  }
  return null;
 }

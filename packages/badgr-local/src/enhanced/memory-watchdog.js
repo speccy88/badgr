@@ -126,7 +126,7 @@ function budgetNumber(n,name){if(!Number.isSafeInteger(n)||n<=0)throw new Error(
  */
 export function createMemoryWatchdog({
  kind,limits={},getChild,sample=sampleMemoryTelemetry,signal,onBreach,optimization,
- platform=process.platform,intervalMs=200,sampleTimeoutMs=1400,now=()=>performance.now()
+ platform=process.platform,intervalMs=200,sampleTimeoutMs=1400,now=()=>performance.now(),initialCounters=null
 }={}){
  if(!['llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'].includes(kind))throw new Error('Unsupported watchdog runtime');
  if(typeof getChild!=='function'||typeof sample!=='function')throw new Error('Watchdog requires child and telemetry providers');
@@ -134,13 +134,14 @@ export function createMemoryWatchdog({
  const ramReserve=budgetNumber(limits.minRamBytes??2*GIB,'minRamBytes');
  const gpuReserve=budgetNumber(limits.minVramBytes??768*MIB,'minVramBytes');
  if(!Number.isInteger(intervalMs)||intervalMs<50||intervalMs>2000||!Number.isInteger(sampleTimeoutMs)||sampleTimeoutMs<100||sampleTimeoutMs>5000)throw new Error('Invalid watchdog sample bounds');
+ if(initialCounters&&(!finiteBytes(initialCounters.swapouts)||(platform==='darwin'&&!finiteBytes(initialCounters.pageouts))))throw Error('Invalid prelaunch stabilization baseline');
  const controller=new AbortController();
  const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
  const stats={schema:1,kind,ceilingBytes:cap,hostReserveBytes:ramReserve,gpuReserveBytes:kind==='llama.cpp-cuda'?gpuReserve:null,
    sampleIntervalMs:intervalMs,sampleTimeoutMs,samples:0,processSamples:0,maxObservedSampleGapMs:null,maxObservedSampleDurationMs:null,
    minHostAvailableBytes:null,minGpuFreeBytes:null,peakGpuProcessBytes:null,peakGpuGlobalUsedBytes:null,
    peakRssBytes:null,peakPhysicalFootprintBytes:null,peakSwapBytes:null,devicePeakBytes:null,
-   baselineSwapouts:null,swapoutDelta:0,baselinePageouts:null,pageoutDelta:0,minPressureFreePercent:null,pressureFreeFloorPercent:platform==='darwin'?10:null,
+   baselineSwapouts:initialCounters?.swapouts??null,swapoutDelta:0,baselinePageouts:initialCounters?.pageouts??null,pageoutDelta:0,minPressureFreePercent:null,pressureFreeFloorPercent:platform==='darwin'?10:null,
    sources:{},residency:null,strictCudaEvidence:null,optimization:null,breach:null,killRequested:false,killAccepted:null,cleanup:null,
    scope:'owned runtime process; GPU device or host physical footprint; independent host/GPU reserves; reactive sampled guard'};
  const started=now();

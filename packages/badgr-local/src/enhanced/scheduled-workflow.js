@@ -1,3 +1,4 @@
+import {waitForStableResources} from './resource-stabilization.js';
 import {buildOpenEndedCases,generateSyntheticAnswer,judgeSyntheticAnswer} from './ai-eval.js';
 import {childEnvironment} from './child-environment.js';
 // Actual opt-in local scheduled benchmark workflow. SPDX-License-Identifier: Apache-2.0
@@ -53,10 +54,12 @@ function candidate(c){
  return {id:c.id,key,artifactId,sha256,modelPath:c.modelPath,modelName:c.modelName,backend:options};
 }
 function settings(config){
- const l=config.limits??{},p=config.promotion??{},b=config.benchmark??{},j=config.aiJudge??{};
+ const l=config.limits??{},p=config.promotion??{},b=config.benchmark??{},j=config.aiJudge??{},z=config.stabilization??{};
+ const stableMs=integer(z.stableMs,10000,1000,30000,'stableMs'),maxWaitMs=integer(z.maxWaitMs,60000,stableMs,180000,'maxWaitMs'),intervalMs=integer(z.intervalMs,1000,100,stableMs,'stabilizationIntervalMs');
  if(j.enabled===true&&(typeof j.model!=='string'||!/^gpt-[A-Za-z0-9._-]{1,80}$/.test(j.model)))throw Error('Invalid optional AI judge model');
  const fitPolicy=config.fitPolicy??'safe-fit',reserves=fitReserves(fitPolicy,{minRamBytes:l.minRamBytes,minVramBytes:l.minVramBytes});
  return {
+  stabilization:{stableMs,maxWaitMs,intervalMs},
   maxModelBytes:number(l.maxModelBytes,16*GIB,1024,512*GIB,'maxModelBytes'),
   maxMemoryBytes:integer(l.maxMemoryBytes,DEFAULT_MAX_MEMORY_BYTES,256*2**20,1024*GIB,'maxMemoryBytes'),
   minDiskBytes:number(l.minDiskBytes,2*GIB,0,1024*GIB,'minDiskBytes'),
@@ -132,10 +135,10 @@ async function preflightDefault(c,info,config,s,home){
  const hw=await detectHardware({diskPath:home,llamaBinary:c.backend.binary});
  if(!s.allowBattery&&await onAc()!==true)return {allowed:false,reason:'Battery operation or unknown AC state'};
  const load=os.loadavg()[0]/Math.max(1,os.availableParallelism());
- if(!Number.isFinite(load)||load>s.maxHostLoad)return {allowed:false,reason:'Host load above configured margin'};
+ if(!Number.isFinite(load)||load>s.maxHostLoad)return {allowed:false,deferable:true,reason:'Host load above configured margin'};
  if(!Number.isFinite(hw.disk?.freeBytes)||hw.disk.freeBytes<s.minDiskBytes+(c.backend.optimization?.maxBytes??0))return {allowed:false,reason:'Insufficient disk headroom including opted-in SSD optimization budget'};
  const cacheBudget=c.backend.optimization?.maxBytes??0;
- if(!Number.isFinite(hw.memory?.availableBytes)||hw.memory.availableBytes<s.minRamBytes+cacheBudget)return {allowed:false,reason:'Insufficient host RAM headroom including opted-in SSD lookup cache budget'};
+ if(!Number.isFinite(hw.memory?.availableBytes)||hw.memory.availableBytes<s.minRamBytes+cacheBudget)return {allowed:false,deferable:true,reason:'Insufficient host RAM headroom including opted-in SSD lookup cache budget'};
  if(cacheBudget>s.maxMemoryBytes)return {allowed:false,reason:'SSD lookup cache budget exceeds configured host memory ceiling'};
  let modelBudget=info.size*1.2+GIB; // safe-fit conservative coarse gate
  let fit=null;
@@ -145,7 +148,7 @@ async function preflightDefault(c,info,config,s,home){
   const launch=c.backend.config;
   if(c.backend.kind!=='llama.cpp-cpu'&&launch.gpuLayers!==undefined&&launch.gpuLayers<shape.layers+1)return {allowed:false,reason:'Maximum capacity supports full GPU offload only; choose sufficient gpuLayers'};
   fit=evaluateFitPolicy({format:'gguf',complete:metadata.complete,weightBytes:info.size,shape},hw,{runtime:c.backend.kind,contextTokens:s.contextTokens,fitPolicy:s.fitPolicy,minRamBytes:s.minRamBytes,minVramBytes:s.minVramBytes,cacheTypeK:launch.cacheTypeK??'f16',cacheTypeV:launch.cacheTypeV??'f16',microbatch:launch.microbatchSize??512});
-  if(!fit.allowed)return {allowed:false,reason:fit.reason};
+  if(!fit.allowed)return {allowed:false,deferable:['Insufficient host RAM headroom','Outside guarded GPU headroom','Outside guarded RAM headroom'].includes(fit.reason),reason:fit.reason};
   modelBudget=fit.requiredBytes;
  }
  if(c.backend.kind!=='llama.cpp-cuda')modelBudget+=cacheBudget;
@@ -154,14 +157,14 @@ async function preflightDefault(c,info,config,s,home){
   const nv=hw.gpus?.filter(g=>g.vendor==='nvidia')??[];
   if(nv.length!==1)return {allowed:false,reason:'Automatic CUDA guard supports one detected NVIDIA GPU only'};
   const g=nv[0];
-  if(!Number.isFinite(g.freeBytes)||g.freeBytes<modelBudget+s.minVramBytes)return {allowed:false,reason:'Insufficient estimated GPU headroom'};
-  if(!Number.isFinite(g.temperatureC)||g.temperatureC>s.maxTemperatureC)return {allowed:false,reason:'GPU too warm or temperature unavailable'};
-  if(!await gpuIdle(s.maxGpuUtilization))return {allowed:false,reason:'GPU busy or compute occupancy unknown'};
+  if(!Number.isFinite(g.freeBytes)||g.freeBytes<modelBudget+s.minVramBytes)return {allowed:false,deferable:true,reason:'Insufficient estimated GPU headroom'};
+  if(!Number.isFinite(g.temperatureC)||g.temperatureC>s.maxTemperatureC)return {allowed:false,deferable:true,reason:'GPU too warm or temperature unavailable'};
+  if(!await gpuIdle(s.maxGpuUtilization))return {allowed:false,deferable:true,reason:'GPU busy or compute occupancy unknown'};
  }else{
-  if(hw.memory.availableBytes<modelBudget+s.minRamBytes)return {allowed:false,reason:'Insufficient RAM for local CPU/Metal model'};
+  if(hw.memory.availableBytes<modelBudget+s.minRamBytes)return {allowed:false,deferable:true,reason:'Insufficient RAM for local CPU/Metal model'};
   if(c.backend.kind==='llama.cpp-metal'&&(!hw.memory.unified||hw.platform!=='darwin'))return {allowed:false,reason:'Apple unified memory not detected'};
   const temp=await temperatures();
-  if((!temp.length&&!s.allowMissingTemperature)||temp.some(v=>v>s.maxTemperatureC))return {allowed:false,reason:'Temperature unavailable or above margin'};
+  if((!temp.length&&!s.allowMissingTemperature)||temp.some(v=>v>s.maxTemperatureC))return {allowed:false,deferable:true,reason:'Temperature unavailable or above margin'};
  }
  return {allowed:true,hardware:hw,estimatedSafetyBudgetBytes:modelBudget,fit};
 }
@@ -221,7 +224,7 @@ function normalizedPlan(plan,candidates){
  * is an owned private runtime and raw result records remain in the configured private store. */
 export async function runScheduledWorkflow({config={},home,store,signal,dryRun=true,
  backendFactory=createBackend,suite=runSuite,perf=benchmarkBackend,preflight=preflightDefault,thermal=thermalDefault,
- sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer}={}){
+ sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer,stabilize=waitForStableResources}={}){
  if(!home||typeof home!=='string')throw Error('Private home required');
  // Preserve original preview interface (no backend mutation and no model access).
  if(dryRun&&config.plan&&(!config.candidates||config.candidates.length===0))return runScheduled({plan:config.plan,profile:config.profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
@@ -245,9 +248,9 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const c=byKey.get(id);if(!c)return {allowed:false};
    const info=await inspectFile(c,config.modelRoots,s.maxModelBytes);
    const result=await preflight(c,info,config,s,home);
-   if(!result?.allowed){guardStops.push({id,reason:result?.reason??'Resource preflight denied'});return {allowed:false}}
+   if(!result?.allowed&&!result?.deferable){guardStops.push({id,reason:result?.reason??'Resource preflight denied'});return {allowed:false}}
    if(signal?.aborted)return {allowed:false};
-   const sandbox=mode==='agent'?sandboxFactory(config.sandboxImage):null;if(sandbox)await sandbox.verify();
+   const sandbox=mode==='agent'?sandboxFactory(config.sandboxImage):null;
    prepared.set(id,{info,hardware:result.hardware??null,sandbox});return {allowed:true};
   }catch(e){guardStops.push({id,reason:e.message});return {allowed:false}}
  };
@@ -255,15 +258,34 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   const c=byKey.get(id),p=prepared.get(id),start=now();
   if(!c||!p)return {completed:false};
   const reportIds=[],runId=randomUUID();
-  const m=monitor(c,s,signal,thermal);let backend,watchdog,completed=false,stage='artifact-verification',failure=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null;
+  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null;
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
-   await verifyArtifact(p.info,c,m.signal);
+   await verifyArtifact(p.info,c,signal);
    const refreshed=await preflight(c,p.info,config,s,home);
-   if(!refreshed?.allowed){failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
+   if(!refreshed?.allowed&&!refreshed?.deferable){failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
    p.hardware=refreshed.hardware??p.hardware;
+   stage='memory-stabilization';
+   const remainingForWait=Math.floor(Math.min(s.stabilization.maxWaitMs,maxRunMs-(now()-start)-5000));
+   if(signal.aborted||remainingForWait<s.stabilization.stableMs+s.stabilization.intervalMs){
+    failure='Prelaunch stabilization has insufficient remaining job time';resourceDeferral={category:'prelaunch-resource-stabilization',reason:'insufficient-time-budget',runtimeStarted:false};
+    return {completed:false};
+   }
+   stabilization=await stabilize({kind:c.backend.kind,limits:s,modelBytes:refreshed.estimatedSafetyBudgetBytes??0,cacheBytes:c.backend.optimization?.maxBytes??0,sample:memorySample,thermal:sig=>thermal(c,s,{signal:sig}),signal,...s.stabilization,maxWaitMs:remainingForWait,
+    confirm:async sig=>{
+     if(sig.aborted)return {allowed:false,deferable:true,reason:'Stabilization cancelled'};
+     const x=await preflight(c,p.info,config,s,home);
+     if(x.allowed&&p.sandbox)try{await p.sandbox.verify();}catch{return {allowed:false,deferable:false,reason:'Agent sandbox verification failed'};}
+     return x;
+    }});
+   if(!stabilization?.allowed){failure=stabilization?.report?.status==='denied'?stabilization.confirmation?.reason??'Final resource preflight denied':'Prelaunch resources did not stabilize: '+(stabilization?.report?.lastReason??'telemetry unavailable');
+    if(stabilization?.report?.status!=='denied')resourceDeferral={category:'prelaunch-resource-stabilization',reason:stabilization?.report?.lastReason??'telemetry-unavailable',runtimeStarted:false};
+    guardStops.push({id,reason:failure,resourceDeferral});return {completed:false};
+   }
+   p.hardware=stabilization.confirmation?.hardware??p.hardware;
    const fresh=await fs.stat(p.info.actual);if(fresh.size!==p.info.size||fresh.ino!==p.info.ino||fresh.mtimeMs!==p.info.mtimeMs)throw Error('Artifact metadata changed after checksum verification');
-   if(m.signal.aborted)return {completed:false};
+   if(signal.aborted)return {completed:false};
+   m=monitor(c,s,signal,thermal);
    const launchConfig={...c.backend.config,contextTokens:s.contextTokens,...(s.fitPolicy==='maximum-capacity'?{gpuLayers:c.backend.kind==='llama.cpp-cpu'?0:10000,microbatchSize:c.backend.config.microbatchSize??512,cacheTypeK:c.backend.config.cacheTypeK??'f16',cacheTypeV:c.backend.config.cacheTypeV??'f16'}:{})};
    // Always full discrete GPU offload for scheduled CUDA; runtime verifies logs and
    // actual CUDA device/KV placement. The watchdog independently samples live memory.
@@ -275,8 +297,8 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     const [native,status]=await Promise.all([memorySample(args),args.pid&&typeof backend?.stats==='function'?backend.stats():null]);
     return {...native,runtimeStatus:status};
    };
-   watchdog=memoryWatchdogFactory({kind:c.backend.kind,limits:s,getChild:()=>backend?.child??null,signal:m.signal,sample:guardedSample,intervalMs:memoryIntervalMs,sampleTimeoutMs:memorySampleTimeoutMs,optimization:c.backend.optimization});
-   if(!await watchdog.arm()){failure=watchdog.reason()??'Memory guard could not be armed';return {completed:false}}
+   watchdog=memoryWatchdogFactory({kind:c.backend.kind,limits:s,getChild:()=>backend?.child??null,signal:m.signal,sample:guardedSample,intervalMs:memoryIntervalMs,sampleTimeoutMs:memorySampleTimeoutMs,optimization:c.backend.optimization,initialCounters:stabilization.initialCounters});
+   if(!await watchdog.arm()){failure=watchdog.reason()??'Memory guard could not be armed';if(/host swap-out|host available memory|gpu memory|page-out|memory.pressure/i.test(failure))resourceDeferral={category:'prelaunch-resource-stabilization',reason:'counter-or-reserve-changed-before-launch',runtimeStarted:false};return {completed:false}}
    backend=backendFactory({...c.backend,config:launchConfig,strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>watchdog.childStarted(child),modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
    stage='load';
    const load=await backend.load(backend.model,launchConfig,{signal:watchdog.signal});
@@ -373,7 +395,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(watchdog?.reason()){failure=watchdog.reason();completed=false;guardStops.push({id,reason:failure,memorySafety:true})}
    if(signal.aborted||watchdog?.signal.aborted)completed=false;
    const memorySafety=watchdog?.report(cleanup)??null;
-   const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence});
+   const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence,stabilization:stabilization?.report??null,resourceDeferral});
    // Abort and early-return branches still preserve a lifecycle record in finally.
    return {completed,recordId};
   }

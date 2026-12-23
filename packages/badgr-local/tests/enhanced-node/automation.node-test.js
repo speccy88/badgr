@@ -351,3 +351,45 @@ test('simulated near-reserve disk blocks new acquisition during partial backoff;
  t.value+=3600000;
  const resumed=await runAutomation({home,store,deps,now,force:true});assert.equal(resumed.status,'completed');assert.equal(resumed.results[0].id,'a');assert.equal(resumed.results[0].resumedBytes,8);assert.equal(requests,2);assert.equal(resumed.acquisitionAfter.pendingCount,0);
 }));
+
+test('explicit prelaunch stabilization deferral retains verified artifact, honors ordinary backoff, and retries exact configuration only when due',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,researchMode:'balanced',maxResearchConfigs:1,intervalHours:.01,retention:'delete-after-test'}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ deps.researchHelp=async()=> '--n-gpu-layers N';
+ const execute=deps.execute;let invocations=0;
+ deps.execute=async o=>{
+  invocations++;
+  if(invocations>1)return execute(o);
+  const row=envelope('plan',{kind:'scheduled-result',automationIdentity:o.config.automationIdentity,completed:false,reportIds:[],stage:'memory-stabilization',failure:'Prelaunch resources did not stabilize',resourceDeferral:{category:'prelaunch-resource-stabilization',reason:'host-swap-outs-changing',runtimeStarted:false},stabilization:{status:'deferred',swapCounterChanges:3}});store.add(row);
+  return{results:[{status:'failed',resultId:row.id}]};
+ };
+ let transfers=0,output;
+ deps.download=async o=>{const r=await downloadHfGguf({...o,fetchImpl:async()=>{transfers++;return new Response(buffers.a,{headers:{'content-length':String(buffers.a.length)}})}});output=r.output;return r;};
+ const t={value:Date.now()},now=()=>t.value;
+ const first=await runAutomation({home,store,deps,now});assert.equal(first.status,'partial-or-blocked');assert.equal(first.results[0].resourceDeferral.runtimeStarted,false);assert.ok(fs.existsSync(output));
+ await runAutomation({home,store,deps,now,force:true,modelId:'a'});assert.equal(invocations,1);assert.equal(transfers,1);
+ t.value+=3600000;
+ const next=await runAutomation({home,store,deps,now,force:true});assert.equal(next.status,'completed');assert.equal(next.results[0].status,'completed');assert.equal(invocations,2);assert.equal(transfers,1);assert.equal(counters().executions,1);
+}));
+
+test('one extra guarded owned CUDA attempt after archived global-only swap breach and incomplete isolated perf observation; never third attempt',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,researchMode:'balanced',maxResearchConfigs:1,intervalHours:.01,retention:'keep-all',runtime:'llama.cpp-cuda'}});
+ const {deps}=fixtureDeps(store,[model('a',buffers.a)]);
+ deps.detect=async()=>({...hw,gpus:[{vendor:'nvidia',totalBytes:8*2**30,freeBytes:7*2**30}],runtimes:{'llama.cpp-cuda':{available:true,version:'fixture-v1',hybrid:true}}});
+ deps.researchHelp=async()=> '--n-gpu-layers N';
+ let calls=0,transfers=0,output;
+ deps.download=async o=>{const r=await downloadHfGguf({...o,fetchImpl:async()=>{transfers++;return new Response(buffers.a,{headers:{'content-length':String(buffers.a.length)}})}});output=r.output;return r;};
+ deps.execute=async o=>{
+  calls++;const identity=o.config.automationIdentity,artifactId='sha256:'+hash(buffers.a),scheduleRunId='fixture-run-'+calls;
+  const perf=envelope('performance',{kind:'run',automationIdentity:identity,artifactId,scheduleRunId,summary:{completed:1},comparable:false});store.add(perf);
+  const memorySafety={kind:'llama.cpp-cuda',breach:{code:'host_swap_pressure',phase:'inference'},residency:'gpu-reported-full',strictCudaEvidence:{state:'verified'},peakSwapBytes:0,swapoutDelta:24,processSamples:10,killRequested:true,killAccepted:true,cleanup:{attempted:true,confirmed:true},devicePeakBytes:3*2**30,peakRssBytes:4*2**30,ceilingBytes:8*2**30,minHostAvailableBytes:4*2**30,hostReserveBytes:2*2**30,minGpuFreeBytes:4*2**30,gpuReserveBytes:768*2**20};
+  const row=envelope('plan',{kind:'scheduled-result',automationIdentity:identity,artifactId,scheduleRunId,completed:false,stage:'performance',failure:'Host swap-outs increased during guarded workflow',reportIds:[perf.id],memorySafety});store.add(row);
+  return{results:[{status:'failed',resultId:row.id}]};
+ };
+ const t={value:Date.now()},now=()=>t.value;
+ const first=await runAutomation({home,store,deps,now});assert.equal(first.status,'partial-or-blocked');assert.equal(calls,1);assert.ok(fs.existsSync(output));
+ await runAutomation({home,store,deps,now,modelId:'a',force:true});assert.equal(calls,1);
+ t.value+=3600000;
+ const second=await runAutomation({home,store,deps,now,force:true});assert.equal(second.status,'partial-or-blocked');assert.equal(second.results[0].retryKind,'global-swap-only-second-attempt');assert.equal(calls,2);assert.equal(transfers,1);
+ t.value+=3600000;await runAutomation({home,store,deps,now,force:true});assert.equal(calls,2);assert.ok(fs.existsSync(output));
+}));

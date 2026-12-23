@@ -496,6 +496,8 @@ export const automationPreferenceFields=Object.freeze([
  {key:'policyModel',label:'OpenAI policy model',type:'string'},
  {key:'policyDailyCallLimit',label:'Daily policy API call cap (0 = unlimited)',type:'int',min:0,max:10000},
  {key:'maxPendingDownloads',label:'Maximum incomplete downloads',type:'int',min:1,max:8,help:'Reserve remaining bytes of exact partials before starting new downloads.'},
+ {key:'stabilizationSeconds',label:'Stable resource window before launch (seconds)',type:'int',min:1,max:30},
+ {key:'stabilizationWaitSeconds',label:'Maximum passive resource wait (seconds)',type:'int',min:2,max:180},
  {key:'researchMode',label:'Native configuration research',type:'enum',choices:['off','balanced'],help:'Explore bounded advertised native cache/flash/batch settings. SSD must be off.'},
  {key:'researchKnobs',label:'Research strategy',type:'enum',choices:['all','cache','flash','batch']},
  {key:'maxResearchConfigs',label:'Configurations per artifact',type:'int',min:1,max:6},
