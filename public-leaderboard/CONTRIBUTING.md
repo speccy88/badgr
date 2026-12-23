@@ -105,3 +105,26 @@ and perform schema validation before computing equivalence. Use protected main
 branches/review, and fail closed for unknown or unavailable source commits. A
 verified hash guarantees source/workload identity, not honesty or accuracy of the
 contributor's hardware measurements.
+
+### Explorer views and sorting
+
+The default configuration view has exactly one row per contribution ID. It
+combines only complementary observations already present in that contribution
+(the same artifact, hardware, runner commit, runtime and measured configuration).
+Runtime smoke remains informational. Quick, held-out and other quality suites
+are displayed separately with strict/functional denominators and correct tasks
+per minute. Held-out screening is distinguished from held-out execution. A
+missing test or field is labeled not measured; no reason for absence is inferred.
+If a filter excludes an observation, it is labeled filtered out. If more than
+one incompatible observation belongs to the same bucket, no number is selected
+or averaged; expand Protocols & provenance or switch to Raw observations.
+
+Every result column can be sorted ascending/descending using the header or sort
+controls. Missing values sort last. Manual sorts support a secondary column.
+Best overall in a mixed view is **informative ordering only**: measured held-out
+evidence, then held-out screening, quick/other evidence; quality and correct
+tasks per minute within those broad tiers, followed by generation speed and
+lower observed peak. This does not establish cross-protocol or cross-hardware
+superiority. Only the selected exact matched protocol enables a matched
+metric comparison. Headroom means recorded process ceiling minus observed peak,
+not system free memory. Hardware memory measurement scopes remain distinct.

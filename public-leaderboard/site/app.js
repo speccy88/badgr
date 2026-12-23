@@ -1,73 +1,81 @@
-// Pure rendering: no HTML injection, cookies or external requests. All user fields are text.
+// Static, data-only view. Never merge records from distinct contribution IDs.
 const byId=id=>document.getElementById(id),GIB=2**30;
 const fmt=n=>Number.isFinite(n)?n.toLocaleString('en',{maximumFractionDigits:2}):'—';
 const gib=n=>Number.isFinite(n)?fmt(n/GIB)+' GiB':'—';
-const element=(tag,text='',cls='')=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e};
+const el=(tag,text='',cls='')=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e};
 const hwKey=h=>[h.kind,h.device,h.deviceMemoryBytes,h.systemMemoryBytes,h.platform,h.architecture].join('|');
 const modelKey=m=>m.repository+'@'+m.revision;
-const quality=r=>r.result.kind==='agent'?100*r.result.metrics.strictSuccesses/r.result.metrics.measured:null;
-const useful=r=>r.result.kind==='agent'?60*r.result.metrics.strictSuccesses/r.result.metrics.elapsedSeconds:null;
-const speed=r=>r.result.kind==='performance'?r.result.metrics.generationTokensPerSecond:null;
-let rows=[],hardwareRows=[];
-// This key ignores runner commit strictly for informational grouping. It is not a
-// comparison identity and must never enable a score ranking.
 const workloadKey=r=>JSON.stringify([r.result.kind,Object.entries(r.result.protocol).sort(([a],[b])=>a.localeCompare(b))]);
+const quality=r=>r?.kind==='agent'?100*r.metrics.strictSuccesses/r.metrics.measured:null;
+const useful=r=>r?.kind==='agent'?60*r.metrics.strictSuccesses/r.metrics.elapsedSeconds:null;
+const bucket=r=>r.kind==='performance'?'perf':r.protocol.suite==='quick'?'quick':r.protocol.suite.startsWith('standard-heldout')?'heldout':'other';
+const bucketNames={perf:'Runtime',quick:'Quick',heldout:'Held-out',other:'Other quality'};
+const protocolDesc=r=>r.protocol.suite+' · '+r.protocol.samples+' cases · '+r.protocolSha256.slice(0,12)+(r.comparable?' · exact protocol':' · informational');
+let contributions=[],observations=[],hardwareRows=[],sortKey='auto',sortDirection='desc',secondary='none';
 const filterIds=['hardware','model','backend','version','quantization','context','suite','workload','protocol'];
 const field={hardware:r=>hwKey(r.hardware),model:r=>r.model.repository,backend:r=>r.runtime.backend,version:r=>r.runtime.version,quantization:r=>r.model.quantization,context:r=>String(r.runtime.contextTokens),suite:r=>r.result.protocol.suite,workload:workloadKey,protocol:r=>r.result.protocolSha256};
-function optionList(id,items,labelFn=x=>x){const target=byId(id);target.replaceChildren(new Option('All',''));for(const v of items)target.append(new Option(labelFn(v),v));}
+const metric=(g,k,m)=>g.parts[k].length===1?g.parts[k][0].metrics[m]??null:null;
+const one=(g,k)=>g.parts[k].length===1?g.parts[k][0]:null;
+const score=(g,k)=>quality(one(g,k));const correct=(g,k)=>useful(one(g,k));
+// Evidence tier prevents quick-only scores from outranking measured held-out
+// observations in the informative overall view; screening is a distinct tier.
+const evidenceTier=g=>g.parts.heldout.some(r=>r.protocol.suite==='standard-heldout')?4:g.parts.heldout.length?3:g.parts.quick.length?2:g.parts.other.length?1:0;
+const columns=[
+ {key:'hardware',label:'Hardware',value:g=>g.hardware.device},
+ {key:'model',label:'Model / artifact',value:g=>g.model.repository},
+ {key:'runtime',label:'Runtime / configuration',value:g=>[g.runtime.backend,g.runtime.version,g.runtime.optimization,g.runtime.contextTokens,g.runtime.cacheTypeK,g.runtime.cacheTypeV,g.runtime.flashAttention,g.runtime.batchSize,g.runtime.microbatchSize,g.runtime.threads].join(' · ')},
+ {key:'coverage',label:'Measured coverage / protocols',value:g=>g.allResults.length},
+ {key:'speed',label:'Generation tok/s',value:g=>metric(g,'perf','generationTokensPerSecond'),scope:'perf'},
+ {key:'prompt',label:'Prompt tok/s',value:g=>metric(g,'perf','promptTokensPerSecond'),scope:'perf'},
+ {key:'ttft',label:'TTFT (ms)',value:g=>metric(g,'perf','ttftMs'),scope:'perf',low:true},
+ {key:'e2e',label:'End-to-end tok/s',value:g=>metric(g,'perf','endToEndOutputTokensPerSecond'),scope:'perf'},
+ {key:'quickQuality',label:'Quick strict %',value:g=>score(g,'quick'),scope:'quick'},
+ {key:'quickUseful',label:'Quick correct/min',value:g=>correct(g,'quick'),scope:'quick'},
+ {key:'heldoutQuality',label:'Held-out strict %',value:g=>score(g,'heldout'),scope:'heldout'},
+ {key:'heldoutUseful',label:'Held-out correct/min',value:g=>correct(g,'heldout'),scope:'heldout'},
+ {key:'otherQuality',label:'Other strict %',value:g=>score(g,'other'),scope:'other'},
+ {key:'otherUseful',label:'Other correct/min',value:g=>correct(g,'other'),scope:'other'},
+ {key:'peak',label:'Peak memory (GiB)',value:g=>g.memory.peakBytes,low:true},
+ {key:'limit',label:'Memory ceiling (GiB)',value:g=>g.memory.ceilingBytes,low:true},
+ {key:'utilization',label:'Ceiling utilization %',value:g=>100*g.memory.peakBytes/g.memory.ceilingBytes},
+ {key:'headroom',label:'Ceiling headroom (GiB)',value:g=>g.memory.ceilingBytes-g.memory.peakBytes}
+];
+const col=k=>columns.find(c=>c.key===k);
+function optionList(id,items,labelFn=x=>x){const e=byId(id);e.replaceChildren(new Option('All',''));for(const v of items)e.append(new Option(labelFn(v),v));}
 function hardwareText(h){return h.device+' · '+gib(h.deviceMemoryBytes)+(h.kind==='dedicated-gpu'?' VRAM':h.kind==='unified-memory'?' unified':' RAM')}
-function protocolText(id){const r=rows.find(x=>x.result.protocolSha256===id);return r.result.protocol.suite+' · '+id.slice(0,12)+' · '+(r.result.comparable?'matched':'informational')}
-function workloadText(key){const group=rows.filter(r=>workloadKey(r)===key),p=group[0].result.protocol;const count=new Set(group.map(r=>r.provenance.badgrCommit)).size;return p.suite+' · '+p.samples+' cases · '+p.contextTokens+' ctx · '+p.maxTokens+' max tokens · seed '+p.seed+' · '+(p.framework??'inference')+' · cases '+p.caseSetSha256.slice(0,10)+' · '+count+' source version'+(count===1?'':'s')+' (informational)'}
-function hardwareCards(){
- const root=byId('hardware-cards');root.replaceChildren();
- if(!hardwareRows.length){root.append(element('p','No submitted hardware yet. Contribute a verified run to populate the registry.','empty'));return}
- for(const {key,h,count} of hardwareRows){const b=element('button','','hardware-tile');b.type='button';b.setAttribute('aria-pressed',String(byId('hardware').value===key));b.append(element('strong',h.device),element('small',gib(h.deviceMemoryBytes)+' '+(h.kind==='dedicated-gpu'?'VRAM':h.kind==='unified-memory'?'unified':'RAM')+' · '+count+' observations'));b.addEventListener('click',()=>{byId('hardware').value=byId('hardware').value===key?'':key;render()});root.append(b);}
-}
+function protocolText(id){const r=observations.find(x=>x.result.protocolSha256===id);return protocolDesc(r.result)}
+function workloadText(key){const group=observations.filter(r=>workloadKey(r)===key),p=group[0].result.protocol,count=new Set(group.map(r=>r.provenance.badgrCommit)).size;return p.suite+' · '+p.samples+' cases · '+p.contextTokens+' ctx · seed '+p.seed+' · cases '+p.caseSetSha256.slice(0,10)+' · '+count+' source version'+(count===1?'':'s')+' (informational)'}
+function hardwareCards(){const root=byId('hardware-cards');root.replaceChildren();if(!hardwareRows.length){root.append(el('p','No submitted hardware yet. Contribute a verified run to populate the registry.','empty'));return}for(const {key,h,count} of hardwareRows){const b=el('button','','hardware-tile');b.type='button';b.setAttribute('aria-pressed',String(byId('hardware').value===key));b.append(el('strong',h.device),el('small',gib(h.deviceMemoryBytes)+' '+(h.kind==='dedicated-gpu'?'VRAM':h.kind==='unified-memory'?'unified':'RAM')+' · '+count+' contributions'));b.addEventListener('click',()=>{byId('hardware').value=byId('hardware').value===key?'':key;render()});root.append(b)}}
 const numeric=id=>{const v=byId(id).value;return v===''?null:Number(v)};
-function cell(tr,main,detail='',cls=''){const td=element('td');td.append(element('strong',main,cls));if(detail)td.append(element('span',detail,'muted'));tr.append(td);return td}
-function render(){
- hardwareCards();
- const chosen=byId('protocol').value,group=byId('workload').value,scope=chosen?rows.filter(r=>r.result.protocolSha256===chosen):[];
- const matched=scope.length>0&&scope.every(r=>r.result.comparable===true),agent=matched&&scope.every(r=>r.result.kind==='agent'),perf=matched&&scope.every(r=>r.result.kind==='performance');
- for(const value of ['speed','quality','useful'])byId('sort').querySelector('option[value="'+value+'"]').disabled=value==='speed'?!perf:!agent;
- if(byId('sort').selectedOptions[0]?.disabled)byId('sort').value='hardware';
- byId('min-quality').disabled=!agent;if(!agent)byId('min-quality').value='';
- byId('match-note').textContent=agent?'Matched quality protocol selected. Scores use the same case set, seed, context and workload budget.':perf?'Matched generation workload selected. Throughput rankings use identical output-length protocol.':group?'Similar recorded workload: side-by-side observations across source versions are informational, not proven equivalent. Select an exact protocol to rank.':'Select one matched protocol to enable rankings. Mixed and informational observations are listed, not ranked by quality or speed.';
+function grouped(c,results){const parts={perf:[],quick:[],heldout:[],other:[]};for(const r of results)parts[bucket(r)].push(r);return {...c,parts,results,allResults:c.results};}
+function cell(tr,main,detail='',cls=''){const td=el('td');td.append(el('strong',main,cls));if(detail)td.append(el('span',detail,'muted'));tr.append(td);return td}
+function missing(g,k){return g.parts[k].length>1?'Multiple protocols':g.allResults.some(r=>bucket(r)===k)&&!g.parts[k].length?'Filtered out':'Not measured';}
+function metricCell(tr,g,c,formatted,detail,cls){const n=c.value(g);if(n===null||n===undefined||!Number.isFinite(n)){cell(tr,'—',missing(g,c.scope),'missing');return}cell(tr,formatted(n),detail,cls)}
+function coverageCell(tr,g){const counts=Object.fromEntries(Object.keys(bucketNames).map(k=>[k,g.allResults.filter(r=>bucket(r)===k).length]));const text=Object.entries(counts).filter(([,n])=>n).map(([k,n])=>(k==='heldout'&&!g.allResults.some(r=>r.protocol.suite==='standard-heldout')?'Held-out screening':bucketNames[k])+(n>1?' ×'+n:'')).join(' + ');const td=cell(tr,text||'Not measured',counts.heldout?'':'Held-out not measured');const d=el('details','','run-details'),s=el('summary','Protocols & provenance');d.append(s,el('span','Contribution '+g.contributionId.slice(0,12)+' · Badgr '+g.provenance.badgrCommit,'muted'));for(const r of g.allResults){const m=r.metrics,summary=r.kind==='agent'?m.strictSuccesses+'/'+m.measured+' strict · '+m.functionalSuccesses+'/'+m.measured+' functional · '+fmt(useful(r))+' correct/min':fmt(m.generationTokensPerSecond)+' gen tok/s · '+fmt(m.promptTokensPerSecond)+' prompt tok/s · '+fmt(m.ttftMs)+' ms TTFT · '+fmt(m.endToEndOutputTokensPerSecond)+' end-to-end tok/s';d.append(el('span',protocolDesc(r)+(g.results.includes(r)?'':' · filtered out')+' · '+summary,'muted'))}td.append(d)}
+function displayRow(g){const tr=el('tr'),rt=g.runtime;cell(tr,g.hardware.device,gib(g.hardware.deviceMemoryBytes)+' '+g.hardware.kind+' · '+g.hardware.platform+' · '+gib(g.hardware.systemMemoryBytes)+' RAM');const td=el('td'),link=el('a',g.model.repository);link.href='https://huggingface.co/'+g.model.repository+'/tree/'+g.model.revision;link.target='_blank';link.rel='noopener noreferrer';td.append(link,el('span',g.model.quantization+' · rev '+g.model.revision.slice(0,10),'muted'),el('span','SHA '+g.model.artifactSha256.slice(0,12),'muted'));tr.append(td);
+ cell(tr,rt.backend+' '+rt.version,fmt(rt.contextTokens)+' ctx · K/V '+(rt.cacheTypeK??'default')+'/'+(rt.cacheTypeV??'default')+' · FA '+(rt.flashAttention??'default')+' · batch '+(rt.batchSize??'default')+'/'+(rt.microbatchSize??'default')+' · threads '+(rt.threads??'default')+' · '+rt.optimization);coverageCell(tr,g);
+ for(const c of columns.slice(4,8)){const r=one(g,'perf'),detail=r?protocolDesc(r):'';metricCell(tr,g,c,fmt,detail,c.key==='speed'?'speed':'')}
+ for(const k of ['quick','heldout','other']){const r=one(g,k),p=r?.protocol,m=r?.metrics,detail=r?m.strictSuccesses+'/'+m.measured+' strict · '+m.functionalSuccesses+'/'+m.measured+' functional · '+p.suite:'';metricCell(tr,g,col(k+'Quality'),n=>fmt(n)+'%',detail,'quality');metricCell(tr,g,col(k+'Useful'),fmt,r?fmt(m.elapsedSeconds)+' s · '+p.suite:'','quality')}
+ cell(tr,gib(g.memory.peakBytes),g.memory.scope+' · '+g.memory.samples+' samples');cell(tr,gib(g.memory.ceilingBytes),g.memory.samplingIntervalMs+' ms sampling');cell(tr,fmt(100*g.memory.peakBytes/g.memory.ceilingBytes)+'%','observed peak / ceiling');cell(tr,gib(g.memory.ceilingBytes-g.memory.peakBytes),'ceiling − observed peak');return tr}
+function compareVal(a,b,d){const absent=x=>x===null||x===undefined||typeof x==='number'&&!Number.isFinite(x);if(absent(a)||absent(b))return absent(a)&&absent(b)?0:absent(a)?1:-1;const n=typeof a==='number'&&typeof b==='number'?a-b:String(a).localeCompare(String(b),'en',{numeric:true});return d==='asc'?n:-n}
+function tie(a,b){return a.model.repository.localeCompare(b.model.repository)||a.hardware.device.localeCompare(b.hardware.device)||a.contributionId.localeCompare(b.contributionId)||a.results[0].protocolSha256.localeCompare(b.results[0].protocolSha256)}
+function selectedProtocol(){const key=byId('protocol').value,scope=key?observations.filter(r=>r.result.protocolSha256===key):[];return scope.length&&scope.every(r=>r.result.comparable)?scope[0].result:null}
+function sortPlan(matched){if(sortKey!=='auto')return [{key:sortKey,direction:sortDirection},...(secondary!=='none'&&secondary!==sortKey?[{key:secondary,direction:col(secondary).low||['hardware','model','runtime'].includes(secondary)?'asc':'desc'}]:[])];if(matched)return [{key:matched.kind==='performance'?'speed':bucket(matched)+'Quality',direction:'desc'},{key:matched.kind==='performance'?'ttft':bucket(matched)+'Useful',direction:matched.kind==='performance'?'asc':'desc'}];return [...['heldoutQuality','heldoutUseful','quickQuality','quickUseful','otherQuality','otherUseful','speed'].map(key=>({key,direction:'desc'})),{key:'peak',direction:'asc'}]}
+function renderHeaders(plan){const row=byId('heads');row.replaceChildren();for(const c of columns){const th=el('th'),b=el('button',c.label,'sort-head');b.type='button';const rank=plan.findIndex(p=>p.key===c.key),direction=rank>=0?plan[rank].direction:null;th.setAttribute('scope','col');th.setAttribute('aria-sort',rank===0?(direction==='asc'?'ascending':'descending'):'none');if(rank>=0&&rank<2)b.append(el('span',' '+(direction==='asc'?'↑':'↓')+(rank===1?' 2':''),'sort-arrow'));b.setAttribute('aria-label','Sort '+c.label+(rank===0?', currently '+direction:''));b.addEventListener('click',()=>{if(sortKey===c.key)sortDirection=sortDirection==='asc'?'desc':'asc';else {sortKey=c.key;sortDirection=c.low||['hardware','model','runtime'].includes(c.key)?'asc':'desc'}byId('sort').value=sortKey;byId('direction').value=sortDirection;render()});th.append(b);row.append(th)}}
+function render(){hardwareCards();const matched=selectedProtocol(),plan=sortPlan(matched),primary=col(plan[0].key),sameScope=matched&&primary.scope===bucket(matched);byId('secondary').disabled=sortKey==='auto';renderHeaders(plan);
+ byId('match-note').textContent=sameScope?'Exact matched '+matched.protocol.suite+' selected. '+primary.label+' ordering uses the same recorded workload and runner commit. Other columns are not ranked.':byId('protocol').value?'Selected protocol is informational or the current sort uses another metric. Values are displayed, not a matched ranking.':byId('workload').value?'Similar recorded workload across runner versions: informative sorting only; source revisions are not proven equivalent.':'Best overall (informative, not a ranking): measured held-out evidence first (then screening, then quick), followed by held-out score and correct/min, quick quality and correct/min, other quality, speed and lower peak. Missing evidence sorts last. Different workloads, runtimes and hardware are not directly comparable. Select an exact protocol for matched comparisons.';
  const maxPeak=numeric('max-peak'),maxLimit=numeric('max-limit'),minSpeed=numeric('min-speed'),minQuality=numeric('min-quality');
- const filtered=rows.filter(r=>filterIds.every(id=>!byId(id).value||field[id](r)===byId(id).value)&&
- (maxPeak===null||r.memory.peakBytes<=maxPeak*GIB)&&(maxLimit===null||r.memory.ceilingBytes<=maxLimit*GIB)&&
- (minSpeed===null||speed(r)!==null&&speed(r)>=minSpeed)&&(minQuality===null||agent&&quality(r)!==null&&quality(r)>=minQuality));
- const order=byId('sort').value;
- function tie(a,b){return a.model.repository.localeCompare(b.model.repository)||a.hardware.device.localeCompare(b.hardware.device)||a.result.protocolSha256.localeCompare(b.result.protocolSha256)}
- filtered.sort((a,b)=>order==='speed'?(speed(b)??-1)-(speed(a)??-1)||tie(a,b):order==='quality'?(quality(b)??-1)-(quality(a)??-1)||tie(a,b):order==='useful'?(useful(b)??-1)-(useful(a)??-1)||tie(a,b):order==='peak'?a.memory.peakBytes-b.memory.peakBytes||tie(a,b):order==='limit'?b.memory.ceilingBytes-a.memory.ceilingBytes||tie(a,b):order==='model'?tie(a,b):a.hardware.device.localeCompare(b.hardware.device)||tie(a,b));
- byId('shown').textContent=filtered.length+' of '+rows.length+' observations';
- const body=byId('results');body.replaceChildren();
- for(const r of filtered){
-  const tr=element('tr'),p=r.result.protocol,m=r.result.metrics,rt=r.runtime;
-  cell(tr,r.hardware.device,gib(r.hardware.deviceMemoryBytes)+' '+r.hardware.kind+' · '+r.hardware.platform+' · '+gib(r.hardware.systemMemoryBytes)+' system RAM');
-  const td=element('td'),link=element('a',r.model.repository);link.href='https://huggingface.co/'+r.model.repository+'/tree/'+r.model.revision;link.rel='noopener noreferrer';link.target='_blank';td.append(link,element('span',r.model.quantization+' · rev '+r.model.revision.slice(0,10),'muted'),element('span','SHA '+r.model.artifactSha256.slice(0,12),'muted'));tr.append(td);
-  cell(tr,rt.backend+' '+rt.version,fmt(rt.contextTokens)+' ctx · K/V '+(rt.cacheTypeK??'default')+'/'+(rt.cacheTypeV??'default')+' · FA '+(rt.flashAttention??'default')+' · batch '+(rt.batchSize??'default')+'/'+(rt.microbatchSize??'default')+' · '+rt.optimization);
-  const pt=cell(tr,p.suite,p.samples+' cases · '+r.result.protocolSha256.slice(0,12)+' · Badgr '+r.provenance.badgrCommit.slice(0,8));pt.append(element('span',r.result.comparable?(matched?'Matched protocol':'Exact group available'):'Informational','badge'));
-  cell(tr,fmt(speed(r)),r.result.kind==='performance'&&Number.isFinite(m.endToEndOutputTokensPerSecond)?'End-to-end '+fmt(m.endToEndOutputTokensPerSecond):'','speed');
-  cell(tr,fmt(m.promptTokensPerSecond));cell(tr,Number.isFinite(m.ttftMs)?fmt(m.ttftMs)+' ms':'—');
-  cell(tr,quality(r)===null?'—':fmt(quality(r))+'%',r.result.kind==='agent'?m.strictSuccesses+'/'+m.measured+' strict · '+m.functionalSuccesses+'/'+m.measured+' functional':'','quality');
-  cell(tr,fmt(useful(r)),r.result.kind==='agent'?fmt(m.elapsedSeconds)+' s total':'','quality');
-  cell(tr,gib(r.memory.peakBytes)+' / '+gib(r.memory.ceilingBytes),r.memory.scope+' · '+r.memory.samples+' samples · '+r.memory.samplingIntervalMs+' ms');
-  body.append(tr);
- }
- byId('empty').hidden=filtered.length>0;byId('empty').textContent=rows.length?'No results match these filters.':'No public benchmark summaries yet. Fictional examples are not published.';
+ const filtered=observations.filter(r=>filterIds.every(id=>!byId(id).value||field[id](r)===byId(id).value)&&(maxPeak===null||r.memory.peakBytes<=maxPeak*GIB)&&(maxLimit===null||r.memory.ceilingBytes<=maxLimit*GIB));
+ const groupedMap=new Map();for(const r of filtered){const id=r.contributionId;if(!groupedMap.has(id))groupedMap.set(id,{c:r,results:[]});groupedMap.get(id).results.push(r.result)}
+ const rows=byId('view').value==='observations'?filtered.map(r=>grouped(r,[r.result])):[...groupedMap.values()].map(({c,results})=>grouped(c,results));
+ const visible=rows.filter(g=>(minSpeed===null||metric(g,'perf','generationTokensPerSecond')!==null&&metric(g,'perf','generationTokensPerSecond')>=minSpeed)&&(minQuality===null||['quick','heldout','other'].some(k=>score(g,k)!==null&&score(g,k)>=minQuality)));
+ visible.sort((a,b)=>{if(sortKey==='auto'&&!matched){const d=evidenceTier(b)-evidenceTier(a);if(d)return d}for(const p of plan){const d=compareVal(col(p.key).value(a),col(p.key).value(b),p.direction);if(d)return d}return tie(a,b)});
+ byId('shown').textContent=visible.length+' '+(byId('view').value==='observations'?'observations':'configurations')+' · '+filtered.length+' filtered observations';const body=byId('results');body.replaceChildren();for(const g of visible)body.append(displayRow(g));byId('empty').hidden=visible.length>0;byId('empty').textContent=contributions.length?'No results match these filters.':'No public benchmark summaries yet. Fictional examples are not published.';
 }
-function init(data){
- if(data.schemaVersion!==1||!Array.isArray(data.contributions))throw new Error('Invalid results registry');
- rows=data.contributions.flatMap(c=>c.results.map(result=>({...c,result})));
- const hMap=new Map();for(const r of rows){const key=hwKey(r.hardware),prior=hMap.get(key);hMap.set(key,{key,h:r.hardware,count:(prior?.count??0)+1})}hardwareRows=[...hMap.values()].sort((a,b)=>a.h.device.localeCompare(b.h.device));
- byId('count-hardware').textContent=hardwareRows.length;byId('count-models').textContent=new Set(rows.map(r=>modelKey(r.model))).size;byId('count-results').textContent=rows.length;byId('count-submissions').textContent=data.contributions.length;
- for(const id of filterIds){const opts=[...new Set(rows.map(field[id]))].sort((a,b)=>id==='context'?Number(a)-Number(b):a.localeCompare(b));optionList(id,opts,id==='hardware'?key=>hardwareText(hMap.get(key).h):id==='protocol'?protocolText:id==='workload'?workloadText:x=>x)}
- for(const id of [...filterIds,'max-peak','max-limit','min-speed','min-quality','sort'])byId(id).addEventListener('input',render);
- byId('workload').addEventListener('input',()=>{byId('protocol').value='';render()});
- byId('protocol').addEventListener('input',()=>{const chosen=byId('protocol').value;if(chosen&&byId('workload').value&&!rows.some(r=>r.result.protocolSha256===chosen&&workloadKey(r)===byId('workload').value))byId('workload').value='';render()});
- byId('all-hardware').addEventListener('click',()=>{byId('hardware').value='';render()});
- byId('reset').addEventListener('click',()=>{for(const id of [...filterIds,'max-peak','max-limit','min-speed','min-quality'])byId(id).value='';byId('sort').value='hardware';render()});
- render();
-}
+function init(data){if(data.schemaVersion!==1||!Array.isArray(data.contributions))throw Error('Invalid registry');contributions=data.contributions;observations=contributions.flatMap(c=>c.results.map(result=>({...c,result})));const hMap=new Map();for(const c of contributions){const key=hwKey(c.hardware),prior=hMap.get(key);hMap.set(key,{key,h:c.hardware,count:(prior?.count??0)+1})}hardwareRows=[...hMap.values()].sort((a,b)=>a.h.device.localeCompare(b.h.device));byId('count-hardware').textContent=hardwareRows.length;byId('count-models').textContent=new Set(contributions.map(c=>modelKey(c.model))).size;byId('count-results').textContent=observations.length;byId('count-submissions').textContent=contributions.length;
+ for(const id of filterIds){const opts=[...new Set(observations.map(field[id]))].sort((a,b)=>id==='context'?Number(a)-Number(b):a.localeCompare(b));optionList(id,opts,id==='hardware'?key=>hardwareText(hMap.get(key).h):id==='protocol'?protocolText:id==='workload'?workloadText:x=>x)}
+ byId('sort').replaceChildren(new Option('Best overall (informational unless matched)','auto'),...columns.map(c=>new Option(c.label,c.key)));byId('secondary').replaceChildren(new Option('None','none'),...columns.map(c=>new Option(c.label,c.key)));byId('sort').value='auto';byId('direction').value='desc';byId('secondary').value='none';byId('view').value='grouped';
+ for(const id of [...filterIds.filter(x=>!['protocol','workload'].includes(x)),'max-peak','max-limit','min-speed','min-quality','view'])byId(id).addEventListener('input',render);
+ byId('sort').addEventListener('input',()=>{sortKey=byId('sort').value;sortDirection=col(sortKey)?.low||['hardware','model','runtime'].includes(sortKey)?'asc':'desc';byId('direction').value=sortDirection;render()});byId('direction').addEventListener('input',()=>{sortDirection=byId('direction').value;if(sortKey==='auto'){sortKey=sortPlan(selectedProtocol())[0].key;byId('sort').value=sortKey}render()});byId('secondary').addEventListener('input',()=>{secondary=byId('secondary').value;render()});
+ byId('workload').addEventListener('input',()=>{byId('protocol').value='';render()});byId('protocol').addEventListener('input',()=>{const key=byId('protocol').value;if(key&&byId('workload').value&&!observations.some(r=>r.result.protocolSha256===key&&workloadKey(r)===byId('workload').value))byId('workload').value='';render()});byId('all-hardware').addEventListener('click',()=>{byId('hardware').value='';render()});byId('reset').addEventListener('click',()=>{for(const id of [...filterIds,'max-peak','max-limit','min-speed','min-quality'])byId(id).value='';sortKey='auto';sortDirection='desc';secondary='none';byId('sort').value=sortKey;byId('direction').value=sortDirection;byId('secondary').value=secondary;byId('view').value='grouped';render()});render();}
 fetch('./results.json',{cache:'no-cache'}).then(r=>{if(!r.ok)throw Error('Registry unavailable');return r.json()}).then(init).catch(()=>{byId('shown').textContent='Results unavailable';byId('empty').hidden=false;byId('empty').textContent='Could not load the public registry. Refresh later.'});
