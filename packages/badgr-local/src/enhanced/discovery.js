@@ -133,7 +133,7 @@ export async function discoverHfRepo(repo,opts={}){
     }
   }catch{/* unknown */}
  }
- qualityHints=sanitizePublicEvaluations(qualityHints,{repo,baseModel:base});
+ qualityHints=sanitizePublicEvaluations(qualityHints,{repo,revision,baseModel:base});
  const shape=shapeFromHub(info,config);if(config?._metadataSource)shape.metadataSource=config._metadataSource;
  const variants=groupWeightFiles(files,{repo,config:config??info.config,tags:info.tags,treeComplete});
  const enriched=[];let headerProbes=0;

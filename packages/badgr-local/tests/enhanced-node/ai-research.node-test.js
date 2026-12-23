@@ -86,3 +86,11 @@ test('public metadata probes cap at four; acquired, installed and blocked priori
  const out=await rankResearchCandidates({...opts,candidates:pool,enrichPublicEvaluations:true,metadataFetchImpl:async()=>{probes++;return new Response('{}')},fetchImpl:async(_u,req)=>{const x=JSON.parse(JSON.parse(req.body).input);assert.equal(x.candidates.length,12);assert.ok(x.candidates.every(c=>c.toolCallingDeclared===undefined));return response([row('c2')]);}});
  assert.equal(probes,4);assert.deepEqual(out.candidates.slice(0,4),pool.slice(0,4));assert.equal(out.candidates[4],pool[5]);
 });
+
+test('stale direct catalog evidence is rejected before enrichment and cannot hide current pinned evidence',async()=>{
+ const staleRev='c'.repeat(40),source='example/one',base='base/model';
+ const stale={repo:source,revision:staleRev,subject:'repository',source:'hf-model-index',benchmark:'gpqa',metric:'reported-score',value:99,config:'gpqa_diamond'},baseHint={...stale,repo:base,subject:'declared-base',value:8};
+ const one=c('one',{variant:{repo:source,revision:rev,baseModel:base,publicEvaluationHints:[stale,baseHint]}});let probed=false;
+ const out=await rankResearchCandidates({...opts,candidates:[one,c('two')],enrichPublicEvaluations:true,metadataFetchImpl:async(url)=>{if(url.includes('/example/one/')){probed=true;return new Response(JSON.stringify({id:source,sha:rev,private:false,gated:false,evalResults:[{datasetId:'idavidrein/gpqa',taskId:'gpqa_diamond',value:27}]}))}return new Response('{}');},fetchImpl:async(_u,request)=>{const d=JSON.parse(JSON.parse(request.body).input).candidates[0].publicEvaluations;assert.equal(d.length,2);assert.equal(d[0].revision,rev);assert.equal(d[0].value,27);assert.equal(d[1].revision,staleRev);assert.equal(d[1].subject,'declared-base');assert.equal(d[1].value,8);return response([row('c1')]);}});
+ assert.equal(probed,true);assert.equal(out.decision.source,'openai-responses');
+});

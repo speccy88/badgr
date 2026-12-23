@@ -18,12 +18,12 @@ const config=x=>typeof x==='string'&&/^(?:default|test|validation|train|all|main
 const score=x=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=100?x:undefined;
 const CAP=4;
 export function singlePublicBase(value){const v=Array.isArray(value)&&value.length===1?value[0]:value;return safeRepo(v)?v:undefined;}
-export function sanitizePublicEvaluations(rows,{repo,baseModel}={}){
+export function sanitizePublicEvaluations(rows,{repo,revision,baseModel}={}){
  if(!safeRepo(repo)||!Array.isArray(rows))return [];
  const out=[],used=new Set();
  for(const x of rows.slice(0,48)){
   if(!x||!safeRepo(x.repo)||!REV.test(x.revision??'')||!['repository','declared-base'].includes(x.subject)||!['hf-model-index','hf-eval-results'].includes(x.source))continue;
-  if(x.subject==='repository'&&x.repo!==repo||x.subject==='declared-base'&&(!safeRepo(baseModel)||x.repo!==baseModel||x.repo===repo))continue;
+  if(x.subject==='repository'&&(x.repo!==repo||!REV.test(revision??'')||x.revision.toLowerCase()!==revision.toLowerCase())||x.subject==='declared-base'&&(!safeRepo(baseModel)||x.repo!==baseModel||x.repo===repo))continue;
   if(![...known.values()].includes(x.benchmark)||!metric(x.metric)||score(x.value)===undefined)continue;
   const row={repo:x.repo,revision:x.revision.toLowerCase(),subject:x.subject,source:x.source,benchmark:x.benchmark,metric:metric(x.metric),value:x.value,scale:'as-reported-unknown',config:config(x.config)??null,split:config(x.split)??null,datasetRevision:REV.test(x.datasetRevision??'')?x.datasetRevision.toLowerCase():null,matchedLocal:false};
   // Prefer breadth rather than repeated numbers from multiple reports.
@@ -54,7 +54,7 @@ export function publicEvaluationHints(info,{repo,subject='repository'}={}){
   // Never call its score accuracy unless that metric is explicitly available.
   rows.push({...common,source:'hf-eval-results',benchmark:bench,metric:'reported-score',value:result.value,config:result.taskId,datasetRevision:result.datasetRevision});
  }
- return sanitizePublicEvaluations(rows,{repo:subject==='repository'?repo:'base-model-placeholder/model',baseModel:subject==='declared-base'?repo:null});
+ return sanitizePublicEvaluations(rows,{repo:subject==='repository'?repo:'base-model-placeholder/model',revision:info.sha,baseModel:subject==='declared-base'?repo:null});
 }
 
 /** Explicit model-centric expansion, exactly the pinned candidate revision.

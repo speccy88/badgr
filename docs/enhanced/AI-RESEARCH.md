@@ -31,20 +31,35 @@ arguments, Git, README, benchmark reports or model prompts.
 ## Decision boundaries
 
 A request is stateless (`store:false`), bounded to 16 eligible public pinned
-artifacts, at most 32 explicitly matched synthetic summaries, and one API
-request per ranking invocation. It uses strict structured output and no tools.
+artifacts, at most 32 explicitly matched synthetic summaries, and one OpenAI API
+request per ranking invocation. The shortlist takes one representative per single
+declared base-model/repository first, skips exact SHA aliases, then offers other
+quantizations round-robin. It uses strict structured output and no tools.
 Local input limits (48 KiB serialized), bounded output token requests, timeout
 and a 64 KiB maximum response apply. The caller should enable the adviser only
 for discovery decisions where the cost and delay are justified, and enforce any
 per-day budget separately. No automatic retries occur.
 
 The provider sees public artifact names, numeric model and fit metadata and
-allowlisted synthetic measurements. Repo names are untrusted data, and no
+allowlisted synthetic measurements. The adviser prioritizes successful local
+agent tasks and useful-task throughput over model size; capacity indicates
+feasibility, not quality. Structured public model-index and evalResults hints
+carry source repository, immutable revision, known benchmark, raw reported score
+and available recognized protocol fields. Direct hints must match the exact
+candidate repo and revision; declared-base hints retain their separately pinned
+base revision. None are matched local results, verified scores for the quantized
+artifact or hard admission criteria. Missing declarations remain unknown.
+
+Automation may use at most four parallel, credential-free fixed-origin Hugging
+Face expansion requests for distinct shortlist repositories missing direct
+evidence: exact pinned candidate revisions, 2.5 seconds and 256 KiB each, no
+retries, redirects or external source links. Failure leaves metadata unknown.
+Repo names are untrusted data, and no
 model-card text, raw prompts, local paths, logs or arbitrary descriptions are
 included. The response uses opaque shortlist tokens, a small enumerated reason
 and an action suggestion. Unknown IDs, duplication, arbitrary fields, tool
 calls, partial responses and invalid JSON are rejected. Selected candidates are
-prioritized in existing eligible public slots only; local/ineligible slots
+prioritized in existing eligible public slots only; local, installed, acquired (including resumable), backoff or ineligible slots
 remain unchanged. All unselected eligible candidates remain in deterministic
 order. No unrestricted text is stored from the adviser.
 
@@ -105,4 +120,4 @@ badgr enhance automation-config --ai-research true --ai-model gpt-6.2-sol --ai-d
 
 Equivalent preferences are available in the Automation web and terminal interfaces. The key is read only by the parent process from a protected keyfile or supported environment variable, not from preferences. Enhanced child runtimes, probes and sandbox subprocesses receive an environment with the hosted API credential and keyfile path removed; this is not a security boundary against arbitrary untrusted native software installed by the operator.
 
-The adviser is called at most once per non-manual actual cycle, only when at least two eligible public immutable artifacts remain after fit/dedup/backoff. It receives bounded metadata and matched synthetic numeric measurements from currently public catalog artifacts, never local names, files, prompts, outputs or credentials. Calls use a 15-second bound and a maximum 768 output tokens. The UTC daily limit defaults to 48 authorized attempts; set 0 explicitly for no daily limit. A reservation is persisted before I/O. Failed requests fall back to deterministic ordering, without retries. Dry runs, manual model selection and disabled automation do not call the adviser. The archived advisory model, reason and token usage describe a suggestion, never a benchmark result or authority to bypass memory admission, native config, download, sandbox, or watchdog checks.
+The adviser is called at most once per non-manual actual cycle, only when at least two eligible public immutable artifacts remain after fit/dedup/backoff. It receives bounded metadata and matched synthetic numeric measurements from currently public catalog artifacts, never local names, files, prompts, outputs or credentials. OpenAI calls use a 15-second bound and a maximum 768 output tokens, in addition to the parallel public metadata probe window above. The UTC daily limit defaults to 48 authorized attempts; set 0 explicitly for no daily limit. A reservation is persisted before I/O. Failed requests fall back to deterministic ordering, without retries. Dry runs, manual model selection and disabled automation do not call the adviser. The archived advisory model, reason and token usage describe a suggestion, never a benchmark result or authority to bypass memory admission, native config, download, sandbox, or watchdog checks.

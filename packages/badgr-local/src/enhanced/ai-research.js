@@ -89,7 +89,7 @@ function candidateMetadata(c,i){
  const quant=typeof c.quantization==='string'&&/^(?:U[DQ]-)?(?:I?Q[1-8](?:_[A-Z0-9]{1,8}){0,4}|(?:BF|FP|F|INT)\d{1,2}|MXFP4|TQ[12]_0|TERNARY)$/i.test(c.quantization)?c.quantization:undefined;
  const s=c.selection??{},f=c.fit??{};
  const baseModel=singlePublicBase(v.baseModel);
- const publicEvaluations=sanitizePublicEvaluations(v.publicEvaluationHints,{repo:v.repo,baseModel});
+ const publicEvaluations=sanitizePublicEvaluations(v.publicEvaluationHints,{repo:v.repo,revision:v.revision,baseModel});
  return compact({token:'c'+(i+1),repo:v.repo,baseModel,toolCallingDeclared:v.toolCalling==='declared'?true:undefined,reasoningDeclared:v.reasoning==='declared'?true:undefined,chatTemplateDeclared:v.chatTemplate==='declared'?true:undefined,publicEvaluations,quantization:quant,bytes:finite(c.bytes,4,1e15),parameters:finite(v.totalParameters??v.shape?.totalParameters,1,1e15),activeParameters:finite(v.activeParameters,1,1e15),contextLength:finite(v.shape?.contextLength,1,1e9),requiredBytes:finite(f.requiredBytes,0,1e15),usableBytes:finite(f.usableBytes,0,1e15),capacity:finite(s.capacityScore,-1e6,1e6),utilization:finite(s.utilization,0,100),relativeCapacity:finite(s.relativeCapacity,0,100),metadataRelevance:finite(s.metadataRelevance,-1e6,1e6),popularity:finite(s.popularityHint,0,1e15),exploration:finite(s.explorationScore,-1e6,1e6),nearCapacity:s.nearCapacity===true});
 }
 function observationsMetadata(observations){
@@ -130,7 +130,7 @@ export async function rankResearchCandidates({candidates=[],observations=[],stra
   const probes=new Map();
   for(const x of shortlist){if(x.data.publicEvaluations.some(e=>e.subject==='repository'))continue;const key=x.data.repo+'@'+x.c.variant.revision;if(probes.has(key)||probes.size>=4)continue;probes.set(key,fetchPinnedPublicEvaluations(x.data.repo,x.c.variant.revision,{signal,fetchImpl:metadataFetchImpl}));}
   const results=new Map(await Promise.all([...probes].map(async([k,p])=>[k,await p])));
-  for(const x of shortlist){const hints=results.get(x.data.repo+'@'+x.c.variant.revision)??[];x.data.publicEvaluations=sanitizePublicEvaluations([...hints,...x.data.publicEvaluations],{repo:x.data.repo,baseModel:x.data.baseModel});}
+  for(const x of shortlist){const hints=results.get(x.data.repo+'@'+x.c.variant.revision)??[];x.data.publicEvaluations=sanitizePublicEvaluations([...hints,...x.data.publicEvaluations],{repo:x.data.repo,revision:x.c.variant.revision,baseModel:x.data.baseModel});}
  }
  if(signal?.aborted)return fallback('cancelled');
  const tokens=shortlist.map(x=>x.data.token);

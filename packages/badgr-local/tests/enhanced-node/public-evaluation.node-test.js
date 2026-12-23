@@ -25,3 +25,12 @@ test('exact revision evalResults expansion is bounded, public, fixed-origin and 
  for(const bad of [{...r,sha:'b'.repeat(40)},{...r,private:true},{...r,gated:'auto'},{...r,id:'another/repo'}])assert.deepEqual(await fetchPinnedPublicEvaluations(repo,rev,{fetchImpl:async()=>new Response(JSON.stringify(bad))}),[]);
  assert.deepEqual(await fetchPinnedPublicEvaluations(repo,rev,{fetchImpl:async()=>new Response('X'.repeat(262145))}),[]);
 });
+
+test('direct hints must match the exact candidate repository revision; stale duplicates cannot displace fresh evidence',()=>{
+ const [fresh]=publicEvaluationHints(info,{repo}),stale={...fresh,revision:'b'.repeat(40),value:99};
+ const [base]=publicEvaluationHints({...info,id:'base/model',sha:'c'.repeat(40)},{repo:'base/model',subject:'declared-base'});
+ assert.deepEqual(sanitizePublicEvaluations([stale,fresh,base],{repo,revision:rev,baseModel:'base/model'}),[fresh,base]);
+ assert.deepEqual(sanitizePublicEvaluations([fresh],{repo,revision:'main'}),[]);
+ assert.deepEqual(sanitizePublicEvaluations([fresh],{repo}),[]);
+ assert.deepEqual(sanitizePublicEvaluations([fresh],{repo,revision:rev.toUpperCase()}),[fresh]);
+});
