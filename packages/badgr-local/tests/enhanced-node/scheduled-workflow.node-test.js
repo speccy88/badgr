@@ -302,3 +302,26 @@ test('post-checksum CUDA loading headroom archive is a no-child prelaunch deferr
   assert.equal(life.hostLoading.measured,false);assert.equal(life.stabilization.swapCounterChanges,0);
  }finally{await clean(f);}
 });
+test('opt-in ordinary quick capture records a separate finalized proof only after guard and cleanup',async()=>{
+ const {hardwareProfile}=await import('../../src/enhanced/coverage-resume.js');
+ const {buildCases,DEFAULT_BUDGET}=await import('../../src/enhanced/fixtures/suites.js');
+ const {stableHash}=await import('../../src/enhanced/store.js');
+ const X='a'.repeat(64),REV='b'.repeat(40),runtime='llama.cpp-cpu';
+ const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:X,gitBlob:REV}],sourceProof={protocol:'verified-git-closure-v1',commit:REV,files,closureDigest:stableHash(files)};
+ const hardware={source:'detected',platform:'linux',release:'fixture',architecture:'x64',cpu:{model:'synthetic',logicalCores:2},memory:{totalBytes:16*2**30,unified:false},gpus:[],runtimes:{[runtime]:{version:'fixture'}}};
+ const sandbox={verified:true,adapter:'rootless-podman',imageId:'sha256:'+X,memoryMiB:256,cpus:1,maxPids:64};
+ const f=await fixture(),calls=[];
+ const backendFactory=()=>{const b={model:'fixture',kind:runtime,child:null,load:async()=>{calls.push('load');b.child={pid:123};return {managed:true,engine:{version:'fixture'}}},unload:async()=>{calls.push('unload');b.child=null;return {ok:true}},generate:async()=>{throw Error('mock suite')}};return b};
+ const memoryWatchdogFactory=({signal})=>({signal,arm:async()=>true,childStarted(){},verifyLoaded:async()=>true,reason:()=>null,close:async()=>{},report:cleanup=>({kind:runtime,breach:null,cleanup,killRequested:false,swapoutDelta:0,devicePeakBytes:2**20,peakRssBytes:2**20,processSamples:5,minHostAvailableBytes:8*2**30,hostReserveBytes:2*2**30,ceilingBytes:8*2**30,sampleIntervalMs:200,residency:'cpu'})});
+ const hash=c=>createHash('sha256').update(JSON.stringify(c)).digest('hex');
+ const suite=async({level,cases,budget,onResult})=>{calls.push(level);const results=cases.map(c=>({id:c.id,version:c.version,seed:c.seed,category:c.category,mode:c.mode,budget:{...DEFAULT_BUDGET,...c.budget,...budget},caseHash:hash(c),strictSuccess:true,status:'completed',elapsedSeconds:3,isolation:c.mode==='agent'?sandbox:null,adapter:runtime,model:'fixture',framework:'reference',frameworkVersion:null}));for(const r of results)await onResult(r);return {level,framework:'reference',frameworkVersion:null,results,summary:{measured:4,attempted:4,strictSuccesses:4,strictSuccessRate:1,elapsedSeconds:12,correctTasksPerMinute:20,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}}};
+ try{
+  const config={...f.config,captureQuickBaselineProof:true,candidates:[{...f.config.candidates[0],revision:REV}]};
+  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:async()=>({allowed:true,hardware}),thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory,memoryWatchdogFactory,perf:async()=>({summary:{infrastructureFailures:0},trials:[]}),suite,
+   quickExecutionProof:async({seed,budget,launchConfig})=>({artifactSha256:sha256,revision:REV,instance:X,engine:{executable:X,version:'fixture',libraries:[]},hardware:hardwareProfile(hardware,runtime),launchConfig,actualConfig:{...launchConfig,contextTokens:budget.context},args:['--ctx-size',String(budget.context)],runnerHashes:{'agent.js':X},sandbox,budget:{...DEFAULT_BUDGET,...budget},adapter:{kind:runtime,model:'fixture',framework:'reference',frameworkVersion:null},residency:'cpu',runnerSourceProof:sourceProof,quickRawHashes:Object.fromEntries(buildCases('quick',seed).map(c=>[c.id,hash(c)]))}),
+   quickSourceProof:async()=>{assert.equal(calls.at(-1),'unload');return sourceProof}});
+  assert.equal(r.results[0].status,'completed');
+  const rows=f.store.list(),proof=rows.find(x=>x.payload.kind==='quick-baseline-proof'),final=rows.find(x=>x.payload.kind==='quick-baseline-finalization');
+  assert(proof);assert(final);assert.equal(final.payload.proofId,proof.id);assert.equal(proof.payload.trials.length,4);assert.deepEqual(calls,['load','quick','unload']);
+ }finally{await clean(f)}
+});

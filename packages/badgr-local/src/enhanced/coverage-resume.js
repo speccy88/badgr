@@ -8,7 +8,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {stableHash} from './store.js';
 import {buildDomainCases,summarizeDomainScorecard,DOMAIN_PROTOCOL} from './domain-scorecard.js';
 import {buildProfessionalCases,summarizeProfessionalScorecard,PROFESSIONAL_PROTOCOL} from './professional-work.js';
-import {DEFAULT_BUDGET} from './fixtures/suites.js';
+import {DEFAULT_BUDGET,buildCases} from './fixtures/suites.js';
 import {runSuite} from './agent.js';
 export const COVERAGE_PROTOCOL='coverage-resume-v1';
 const HEX=/^[a-f0-9]{64}$/;
@@ -77,6 +77,13 @@ export async function collectCoverageIdentity({protocol,candidate,hardware,launc
  const s=await sandbox.verify(),runnerSourceProof=await verifySource({signal:stop});
  if(stop.aborted)throw Error('Coverage identity deadline');
  return coverageManifest({protocol,artifactSha256:candidate.sha256,revision:candidate.revision,instance,engine:{...proof,version:load?.engine?.version,id:load?.engine?.id??null},hardware:hardwareProfile(hardware,candidate.backend.kind),launchConfig,actualConfig:load?.config,args:load?.command?.args,sandbox:s,budget,adapter,runnerHashes,residency:load?.residency,runnerSourceProof});
+}
+// Reuse existing read-only running-runtime proof collector. No domain cases are run,
+ // scored or added to coverage history by this helper.
+export async function collectQuickExecutionProof({seed,...args}){
+ const {manifest}=await collectCoverageIdentity({protocol:DOMAIN_PROTOCOL,...args});
+ const {protocol,fixtureProtocol,caseFingerprints,...execution}=manifest;
+ return {...execution,quickRawHashes:Object.fromEntries(buildCases('quick',seed).map(c=>[c.id,rawHash(c)]))};
 }
 function validTrial(identity,c,t){
  const m=identity.manifest;

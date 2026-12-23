@@ -1,7 +1,9 @@
+import {buildQuickProof,finalizeQuickProof} from './quick-baseline-proof.js';
+import {verifyRunnerSource} from './coverage-finalization.js';
 import {practicalPlan,summarizePractical} from './practical-quality.js';
 import {PRACTICAL_PROTOCOL} from './fixtures/practical-holdout.js';
 import {finalizeCoverageBatch} from './coverage-finalization.js';
-import {collectCoverageIdentity,runCoverageBatch,recoverCoverage,COVERAGE_PROTOCOL} from './coverage-resume.js';
+import {collectCoverageIdentity,collectQuickExecutionProof,runCoverageBatch,recoverCoverage,COVERAGE_PROTOCOL} from './coverage-resume.js';
 import {runProfessionalStudy,selectProfessionalCases,PROFESSIONAL_PROTOCOL} from './professional-work.js';
 import {runDomainStudy,summarizeDomainScorecard,selectDomainCases,DOMAIN_PROTOCOL} from './domain-scorecard.js';
 import {exactStat,metadataIdentity,sameMetadata,normalWindowsPath} from './file-identity.js';
@@ -255,7 +257,7 @@ function normalizedPlan(plan,candidates){
  * is an owned private runtime and raw result records remain in the configured private store. */
 export async function runScheduledWorkflow({config={},home,store,signal,dryRun=true,
  backendFactory=createBackend,suite=runSuite,perf=benchmarkBackend,preflight=preflightDefault,thermal=thermalDefault,
- sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer,stabilize=waitForStableResources,contextRunner,coverageIdentity=collectCoverageIdentity,coverageFinalizer=finalizeCoverageBatch}={}){
+ sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer,stabilize=waitForStableResources,contextRunner,coverageIdentity=collectCoverageIdentity,coverageFinalizer=finalizeCoverageBatch,quickExecutionProof=collectQuickExecutionProof,quickSourceProof=verifyRunnerSource}={}){
  if(!home||typeof home!=='string')throw Error('Private home required');
  // Preserve original preview interface (no backend mutation and no model access).
  if(dryRun&&config.plan&&(!config.candidates||config.candidates.length===0))return runScheduled({plan:config.plan,profile:config.profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
@@ -270,6 +272,8 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  }
  const mode=config.benchmarkMode??'agent';if(!['agent','inference'].includes(mode))throw Error('Invalid benchmark mode');
  if(config.coverageExpectedCohort!==undefined&&(!config.coverageOnly||!isHash(config.coverageExpectedCohort)))throw Error('Invalid expected coverage cohort');
+ if(config.captureQuickBaselineProof!==undefined&&typeof config.captureQuickBaselineProof!=='boolean')throw Error('Invalid quick proof opt-in');
+ if(config.captureQuickBaselineProof===true&&(mode!=='agent'||s.study||config.coverageOnly))throw Error('Quick proof capture requires ordinary agent workload');
  if(config.coverageOnly===true&&(!s.domainStudy||!s.domainResume||mode!=='agent'||s.study))throw Error('Coverage-only reuse requires opt-in exact agent coverage');
  if(s.study?.kind==='sampling'&&mode!=='agent')throw Error('Taguchi sampling study requires the agent quality workload');
  const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:s.study?.workload??(mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null};
@@ -292,7 +296,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   const c=byKey.get(id),p=prepared.get(id),start=now();
   if(!c||!p)return {completed:false};
   const reportIds=[],runId=randomUUID();
-  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null;
+  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[];
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
    await verifyArtifact(p.info,c,signal);
@@ -402,16 +406,24 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const runAgent=async(level,cases,caseBudget=budget)=>{
     const agentRunId=randomUUID();
     const result=await suite({level,cases,adapter,sandbox:p.sandbox,signal:watchdog.signal,budget:caseBudget,
-      onResult:trial=>record('agent',{kind:'trial',runId:agentRunId,level,trial})});
+      onResult:trial=>{const id=record('agent',{kind:'trial',runId:agentRunId,level,trial});if(level==='quick'&&config.captureQuickBaselineProof===true)quickTrialRecords.push(id);}});
     const {results,...rest}=result;
     const domainScorecard=summarizeDomainScorecard({scope:"legacy-partial",cases,results,budget:caseBudget});
     const practicalScorecard=level===PRACTICAL_PROTOCOL?summarizePractical({results,cap:cases.length,budget:caseBudget}):null;
     const recordId=record('agent',{...rest,domainScorecard,...(practicalScorecard?{practicalScorecard}:{}),kind:'run',runId:agentRunId,runtimeKind:c.backend.kind,profileConfig:practicalScorecard?{...profileConfig,budget:caseBudget,seed:cases[0].seed}:profileConfig,requestedCases:cases.length,completedCases:results.length,caseIds:cases.map(x=>x.id)});
+    if(level==='quick'&&config.captureQuickBaselineProof===true)quickRunRecord=recordId;
     reportIds.push(recordId);return result;
    };
    stage='quick';
    const quick=await runAgent('quick',quickCases);
    if(quick.results.length!==quickCases.length||quick.summary?.infrastructureFailures||quick.summary?.disabled||watchdog.signal.aborted)return {completed:false};
+   if(config.captureQuickBaselineProof===true&&s.promotionProtocol==='badgr.synthetic.v1'&&eligible(quick,'quick',quickCases.length,s)&&maxRunMs-(now()-start)>30000&&!watchdog.signal.aborted){
+    try{
+     const execution=await quickExecutionProof({seed:s.seed,candidate:c,hardware:p.hardware,launchConfig,load,backend,sandbox:p.sandbox,budget,adapter,home,signal:watchdog.signal});
+     const proof=buildQuickProof({execution,run:store.get(quickRunRecord),trialRows:quickTrialRecords.map(id=>store.get(id))});
+     quickProofId=record('plan',proof);reportIds.push(quickProofId);
+    }catch{record('plan',{kind:'quick-baseline-proof-unavailable',runId,reason:'exact-evidence-unavailable'});}
+   }
    let promotion='not-requested';
    if(s.promote){
     if(!eligible(quick,'quick',quickCases.length,s))promotion='quick-screening-threshold-not-met';
@@ -501,6 +513,13 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(signal.aborted||watchdog?.signal.aborted)completed=false;
    const memorySafety=watchdog?.report(cleanup)??null;
    const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence,hostLoading,stabilization:stabilization?.report??null,resourceDeferral});
+   if(quickProofId&&completed&&!signal.aborted){
+    try{
+     const sourceProof=await quickSourceProof({signal});
+     const finalization=finalizeQuickProof({proofRow:store.get(quickProofId),lifecycle:store.get(recordId),sourceProof,store});
+     record('plan',finalization);
+    }catch{record('plan',{kind:'quick-baseline-finalization-unavailable',proofId:quickProofId,lifecycleId:recordId,reason:'source-or-guard-proof-unavailable'});}
+   }
    // Link finalization only after the original immutable lifecycle and confirmed cleanup exist.
    for(const batchId of reportIds.filter(id=>store.get(id)?.payload.kind==='coverage-batch')){
     try{
