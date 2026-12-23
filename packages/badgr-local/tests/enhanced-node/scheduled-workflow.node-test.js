@@ -232,3 +232,28 @@ test('professional promotion is a separate balanced protocol, not a v1 domain ru
   assert.equal(f.store.list().find(x=>x.payload.kind==='scheduled-professional-promotion').payload.domainPromotion,'partial');
  }finally{await clean(f)}
 });
+
+test('exact coverage opt-in initial batch and explicit owned reuse skip performance/quick and only fill missing cases',async()=>{
+ const f=await fixture(),calls=[];
+ const {coverageManifest}=await import('../../src/enhanced/coverage-resume.js');
+ const X='a'.repeat(64),isolation={verified:true,adapter:'rootless-podman',imageId:'sha256:'+X,memoryMiB:256,cpus:1,maxPids:64};
+ const factory=()=>{const b={model:'fixture',kind:'fixture',child:null,load:async()=>{b.child={pid:123,exitCode:null,signalCode:null,kill(){throw Error('unexpected fixture termination')}};return {managed:true}},unload:async()=>{b.child=null;return {ok:true}},generate:async()=>{throw Error('mock suite')}};return b};
+ const perf=async()=>{calls.push('performance');return {summary:{infrastructureFailures:0},trials:[]}};
+ const coverageIdentity=async({protocol,candidate,budget,adapter})=>coverageManifest({protocol,artifactSha256:candidate.sha256,revision:'b'.repeat(40),instance:X,engine:{executable:X,version:'test-only',libraries:[]},hardware:{test:true},launchConfig:{contextTokens:budget.context},actualConfig:{contextTokens:budget.context},args:['-m','fixture'],sandbox:isolation,budget,adapter,runnerHashes:Object.fromEntries(['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js'].map(k=>[k,X])),residency:'test'});
+ const suite=async({level,cases,onResult,budget})=>{
+  calls.push({level,ids:cases.map(c=>c.id)});
+  const results=cases.map(c=>({id:c.id,version:c.version,category:c.category,mode:c.mode,seed:c.seed,fixtureHash:createHash('sha256').update(JSON.stringify(c.fixture??{})).digest('hex'),status:'completed',elapsedSeconds:1,strictSuccess:true,budget:{...c.budget,...budget},framework:'reference',frameworkVersion:null,model:'fixture',adapter:'fixture',isolation:c.mode==='agent'?isolation:null}));
+  for(const r of results)await onResult?.(r);
+  return {level,results,summary:{measured:results.length,strictSuccessRate:1,correctTasksPerMinute:60,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}};
+ };
+ try{
+  const config={...f.config,limits:{...f.config.limits,maxRuntimeMs:600000,maxJobMs:500000},domainStudy:{enabled:true,resume:true,maxCases:9,maxDurationMs:300000}};
+  const go=cfg=>runScheduledWorkflow({config:cfg,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory:factory,perf,suite,coverageIdentity});
+  const first=await go(config);assert.equal(first.results[0].status,'completed');
+  const second=await go({...config,profile:{id:'explicit-coverage-reuse'},coverageOnly:true});assert.equal(second.results[0].status,'completed');
+  assert.equal(calls.filter(x=>x==='performance').length,1);
+  assert.equal(calls.filter(x=>x.level==='quick').length,1);
+  const cov=calls.filter(x=>x.level==='coverage-resume-v1');assert.equal(cov.length,2);assert.equal(new Set(cov.flatMap(x=>x.ids)).size,18);
+  const batches=f.store.list({kind:'plan',payloadKind:'coverage-batch'});assert.equal(batches.length,2);assert.equal(Math.max(...batches.map(x=>x.payload.coverageReport.measured)),18);
+ }finally{await clean(f)}
+});
