@@ -538,3 +538,20 @@ test('opt-in staged model promotion retains only exact owned artifact, ordinary 
  const r1=await runAutomation({home,store,deps});assert.equal(ordinary,1);assert.equal(studies,1);assert.equal(downloads,1);assert.ok(r1.stagedStudy.active);assert.equal(r1.stagedStudy.active.results.length,1);assert.equal(getAutomationStatus({home,store}).ownedArtifacts,1);
  const r2=await runAutomation({home,store,deps,force:true});assert.equal(ordinary,2);assert.equal(studies,2);assert.equal(downloads,2);assert.equal(r2.stagedStudy.active,null);assert.equal(r2.stagedStudy.history.at(-1).reason,'study-lifecycle-incomplete');assert.ok(r2.best?.model);assert.equal(r2.best.benchmarkMode,'agent');assert.equal(getAutomationStatus({home,store}).ownedArtifacts,0);
 }));
+test('verified canonical managed public counterpart suppresses only exact local alias, including rotated discovery',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-all',researchMode:'balanced',researchKnobs:'all',maxResearchConfigs:1}});
+ const publicModel=model('a',buffers.a),{deps}=fixtureDeps(store,[publicModel]);
+ deps.researchHelp=async()=> '--ctx-size N\n--n-gpu-layers N';
+ let ownedPath;
+ deps.download=async opts=>{const p=await downloadHfGguf({...opts,dryRun:true});mkdirSync(dirname(p.output),{recursive:true});writeFileSync(p.output,buffers.a,{flag:'wx'});ownedPath=p.output;return {output:p.output,downloadedBytes:buffers.a.length,reused:false};};
+ const r=await runAutomation({home,store,deps});assert.equal(r.results[0].status,'completed');assert.ok(ownedPath);
+ const copiedPath=join(home,'copied.gguf');writeFileSync(copiedPath,buffers.a);const linkPath=join(home,'link.gguf');fs.symlinkSync(ownedPath,linkPath);
+ const aliases=[model('exact-local',buffers.a,ownedPath),model('separate-copy',buffers.a,copiedPath),model('symlink-local',buffers.a,linkPath)];
+ deps.discover=async()=>({variants:aliases,errors:[],incomplete:false});
+ const preview=await previewAutomation({home,store,refresh:true,deps});
+ assert.ok(preview.candidates.some(c=>c.id==='a'&&c.acquired?.owned));assert.ok(!preview.candidates.some(c=>c.id==='exact-local'));assert.ok(preview.candidates.some(c=>c.id==='separate-copy'));assert.ok(preview.candidates.some(c=>c.id==='symlink-local'));
+ assert.equal(preview.suppressedManagedAliases.length,1);assert.equal(preview.suppressedManagedAliases[0].sha256,hash(buffers.a));assert.equal(preview.suppressedManagedAliases[0].identity,'exact-canonical-owned-file');
+ // Changed mtime invalidates exact ownership; never suppress an unverified alias.
+ fs.utimesSync(ownedPath,new Date(),new Date(Date.now()+60000));
+ const changed=await previewAutomation({home,store,refresh:true,deps});assert.ok(changed.candidates.some(c=>c.id==='exact-local'));assert.equal(changed.suppressedManagedAliases.length,0);
+}));

@@ -236,7 +236,11 @@ export function assessTerminalResearchGroup({configurations,planVerified,baseSco
    // A measured group's other supported configuration may permanently exceed
    // the explicit operator ceiling. Dynamic headroom/metadata failure is not
    // proof that the remaining configuration is exhausted.
-   if(!cfg.eligible&&cfg.fit?.reason==='Outside configured memory ceiling'){rows.push({id:cfg.id,status:'outside-explicit-memory-ceiling'});continue;}
+   const m=cfg.fit?.staticMemoryCeiling,ceiling=Math.floor(settings.maxMemoryGiB*GIB);
+   const exactOwned=ownedDescriptor?.source==='huggingface'&&ownedDescriptor?.private!==true&&ownedDescriptor?.gated!==true&&/^[a-f0-9]{40,64}$/i.test(ownedDescriptor.revision??'')&&ownedDescriptor.files?.length===1&&ownedDescriptor.files[0].sha256===artifactSha&&ownedDescriptor.files[0].sizeBytes===ownedDescriptor.weightBytes;
+   if(!cfg.eligible&&exactOwned&&m?.schema===1&&m.category==='static-policy-denied-under-current-cap'&&m.physicalImpossibilityProven===false&&m.scope==='current-configured-fit-policy-only'&&m.metadataComplete===true&&['gguf-header','gguf-owned-header'].includes(m.metadataSource)&&m.estimateSource==='deterministic-fit-estimate'&&Number.isSafeInteger(ceiling)&&ceiling>0&&m.maxMemoryBytes===ceiling&&cfg.fit.maxMemoryBytes===ceiling&&Number.isSafeInteger(m.requiredBytes)&&m.requiredBytes===cfg.fit.requiredBytes&&m.requiredBytes>ceiling&&m.estimatedTotalBytes===cfg.fit.estimate?.totalBytes&&cfg.fit.estimate?.weightsBytes===ownedDescriptor.weightBytes&&m.contextTokens===(cfg.contextTokens??settings.contextTokens)&&m.policy===settings.fitPolicy){
+    rows.push({id:cfg.id,status:'outside-explicit-memory-ceiling',measured:false,reason:'Complete-header estimate exceeds configured policy ceiling; static policy nonexecution, not proven physical impossibility or measured failure',staticMemoryCeiling:m,artifactSha});continue;
+   }
    return output(false,cfg.eligible?'untested-supported-configuration':'temporarily-ineligible-configuration');
   }
   if(entry.status!=='failed')return output(false,'configuration-state-unverified');

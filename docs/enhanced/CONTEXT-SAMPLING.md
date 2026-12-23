@@ -99,3 +99,32 @@ artifacts separately rather than deleting unsafe or ambiguous paths.
 
 A study is not automatically enabled on running machines. Actual model
 capacity and best settings require guarded hardware evidence.
+
+### Static fit exclusions and exact managed aliases
+
+A model's complete GGUF header may yield a deterministic estimated footprint
+above the operator's current absolute memory ceiling even when the placement
+check reports insufficient live headroom first. Such a configuration is
+recorded as static **policy nonexecution**, not a measured model failure,
+verified physical impossibility, or permanent blacklist. The archived proof
+contains the current policy, configured ceiling, estimated total and
+uncalibrated scenario range, context and metadata source. The estimate's
+lower range may still fit; the current conservative policy nevertheless
+denies admission. Raising the cap or changing fit/launch settings requires
+a fresh plan; excluded configurations do not create completed or failed
+runtime attempts.
+
+Exact owned-model terminal retention may count those policy-excluded rows
+only with matching complete metadata, immutable public artifact descriptor
+and explicit current cap proof. At least one real guarded completed benchmark
+or an explicitly enabled all-failed retention policy with real terminal
+cleanup evidence is still required. Transient free-memory/reserve shortage,
+unknown/incomplete header, and missing ownership or runtime cleanup proof
+remain nonterminal. No placement guard is relaxed.
+
+If a managed downloaded file is rediscovered as a second local model, the
+local alias is suppressed only when an exact verified restored public
+counterpart points to the same canonical regular file (path, device/inode,
+size and modification timestamp). Different copies, symlinks and changed
+identity remain untouched. Suppressions are recorded in private cycle
+results; this is candidate deduplication, not file deletion.

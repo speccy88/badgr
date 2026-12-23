@@ -224,12 +224,32 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   if(acquired?.backoff&&!(acquired.manual&&acquired.force&&acquired.resumeBytes>0&&!acquired.resourceBackoff)){view.eligible=false;view.reason=acquired.resourceBackoff?'Owned artifact waiting for resource stabilization backoff':'Exact partial transfer waiting for normal backoff';}
   views.push(view);
  }
- const candidates=rankCandidates(views,{attempts:state.attempts,scope,benchmarkMode:settings.benchmarkMode,now:nowMs});
- const pendingTransfers=pendingAcquisitions(views);
+ // A restored verified public-owned descriptor is the sole identity of a
+ // managed download. Avoid scheduling a second local alias for the exact
+ // same regular file; never suppress unrelated/imported copies by name.
+ const suppressedManagedAliases=[],verifiedOwned=new Map();
+ for(const v of views)if(!v.installed&&v.acquired?.owned===true&&v.sha256){
+   const own=state.owned[v.sha256];if(own&&!own.deletedAt&&await exactOwnedArtifact(v.variant,own,managed))verifiedOwned.set(own.file,{view:v,own});
+ }
+ const filtered=[];
+ for(const v of views){
+   const local=v.installed&&v.variant?.source==='local'&&v.variant?.files?.length===1?v.variant.files[0]?.path:null;
+   let suppressed=false;
+   if(typeof local==='string'&&path.isAbsolute(local)){
+    try{const actual=await fsp.realpath(local),match=verifiedOwned.get(actual),st=await fsp.lstat(local);
+      if(match&&local===actual&&st.isFile()&&!st.isSymbolicLink()&&st.ino===match.own.ino&&st.dev===match.own.dev&&st.size===match.own.size&&st.mtimeMs===match.own.mtimeMs&&v.variant.weightBytes===match.own.size){
+       suppressedManagedAliases.push({localId:v.id,publicId:match.view.id,sha256:match.view.sha256,revision:match.view.variant.revision,bytes:match.own.size,identity:'exact-canonical-owned-file',ino:match.own.ino,dev:match.own.dev,mtimeMs:match.own.mtimeMs});suppressed=true;
+      }
+    }catch{/* Unverified or missing aliases retain ordinary review. */}
+   }
+   if(!suppressed)filtered.push(v);
+ }
+ const candidates=rankCandidates(filtered,{attempts:state.attempts,scope,benchmarkMode:settings.benchmarkMode,now:nowMs});
+ const pendingTransfers=pendingAcquisitions(filtered);
  prioritizeAcquisitions(candidates,freeBytes,pendingTransfers,settings.maxPendingDownloads);
  const hostLoad=hostLoadEvidence({state,store,hardware:h,runtime,scope,settings,scopeFor:archived=>scopeFor(archived,runtime,settings,ssdCache?.sha256),now:nowMs});
  const ranked=applyHostLoadRanking(candidates,hostLoad,settings.fitPolicy);
- return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates:ranked,hostLoad,acquisition:acquisitionSummary(pendingTransfers,freeBytes,settings.maxPendingDownloads),exploration:row?.payload.exploration??null,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
+ return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates:ranked,suppressedManagedAliases,hostLoad,acquisition:acquisitionSummary(pendingTransfers,freeBytes,settings.maxPendingDownloads),exploration:row?.payload.exploration??null,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
 }
 export async function previewAutomation({home,store,refresh=false,signal,deps={}}){
  if(!refresh)return preview({home,store,refresh,signal,deps});
@@ -342,7 +362,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   let failed=false,previewed=null,downloaded=0,dispatched=0,acquisitions=0,researchHelp=null;
   try{
    previewed=await preview({home,store,refresh:!manual||!store.list({kind:'catalog',limit:100}).some(r=>r.payload.automationCatalog===true),signal:deadline,persist:!dryRun,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force});
-   base.catalogId=previewed.catalogId;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;
+   base.catalogId=previewed.catalogId;base.suppressedManagedAliases=previewed.suppressedManagedAliases;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;
    let pendingTransfers=pendingAcquisitions(previewed.candidates);
    if(dryRun)return {...base,status:'preview',runtime:previewed.runtime,candidates:previewed.candidates,errors:previewed.errors};
    let candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
@@ -434,7 +454,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    // Reclaim eligible owned weights before evaluating the next disk-fit queue.
    if(await cleanTerminalOwned()){
     previewed=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force});
-    base.catalogId=previewed.catalogId;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;pendingTransfers=pendingAcquisitions(previewed.candidates);
+    base.catalogId=previewed.catalogId;base.suppressedManagedAliases=previewed.suppressedManagedAliases;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;pendingTransfers=pendingAcquisitions(previewed.candidates);
     // Local catalog entries were captured before the deletion. Do not
     // fingerprint a stale local alias of a just-deleted owned artifact.
     const deletedPaths=new Set(Object.values(s.owned).filter(x=>x.deletedAt).map(x=>x.file));

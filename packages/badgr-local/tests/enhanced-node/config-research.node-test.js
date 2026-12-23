@@ -91,3 +91,30 @@ test('legacy acquisition-only state is superseded only with exact pinned two-cyc
   assert.equal(assess({store:{...store,findLatestScheduledAutomation:k=>k===key?{...failRows[1],payload:{...failRows[1].payload,memorySafety:{cleanup:{attempted:true,confirmed:false}}}}:store.findLatestScheduledAutomation(k)}}).terminal,false);
  }finally{store.close();rmSync(home,{recursive:true,force:true});}
 });
+
+test('exact Psyonic-sized static capped-fit denials remain nonexecutions; sole runtime failure can exhaust opt-in group',async()=>{
+ const {assessTerminalResearchGroup}=await import('../../src/enhanced/config-research.js');
+ const sha='8abbda1dca50290b6450801bc761d09d05e81cce95476db7aa79dfe50b3cfae4';
+ const liveModel={source:'huggingface',repo:'DavidAU/Psyonic-Cetacean-Ultra-Quality-20b-GGUF-imatrix',revision:'b3cc04795e1c1d975f75ddb2ca2b43385d588654',complete:true,format:'gguf',weightBytes:4767108992,files:[{path:'fixture.gguf',sha256:sha,sizeBytes:4767108992}],shape:{architecture:'llama',layers:62,hiddenSize:5120,attentionHeads:40,kvHeads:40,keyHeadDim:null,valueHeadDim:null,contextLength:4096,vocabSize:32000,metadataSource:'gguf-header',metadataComplete:true}};
+ const liveHw={...hw,gpus:[{vendor:'nvidia',totalBytes:8589934592,freeBytes:8164212736,unified:false}],runtimes:{'llama.cpp-cuda':{available:true,version:'fixture build'}}};
+ const pref={...settings,maxResearchConfigs:4,fitPolicy:'maximum-capacity',contextTokens:2048,retention:'delete-after-test'};
+ const configs=planConfigurations({model:liveModel,hardware:liveHw,runtime,help,settings:pref});
+ assert.deepEqual(configs.map(c=>c.fit.requiredBytes),[8745210746,7526241146,8696058746,8745210746]);
+ assert.deepEqual(configs.map(c=>c.eligible),[false,true,false,false]);
+ assert.ok(configs[0].fit.staticMemoryCeiling?.estimatedRange.lowerBytes<8589934592);
+ assert.equal(configs[0].fit.staticMemoryCeiling.physicalImpossibilityProven,false);
+ const q=configs[1],baseScope='exact-scope',key=researchArtifactKey(configurationScope(baseScope,{binary:pref.binary,version:'fixture build',fitPolicy:pref.fitPolicy,configuration:q}),sha);
+ const payload={automationIdentity:key,artifactId:'sha256:'+sha,completed:false,stage:'load',memorySafety:{breach:{code:'global-swap'},cleanup:{attempted:true,confirmed:true}}};
+ const lifecycle={id:'failure',payload};
+ const store={findCompletedAutomation:()=>null,findLatestScheduledAutomation:k=>k===key?lifecycle:null,listScheduledAutomation:k=>k===key?[lifecycle]:[],get:()=>null};
+ const attempts={[key]:{sha256:sha,scope:'cfg',workloadScope:baseScope,status:'failed',attempt:2,configuration:q}};
+ const assess=(over={})=>assessTerminalResearchGroup({configurations:configs,planVerified:true,baseScope,artifactSha:sha,settings:pref,hardware:liveHw,runtime,attempts,store,allowTerminalFailures:true,ownedDescriptor:liveModel,...over});
+ const result=assess();
+ assert.equal(result.terminal,true);assert.equal(result.guardedCompleted,0);assert.equal(result.failureEvidence.length,1);assert.equal(result.configurations.filter(c=>c.status==='outside-explicit-memory-ceiling'&&c.measured===false).length,3);
+ assert.equal(assess({allowTerminalFailures:false}).terminal,false);
+ assert.equal(assess({ownedDescriptor:{...liveModel,revision:'unknown'}}).terminal,false);
+ assert.equal(assess({configurations:configs.map(c=>({...c,fit:{...c.fit,staticMemoryCeiling:null}}))}).terminal,false);
+ const underCap={...pref,maxMemoryGiB:9};assert.equal(assess({settings:underCap}).terminal,false);
+ const dynamic=planConfigurations({model:liveModel,hardware:{...liveHw,gpus:[{vendor:'nvidia',totalBytes:8589934592,freeBytes:7000000000,unified:false}]},runtime,help,settings:pref});assert.equal(dynamic[1].eligible,false);assert.equal(dynamic[1].fit.staticMemoryCeiling,undefined);
+ const unknown=planConfigurations({model:{...liveModel,shape:{...liveModel.shape,metadataComplete:false}},hardware:liveHw,runtime,help,settings:pref});assert.ok(unknown.every(x=>!x.fit.staticMemoryCeiling));
+});
