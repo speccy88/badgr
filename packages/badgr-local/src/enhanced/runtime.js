@@ -1,4 +1,6 @@
-import {parseLlamaDevices} from './hardware.js';
+import {parseLlamaDevices,parseLlamaVersion} from './hardware.js';
+import {validateEngineProfile,installedEngineCapabilities,strictCudaDeviceArgs,strictCudaResidency} from './engine-profile.js';
+import {prepareSsdOptimization} from './ssd-optimization.js';
 /**
  * Badgr enhanced local inference runtime interface.
  * Standalone adapters never download weights, execute repository code, or
@@ -375,13 +377,20 @@ export class ManagedServerBackend extends OpenAIBackend {
     this.model=this.requestedModel;
     this.child=null;this.logs='';this.help=null;this.residency='unknown';
     this.acceleration=options.acceleration??'auto';this.devices=null;this.exitHook=null;
+    try{const profile=validateEngineProfile(this.kind,options.engineProfile,options.optimization,{managed:true});this.engine=profile.engine;this.optimization=profile.optimization;}catch(e){fail('invalid_config',e.message);}
+    this.strictGpu=options.strictGpu===true;
+    if(options.strictGpu!==undefined&&typeof options.strictGpu!=='boolean'||this.strictGpu&&this.acceleration!=='cuda')fail('invalid_config','Strict GPU proof is supported only for the explicit CUDA adapter');
+    if(this.strictGpu&&process.platform==='win32')fail('unsupported_runtime','Strict CUDA cannot verify driver-controlled system memory fallback on Windows');
+    this.engineVersion=undefined;this.optimizationStage=null;this.lastOptimization=null;
+    this.onChildSpawn=typeof options.onChildSpawn==='function'?options.onChildSpawn:null;
   }
   async probe() {
     this.help??=await inspectExecutable(this.binary,{execImpl:this.execImpl});
     if(this.kind!=='mlx'&&this.devices===null&&hasFlag(this.help,'--list-devices')){
       try{const r=await this.execImpl(this.binary,['--list-devices'],{timeout:8000,maxBuffer:256000});this.devices=String(r.stdout??'')+'\n'+String(r.stderr??'');}catch{this.devices='';}
     }
-    return {kind:this.kind,reachable:true,managed:true,models:this.child?[this.model]:[],tunable:supportedLaunchKnobs(this.kind,this.help),toolCalls:'protocol-supported, model-specific',runtimeResidency:this.residency,accelerationRequested:this.acceleration,deviceListReported:this.devices!==null&&this.devices.length>0};
+    if(this.engineVersion===undefined){try{const r=await this.execImpl(this.binary,['--version'],{timeout:5000,maxBuffer:256000});this.engineVersion=this.kind==='mlx'?String(r.stdout??'').trim().slice(0,180)||null:parseLlamaVersion(String(r.stdout??'')+'\n'+String(r.stderr??''));}catch{this.engineVersion=null;}}
+    return {engine:installedEngineCapabilities({...this.engine,version:this.engineVersion},this.help),strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??this.lastOptimization,kind:this.kind,reachable:true,managed:true,models:this.child?[this.model]:[],tunable:supportedLaunchKnobs(this.kind,this.help),toolCalls:'protocol-supported, model-specific',runtimeResidency:this.residency,accelerationRequested:this.acceleration,deviceListReported:this.devices!==null&&this.devices.length>0};
   }
   async load(model=this.requestedModel,config=this.launchConfig,{signal}={}) {
     if(!this.modelPath||!path.isAbsolute(this.modelPath)) fail('invalid_config','Managed runtimes require an absolute local modelPath; no remote repository is permitted.');
@@ -397,6 +406,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     await this.probe();
     if(signal?.aborted)fail('cancelled','Runtime launch cancelled.');
     config={...this.launchConfig,...config};
+    let strictArgs=[];
     if(this.kind!=='mlx'){
       const a=this.acceleration;
       if(!['auto','cpu','cuda','metal','vulkan','rocm'].includes(a))fail('unsupported_parameter','Unknown acceleration target.');
@@ -408,6 +418,7 @@ export class ManagedServerBackend extends OpenAIBackend {
         const detected=parseLlamaDevices(this.devices);
         if(detected?.[a]!==true)fail('unsupported_runtime','Requested acceleration not reported by installed binary --list-devices: '+a);
         if(config.gpuLayers===0)fail('invalid_config','GPU acceleration requested with zero GPU layers.');
+        if(this.strictGpu){try{strictArgs=strictCudaDeviceArgs(this.help,this.devices,config);}catch(e){fail('unsupported_runtime',e.message);}if(config.gpuLayers===undefined)config.gpuLayers=999;}
       }
     }
     const knobs=buildLaunchArgs(this.kind,this.help,config);
@@ -434,20 +445,38 @@ export class ManagedServerBackend extends OpenAIBackend {
         args.push(f,'4096');
       }
       if(this.acceleration==='cpu')args.push('--device','none','--no-kv-offload','--no-op-offload');
+      if(this.strictGpu)args.push(...strictArgs);
+      if(hasFlag(this.help,'--offline'))args.push('--offline');
       args.push(...knobs);this.authHeaders={authorization:'Bearer '+key};
     }
-    const start=performance.now();
-    this.child=this.spawnImpl(this.binary,args,{stdio:['ignore','pipe','pipe'],windowsHide:true,env:this.kind==='mlx'?{...process.env,HF_HUB_OFFLINE:'1',TRANSFORMERS_OFFLINE:'1'}:process.env});
+    this.lastOptimization=null;
+    if(this.optimization.mode!=='none'){
+      try{this.optimizationStage=await prepareSsdOptimization(this.optimization,installedEngineCapabilities(this.engine,this.help),{execImpl:this.execImpl});args.push(...this.optimizationStage.args);}
+      catch(e){fail('unsupported_parameter',e.message);}
+    }
+    const start=performance.now(),binary=this.binary.includes('/')&&!path.isAbsolute(this.binary)?path.resolve(this.binary):this.binary;
+    const launch=this.optimizationStage?.wrap(binary,args)??{binary,args};
+    // Managed launch configuration cannot be silently overridden by inherited runtime argument variables.
+    const environment={...process.env};
+    for(const key of Object.keys(environment))if(/^LLAMA_ARG_/i.test(key)||key==='GGML_CUDA_ENABLE_UNIFIED_MEMORY')delete environment[key];
+    if(this.kind==='mlx'){environment.HF_HUB_OFFLINE='1';environment.TRANSFORMERS_OFFLINE='1';}
+    try{this.child=this.spawnImpl(launch.binary,launch.args,{stdio:['ignore','pipe','pipe'],windowsHide:true,env:environment,...(this.optimizationStage?{cwd:this.optimizationStage.cwd}:{})});}
+    catch(e){await this.unload();throw e;}
     const child=this.child;
     this.exitHook=()=>{try{child.kill('SIGKILL');}catch{}};process.once('exit',this.exitHook);
     let spawnError=false;
     child.once('error',()=>{spawnError=true;});
-    const append=c=>{this.logs=(this.logs+String(c)).slice(-256000);this.residency=parseResidency(this.logs);if(this.acceleration==='cpu'&&this.residency==='cpu-weights-reported')this.residency='cpu-configured-weights-reported';};
+    const append=c=>{this.logs=(this.logs+String(c)).slice(-256000);const reported=parseResidency(this.logs);if(reported!=='unknown'||!this.strictGpu)this.residency=reported;if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected')this.residency='unsafe-host-fallback';if(this.acceleration==='cpu'&&this.residency==='cpu-weights-reported')this.residency='cpu-configured-weights-reported';};
     child.stdout?.on('data',append); child.stderr?.on('data',append);
     try{
+      this.onChildSpawn?.(child);
+      this.optimizationStage?.startMonitor(()=>{try{child.kill('SIGKILL');}catch{}});
+
       while(performance.now()-start<this.startTimeoutMs){
         if(signal?.aborted)fail('cancelled','Runtime launch cancelled.');
+        if(this.optimizationStage?.alarm())fail('resource_limit',this.optimizationStage.alarm());
         if(spawnError||child.exitCode!==null||child.signalCode!==null)fail('launch_failed','Managed runtime exited before readiness.');
+        if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected')fail('unsafe_residency',strictCudaResidency(this.logs).reason);
         try{
           const list=await OpenAIBackend.prototype.probe.call(this);
           if((list.models.length||this.kind==='mlx') && !spawnError && child.exitCode===null){
@@ -457,19 +486,20 @@ export class ManagedServerBackend extends OpenAIBackend {
             else if(list.models.includes(model))this.model=model;
             else if(list.models.length===1)this.model=list.models[0];
             else fail('protocol_error','Owned server returned an ambiguous model list.');
-            // Never mark a lone GPU as fully offloaded without explicit log evidence.
+            // Strict CUDA requires actual full layer and model/KV allocation evidence.
+            if(this.strictGpu){const proof=strictCudaResidency(this.logs);if(proof.state==='rejected')fail('unsafe_residency',proof.reason);if(proof.state!=='verified'){await sleep(250);continue;}this.residency='gpu-reported-full';}
             this.owner=this;
-            return {managed:true,loadMs:performance.now()-start,residency:this.residency,model:this.model,config:{...config},command:{binary:this.binary,args:args.map((v,i)=>args[i-1]==='--api-key'?'<runtime-generated-key>':v)}};
+            return {engine:{...this.engine,version:this.engineVersion},strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??null,managed:true,loadMs:performance.now()-start,residency:this.residency,model:this.model,config:{...config},command:{binary:this.binary,args:args.map((v,i)=>args[i-1]==='--api-key'?'<runtime-generated-key>':v)}};
           }
-        }catch(e){if(e.code==='launch_failed')throw e;}
+        }catch(e){if(['launch_failed','unsafe_residency','resource_limit'].includes(e.code))throw e;}
         await sleep(250);
       }
-      fail('timeout','Managed runtime did not become ready within the startup budget.');
+      fail('timeout',this.strictGpu?'Strict CUDA readiness could not establish complete GPU layer/model/KV evidence within the startup budget.':'Managed runtime did not become ready within the startup budget.');
     }catch(e){await this.unload();throw e;}
   }
-  async unload(){const c=this.child;await stopChild(c);this.child=null;this.owner=null;if(this.exitHook){process.removeListener('exit',this.exitHook);this.exitHook=null;}return {ok:true};}
-  async stats(){return {residency:this.residency,pid:this.child?.pid??null,loaded:!!this.child,source:'llama.cpp startup logs when available'};}
-  async generate(req){if(!this.child||this.child.exitCode!==null)fail('not_loaded','Managed runtime must be loaded first.');return super.generate(req);}
+  async unload(){const c=this.child;await stopChild(c);this.child=null;this.owner=null;if(this.exitHook){process.removeListener('exit',this.exitHook);this.exitHook=null;}if(this.optimizationStage){this.lastOptimization=await this.optimizationStage.close();if(c?.signalCode==='SIGXFSZ'||(c?.exitCode!==null&&c?.exitCode!==undefined&&c.exitCode!==0))this.lastOptimization={...this.lastOptimization,valid:false,reason:'Owned optimization process exited abnormally; cache save not confirmed'};this.optimizationStage=null;}return {ok:this.lastOptimization?.valid!==false,optimization:this.lastOptimization};}
+  async stats(){return {residency:this.residency,pid:this.child?.pid??null,loaded:!!this.child,strictGpu:this.strictGpu,engine:{...this.engine,version:this.engineVersion},optimization:this.optimizationStage?.info()??this.lastOptimization,source:'llama.cpp startup logs when available'};}
+  async generate(req){if(!this.child||this.child.exitCode!==null)fail('not_loaded','Managed runtime must be loaded first.');if(this.optimizationStage?.alarm())fail('resource_limit',this.optimizationStage.alarm());if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected'){await this.unload();fail('unsafe_residency','Host residency or fallback reported during strict CUDA generation');}return super.generate(req);}
 }
 
 /** Wrap upstream Badgr LlamaCppRuntime without changing its existing workflow. */
@@ -501,6 +531,9 @@ export class UpstreamLlamaBackend extends OpenAIBackend {
 }
 export function createBackend(options={}){
   const {kind='openai'}=options;
+  if(typeof kind!=='string')fail('invalid_config','Backend kind must be a registered string');
+  try{validateEngineProfile(kind,options.engineProfile,options.optimization,{managed:!!options.modelPath&&!options.runtime&&(kind.startsWith('llama.cpp')||kind==='mlx')});}catch(e){fail('invalid_config',e.message);}
+  if(options.strictGpu===true&&(!options.modelPath||options.runtime||!(kind==='llama.cpp-cuda'||kind==='llama.cpp'&&options.acceleration==='cuda')))fail('invalid_config','Strict GPU verification requires an owned CUDA executable');
   if(kind==='ollama')return new OllamaBackend(options);
   if(kind==='llama.cpp'&&options.runtime)return new UpstreamLlamaBackend(options);
   if(['llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal','llama.cpp-vulkan','llama.cpp-rocm'].includes(kind))return createBackend({...options,kind:'llama.cpp',acceleration:kind.split('-').at(-1)});
