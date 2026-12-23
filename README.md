@@ -128,6 +128,8 @@ node packages/badgr-local/bin/badgr-local.js enhance automation-summary
 node packages/badgr-local/bin/badgr-local.js enhance automation-watch
 ```
 
+Set a separate inference memory ceiling using the UI or `enhance automation-config --max-memory-gib 8`. The guarded owned runner preserves system headroom; for discrete NVIDIA cards it requires full GPU placement. Optional disk-backed lookup caches require explicit opt-in, their own size budget and verified engine support. This is not permission to fall back to CPU RAM or OS swap. Read [memory and SSD safeguards](docs/enhanced/AUTOMATION.md#memory-ceilings-and-disk-assisted-optimization) before enabling them.
+
 To select an individual candidate from discovery, use `automation-run --model EXACT_CATALOG_ID`. A forced cycle bypasses the time window, not duplicate detection. Select agent quality (requires an isolated sandbox) or inference-only speed with `--benchmark-mode inference`; scores and retention rankings are scoped separately. The CLI emits structured result summaries for agents, including status, archived measurements and any blockers; an agent can run a cycle and return those verified results rather than inventing scores. A cron job can invoke the run command hourly, and the saved cadence controls whether new discovery and tests are due. Choose an appropriate absolute executable/check-out path and keep logs private:
 
 ```cron

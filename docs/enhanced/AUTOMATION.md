@@ -32,6 +32,20 @@ Downloading new weights is explicit opt-in: `--allow-downloads true --max-model-
 
 Choose `--fit-policy safe-fit` (default) or `--fit-policy maximum-capacity` in the UI, TUI or CLI. Safe fit uses conservative weight overhead and reserves at least 2 GiB host RAM and 768 MiB dedicated GPU memory. Maximum capacity uses architecture-aware weights, KV cache, and overhead rather than the conservative coarse bound; retains at least 1 GiB host RAM and 256 MiB dedicated GPU memory; requires complete enough architecture/native context, vocabulary and attention metadata; and rechecks the actual GGUF before launch and memory reserves during the run. Both retain thermal, AC, disk, busy-GPU, time and owned-process checks; a failed load creates an archived failure, not an inflated score. Maximum capacity is not a claim of globally best quality or an automatic hybrid/offload implementation. Adjust explicit min/max-model-size and download budgets for your hardware; the same measured model/config identity remains deduplicated when the fit preference changes.
 
+## Memory ceilings and disk-assisted optimization
+
+The automatic runner has a separate inference memory preference, `--max-memory-gib 8` (default 8 GiB = 8 × 2³⁰ bytes; adjustable in the web and terminal settings). It is not the same as the maximum *file* size or download limit. Both fit policies obey the lower of the configured ceiling and detected available memory after reserves. On a discrete NVIDIA GPU the ceiling applies to dedicated GPU usage, with an independent host RAM reserve; CPU fallback/hybrid inference is not a way to exceed the GPU capacity. On a unified-memory system the ceiling applies to the owned runtime's measured process footprint, while retaining system memory headroom. The monitor must fail closed rather than assuming missing measurements mean zero. A watchdog is a protective polling mechanism, not a kernel-enforced allocation quota: a single instantaneous allocation or driver fault can still escape sampling. Never deliberately provoke a real out-of-memory condition to test it.
+
+A separate opt-in allows an explicitly chosen existing static n-gram cache file. This is a speculative-decoding lookup cache stored on disk; it is **not** SSD-backed GPU memory, OS swap, model-weight streaming, or a guarantee that a larger model will fit. It can require RAM when loaded. The user selects a maximum cache size; the cache is fingerprinted for a distinct benchmark identity and the engine must report compatible options. Leave SSD mode off unless the engine and cache are compatible. Badgr must not modify OS swap, memory settings, drivers, or other services.
+
+```sh
+badgr-local enhance automation-config --max-memory-gib 8 --ssd-mode off
+# Optional: explicitly select and allow a compatible local static lookup cache
+badgr-local enhance automation-config --max-memory-gib 8 --ssd-cache-path /absolute/path/to/cache --max-ssd-gib 0.25 --ssd-mode ngram-cache
+```
+
+The existing `--binary` preference permits compatible installed llama-server implementations; an engine's supported launch features must be checked before execution. Other engine families need separately validated adapters and memory/storage telemetry. Existing borrowed endpoints and manual native benchmarks do not automatically acquire the same safety guarantees as the owned automation runner.
+
 ## Two distinct benchmark modes
 
 - **agent** (default): controlled local inference plus four versioned quick agent cases. Requires verified rootless Podman/cgroup v2 isolation and an existing trusted Python image. Automatic image selection looks for installed Python 3.11–3.13 tags; choose an explicit image if needed. No host code execution fallback. Best means highest strict success rate, then useful tasks per minute in the same scope.
@@ -41,7 +55,7 @@ Both modes use the guarded owned llama-server process, bounded runtime, thermal/
 
 ## Deduplication, retention and history
 
-Full artifact SHA-256 plus machine, runtime version, context, benchmark mode and profile define an attempt's identity. Known completed archive evidence is reused; local files are hashed before execution, and a downloaded artifact is compared using the immutable publisher digest before acquisition. Changed artifacts or genuinely changed benchmark scopes can be measured separately. Completed identities are not replayed by a force run, even after owned model removal. Incomplete attempts use bounded backoff; raw lifecycle/attempt reports remain in SQLite.
+Full artifact SHA-256 plus machine, runtime version, context, benchmark mode and profile define an attempt's identity. Opted-in cache configurations add the cache content SHA and disk ceiling to the identity. Known completed archive evidence is reused; local files are hashed before execution, and a downloaded artifact is compared using the immutable publisher digest before acquisition. Changed artifacts or genuinely changed benchmark scopes can be measured separately. Completed identities are not replayed by a force run, even after owned model removal. Incomplete attempts use bounded backoff; raw lifecycle/attempt reports remain in SQLite.
 
 - **keep-all** retains managed weights.
 - **delete-after-test** deletes only a file newly acquired and owned by this automation system, after complete benchmark execution and cleanup. Never removes pre-existing or user-managed files.
