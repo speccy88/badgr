@@ -451,7 +451,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     }
     this.lastOptimization=null;
     if(this.optimization.mode!=='none'){
-      try{this.optimizationStage=await prepareSsdOptimization(this.optimization,installedEngineCapabilities(this.engine,this.help),{execImpl:this.execImpl});args.push(...this.optimizationStage.args);}
+      try{this.optimizationStage=await prepareSsdOptimization(this.optimization,installedEngineCapabilities({...this.engine,version:this.engineVersion},this.help),{execImpl:this.execImpl});args.push(...this.optimizationStage.args);}
       catch(e){fail('unsupported_parameter',e.message);}
     }
     const start=performance.now(),binary=this.binary.includes('/')&&!path.isAbsolute(this.binary)?path.resolve(this.binary):this.binary;

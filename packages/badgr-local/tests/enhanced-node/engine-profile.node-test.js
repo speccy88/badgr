@@ -50,11 +50,11 @@ test('static cache copies exact source SHA into bounded owned directory, never m
 }));
 test('dynamic write cap is enforced by real process-local POSIX limit, stage removed afterward',{skip:!pythonAvailable||process.platform==='win32'},()=>scratch(async root=>{
  const stage=await prepareSsdOptimization({mode:'ngram-cache',directory:path.join(root,'ssd'),maxBytes:4096},capabilities);
- const target=stage.args.at(-1),wrapped=stage.wrap(process.execPath,['-e','require("fs").writeFileSync(process.argv[1],Buffer.alloc(8192))',target]);
+ const target=stage.args.at(-1);assert.equal((await fs.stat(target)).size,0);assert.equal(stage.info().persistenceObserved,false);const wrapped=stage.wrap(process.execPath,['-e','require("fs").writeFileSync(process.argv[1],Buffer.alloc(8192))',target]);
  const child=spawnSync(wrapped.binary,wrapped.args,{cwd:stage.cwd,stdio:'ignore'});
  assert.notEqual(child.status,0);assert.ok((await fs.stat(target)).size<=4096);
  assert.equal((await stage.sample()).hardFileCap,true);
- assert.equal((await stage.close()).cleaned,true);assert.deepEqual(await fs.readdir(path.join(root,'ssd')),[]);
+ const result=await stage.close();assert.equal(result.cleaned,true);assert.equal(result.persistenceObserved,true);assert.equal(result.persistedBytes,4096);assert.deepEqual(await fs.readdir(path.join(root,'ssd')),[]);
 }));
 test('strict managed runtime fails on partial/spilled readiness and verifies valid fixture process; no data claims',{skip:process.platform==='win32'},()=>scratch(async root=>{
  for(const model of ['partial','spill']){
@@ -69,4 +69,21 @@ test('strict managed runtime fails on partial/spilled readiness and verifies val
   const u=await backend.unload();assert.equal(u.ok,true);assert.equal(u.optimization.cleaned,true);assert.deepEqual(await fs.readdir(path.join(root,'ssd')),[]);
   assert.equal(await fs.readFile(input,'utf8'),'synthetic bytes');
  }finally{await backend.unload();}
+}));
+
+test('known build 8680 refuses dynamic persistence, but static cache remains independent',()=>scratch(async root=>{
+ const old={...capabilities,version:'8680 (15f786e65)'};
+ const target=path.join(root,'ssd');
+ await assert.rejects(prepareSsdOptimization({mode:'ngram-cache',directory:target,maxBytes:4096},old),/does not implement dynamic n-gram persistence/);
+ await assert.rejects(fs.stat(target),/ENOENT/);
+ const source=path.join(root,'static.cache');await fs.writeFile(source,'fictional cache input');
+ const stage=await prepareSsdOptimization({mode:'ngram-cache',directory:target,maxBytes:4096,staticCachePath:source},old);
+ assert.equal(stage.args.includes('--lookup-cache-static'),true);
+ assert.equal(stage.args.includes('--lookup-cache-dynamic'),false);
+ const final=await stage.close();assert.equal(final.cleaned,true);assert.equal(final.persistenceObserved,null);
+}));
+test('empty cold cache format is initialized but zero written bytes cannot claim actual persistence',{skip:!pythonAvailable||process.platform==='win32'},()=>scratch(async root=>{
+ const stage=await prepareSsdOptimization({mode:'ngram-cache',directory:path.join(root,'ssd'),maxBytes:4096},capabilities);
+ const target=stage.args.at(-1);assert.equal((await fs.stat(target)).size,0);
+ const final=await stage.close();assert.equal(final.cleaned,true);assert.equal(final.persistedBytes,0);assert.equal(final.persistenceObserved,false);assert.match(final.persistenceReason,/not demonstrated/);
 }));

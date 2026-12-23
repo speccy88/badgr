@@ -45,6 +45,11 @@ export async function prepareSsdOptimization(options,capabilities,{execImpl=exec
  const support=capabilities?.optimizations?.ngramCache;
  if(staticMode?!support?.static:!support?.dynamic)throw Error('Installed engine does not advertise requested ngram-cache flags');
  if(!staticMode){
+  // Pinned llama.cpp 15f786e65 (build 8680) aborts on an absent lookup file and
+  // explicitly disables both save flags. A valid empty file cannot manufacture
+  // missing persistence support. Static-only lookup has an independent path.
+  const version=String(capabilities?.version??'');
+  if(/(?:^|\s)8680(?:\s|$)|15f786e/i.test(version))throw Error('Installed llama.cpp build 8680 (15f786e65) does not implement dynamic n-gram persistence; select static lookup or no optimization');
   if(process.platform==='win32')throw Error('Dynamic n-gram cache requires a verified POSIX per-file byte cap; unsupported on Windows');
   try{const r=await execImpl('python3',['-I','-S','-c','import resource; assert hasattr(resource, "RLIMIT_FSIZE"); print("bounded-file")'],{timeout:5000,maxBuffer:4096});if(!String(r.stdout??'').includes('bounded-file'))throw Error('Cap probe did not return expected evidence');}
   catch{throw Error('Dynamic n-gram cache requires installed python3 with resource.RLIMIT_FSIZE; no automatic installation');}
@@ -56,17 +61,26 @@ export async function prepareSsdOptimization(options,capabilities,{execImpl=exec
  let dir,identity;try{if((await fs.readdir(root)).some(n=>n.startsWith('.badgr-owned-')))throw Error('An earlier owned stage remains; inspect it before retrying');dir=await fs.mkdtemp(path.join(root,'.badgr-owned-'));identity=await fs.lstat(dir);}catch(e){await lock.close();await fs.unlink(lockPath).catch(()=>{});throw e;}
  const filename=staticMode?'static.ngram':'dynamic.ngram',target=path.join(dir,filename);
  let source=null,peak=0,last=null,closed=false,alarm=null,timer=null,inFlight=null;
- try{if(staticMode){source=await copyStatic(options.staticCachePath,target,max);if(options.staticSha256&&source.sha256!==options.staticSha256.toLowerCase())throw Error('Static cache SHA-256 mismatch');}}
+ try{
+  if(staticMode){source=await copyStatic(options.staticCachePath,target,max);if(options.staticSha256&&source.sha256!==options.staticSha256.toLowerCase())throw Error('Static cache SHA-256 mismatch');}
+  else{
+   // common_ngram_cache_save writes one raw record per map entry with no header;
+   // load accepts EOF after zero complete records. An exclusive, zero-byte
+   // regular file is the canonical serialized empty map, not an invented sentinel.
+   const empty=await fs.open(target,'wx',0o600);try{await empty.sync();}finally{await empty.close();}
+  }
+ }
  catch(e){await fs.rm(dir,{recursive:true,force:true});await lock.close();await fs.unlink(lockPath).catch(()=>{});throw e;}
  const sample=async()=>{
   if(closed)return last;
   if(await fs.realpath(dir)!==dir||!inside(root,dir))throw Error('Owned optimization directory changed');
   const names=await fs.readdir(dir);if(names.some(n=>n!==filename))throw Error('Unexpected output in bounded optimization stage');
+  if(!names.includes(filename))throw Error('Expected owned n-gram cache file missing');
   let bytes=0;
   if(names.includes(filename)){const st=await fs.lstat(target);if(!st.isFile()||st.isSymbolicLink())throw Error('Optimization cache changed into nonregular file');bytes=st.size;}
   const free=await freeBytes(root);
   peak=Math.max(peak,bytes);
-  last={mode:staticMode?'ssd-sourced-static-ngram':'cold-dynamic-ngram-persistence',maxBytes:max,bytes,peakBytes:peak,freeBytes:free,sourceSha256:source?.sha256??null,cacheInputBytes:source?.size??0,hardFileCap:!staticMode,ramResidentLookup:true,retained:false,valid:true};
+  last={mode:staticMode?'ssd-sourced-static-ngram':'cold-dynamic-ngram-persistence',maxBytes:max,bytes,peakBytes:peak,freeBytes:free,sourceSha256:source?.sha256??null,cacheInputBytes:source?.size??0,hardFileCap:!staticMode,ramResidentLookup:true,retained:false,valid:true,persistedBytes:staticMode?null:bytes,persistenceObserved:staticMode?null:bytes>0};
   if(bytes>max||free<reserve){last.valid=false;throw Error('SSD optimization byte cap or free-space reserve crossed');}
   return last;
  };
@@ -78,7 +92,7 @@ export async function prepareSsdOptimization(options,capabilities,{execImpl=exec
   const st=await fs.lstat(dir).catch(()=>null);
   let cleaned=false;try{if(st?.isDirectory()&&!st.isSymbolicLink()&&st.ino===identity.ino&&st.dev===identity.dev&&await fs.realpath(dir)===dir&&inside(root,dir)){await fs.rm(dir,{recursive:true,force:true});cleaned=true;}else alarm??='Owned cache directory changed; preserved for inspection';}catch(e){alarm??='Failed to remove owned cache stage';}
   await lock.close().catch(()=>{});if(cleaned)await fs.unlink(lockPath).catch(()=>{});
-  return {...last,valid:!alarm&&cleaned,reason:alarm,cleaned};};
+  last={...last,valid:!alarm&&cleaned,reason:alarm,cleaned,...(!staticMode?{persistenceObserved:!!last?.persistedBytes,persistenceReason:last?.persistedBytes?'Nonempty cache file observed after process shutdown':'No dynamic cache bytes were persisted; SSD persistence was not demonstrated'}:{})};return last;};
  try{await sample();}catch(e){await close();throw e;}
  return {args:['--spec-type','ngram-cache',staticMode?'--lookup-cache-static':'--lookup-cache-dynamic',target],
   wrap(binary,args){return staticMode?{binary,args}:{binary:'python3',args:['-I','-S','-c',WRAPPER,String(max),binary,...args]};},
