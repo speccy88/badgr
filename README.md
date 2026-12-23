@@ -195,4 +195,4 @@ Apache-2.0; see [LICENSE](LICENSE). This is an independent fork of the original 
 
 ## Community benchmark leaderboard
 
-The community benchmark registry lists measured hardware profiles and reviewed benchmark summaries across models, quantizations, runtime builds and matched workload protocols. Contribute a sanitized JSON summary by pull request using the [contribution guide](public-leaderboard/CONTRIBUTING.md). The static site can be deployed through the GitHub Pages Actions workflow; the live URL will be linked after deployment is verified.
+The community benchmark registry lists measured hardware profiles and reviewed benchmark summaries across models, quantizations, runtime builds and matched workload protocols. Contribute a sanitized JSON summary by pull request using the [contribution guide](public-leaderboard/CONTRIBUTING.md). Explore the live [Badgr Community Benchmark Leaderboard](https://speccy88.github.io/badgr/). The GitHub Pages Actions workflow validates and publishes contributions merged into `main`.
