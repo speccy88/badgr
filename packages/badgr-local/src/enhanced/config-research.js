@@ -81,7 +81,7 @@ function legacyBaselineMatch(entry,configuration,store,settings,runtime){
 /** For an immutable artifact, completed attempts are never retried. Research also
  * avoids failed identical configuration work automatically; explicitly interrupted
  * manual resume is still independently checked at acquisition by automation. */
-export function selectConfiguration({configurations,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,manual=false,force=false}={}){
+export function selectConfiguration({configurations,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,manual=false,force=false,verifiedResume=false,now=Date.now()}={}){
  if(!Array.isArray(configurations))return null;
  const options=configurations.filter(c=>c.eligible);
  const research=settings.researchMode==='balanced';
@@ -92,7 +92,7 @@ export function selectConfiguration({configurations,baseScope,artifactSha,settin
   const entry=attempts[key];
   if(entry?.status==='completed'||store?.findCompletedAutomation?.(key))continue;
   if(research&&configuration.baseline&&legacyBaselineMatch(attempts[researchArtifactKey(baseScope,artifactSha)],configuration,store,settings,runtime))continue;
-  if(research&&entry&&!(manual&&force&&entry.status==='failed'&&/cancel|timeout|interrupt|network|stream|transient/i.test(entry.reason??'')))continue;
+  if(research&&entry&&!(entry.status==='failed'&&/cancel|timeout|interrupt|network|stream|transient/i.test(entry.reason??'')&&verifiedResume&&(manual&&force||!entry.retryAt||Date.parse(entry.retryAt)<=now)))continue;
   return {configuration,scope,key};
  }
  return null;

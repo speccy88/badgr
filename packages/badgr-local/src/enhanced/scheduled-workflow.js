@@ -1,3 +1,4 @@
+import {buildOpenEndedCases,generateSyntheticAnswer,judgeSyntheticAnswer} from './ai-eval.js';
 import {childEnvironment} from './child-environment.js';
 // Actual opt-in local scheduled benchmark workflow. SPDX-License-Identifier: Apache-2.0
 import os from 'node:os';
@@ -52,7 +53,8 @@ function candidate(c){
  return {id:c.id,key,artifactId,sha256,modelPath:c.modelPath,modelName:c.modelName,backend:options};
 }
 function settings(config){
- const l=config.limits??{},p=config.promotion??{},b=config.benchmark??{};
+ const l=config.limits??{},p=config.promotion??{},b=config.benchmark??{},j=config.aiJudge??{};
+ if(j.enabled===true&&(typeof j.model!=='string'||!/^gpt-[A-Za-z0-9._-]{1,80}$/.test(j.model)))throw Error('Invalid optional AI judge model');
  const fitPolicy=config.fitPolicy??'safe-fit',reserves=fitReserves(fitPolicy,{minRamBytes:l.minRamBytes,minVramBytes:l.minVramBytes});
  return {
   maxModelBytes:number(l.maxModelBytes,16*GIB,1024,512*GIB,'maxModelBytes'),
@@ -75,6 +77,7 @@ function settings(config){
   minQuickCorrectPerMinute:number(p.minQuickCorrectPerMinute,1,0,10000,'minQuickCorrectPerMinute'),
   maxStandardCases:integer(p.maxStandardCases,12,1,48,'maxStandardCases'),
   minRemainingMs:integer(p.minRemainingMs,60000,1000,3600000,'minRemainingMs'),
+  aiJudge:j.enabled===true,aiJudgeModel:j.model??'gpt-6.3-astra',aiJudgeCases:integer(j.cases,1,1,2,'aiJudgeCases'),
  };
 }
 function inside(root,file){const r=path.relative(root,file);return r!==''&&!r.startsWith('..'+path.sep)&&r!=='..'&&!path.isAbsolute(r)}
@@ -218,7 +221,7 @@ function normalizedPlan(plan,candidates){
  * is an owned private runtime and raw result records remain in the configured private store. */
 export async function runScheduledWorkflow({config={},home,store,signal,dryRun=true,
  backendFactory=createBackend,suite=runSuite,perf=benchmarkBackend,preflight=preflightDefault,thermal=thermalDefault,
- sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now}={}){
+ sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer}={}){
  if(!home||typeof home!=='string')throw Error('Private home required');
  // Preserve original preview interface (no backend mutation and no model access).
  if(dryRun&&config.plan&&(!config.candidates||config.candidates.length===0))return runScheduled({plan:config.plan,profile:config.profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
@@ -322,6 +325,27 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
      const standard=await runAgent(level,cases);
      promotion=standard.results.length===cases.length&&!standard.summary?.infrastructureFailures&&!standard.summary?.disabled&&!standard.summary?.cancelled&&!watchdog.signal.aborted?'completed':'incomplete';
     }
+   }
+   if(s.aiJudge&&promotion!=='incomplete'&&!watchdog.signal.aborted){
+    const threshold=eligible(quick,'quick',quickCases.length,s);
+    const cases=buildOpenEndedCases().slice(0,s.aiJudgeCases);
+    const records=[];
+    if(!threshold)records.push({status:'unscored',reason:'quick-screening-threshold-not-met'});
+    else for(const fixture of cases){
+     // Keep the deterministic benchmark and cleanup time primary. Both requests
+     // share the already active independent watchdog and the bounded job signal.
+     if(maxRunMs-(now()-start)<85000||watchdog.signal.aborted){records.push({caseId:fixture.id,status:'unscored',reason:'insufficient-time-budget'});break;}
+     try{
+      const answer=await generateJudgeAnswer({caseId:fixture.id,adapter,seed:s.seed,timeoutMs:45000,signal:watchdog.signal});
+      if(answer?.status!=='completed'){records.push({caseId:fixture.id,status:'unscored',reason:answer?.reason??'generation-unavailable'});continue;}
+      const scored=await judge(answer,{allowSyntheticUpload:true,judgeModel:s.aiJudgeModel,maxOutputTokens:900,timeoutMs:20000,signal:watchdog.signal});
+      // Only supplementary structured rubric verdicts and usage; no answer or
+      // judge-generated text/quotes stored in the scheduled result archive.
+      const assessment=scored?.assessment;
+      records.push({status:scored?.status==='scored'?'scored':'unscored',caseId:fixture.id,reason:scored?.reason??null,fixtureDigest:scored?.fixtureDigest,seed:scored?.seed,generationProfileDigest:scored?.generationProfileDigest,actualContextTokens:s.contextTokens,judgeModel:scored?.judgeModel??s.aiJudgeModel,usage:scored?.calls?.map(x=>x.usage??null)??[],assessment:assessment?{score:assessment.score??null,findings:assessment.findings?.map(f=>({criterionId:f.criterion_id,verdict:f.verdict}))??[]}:null});
+     }catch{records.push({caseId:fixture.id,status:'unscored',reason:'supplementary-judge-unavailable'});}
+    }
+    reportIds.push(record('plan',{kind:'scheduled-ai-judge',runId,method:'single-rubric',supplementary:true,judgeModel:s.aiJudgeModel,requestedCases:s.aiJudgeCases,records}));
    }
    completed=!watchdog.signal.aborted&&promotion!=='incomplete';
    reportIds.push(record('plan',{kind:'scheduled-promotion',runId,stage:'quick-to-standard',promotion,requestedPromotion:s.promote,quickSuccess:quick.summary?.strictSuccessRate??null,quickCorrectTasksPerMinute:quick.summary?.correctTasksPerMinute??null,thresholds:{minSuccess:s.minQuickSuccess,minCorrectTasksPerMinute:s.minQuickCorrectPerMinute,minRemainingMs:s.minRemainingMs},reportIds:[...reportIds]}));

@@ -273,3 +273,29 @@ test('invalid or unavailable AI cannot fabricate or mutate a deterministic selec
  deps.rankResearch=async(o)=>({candidates:[{...o.candidates[0],id:'fabricated'},o.candidates[1]],decision:{source:'openai-responses'}});
  const run=await runAutomation({home,store,deps});assert.equal(run.aiDecision.source,'deterministic-fallback');assert.equal(run.results[0].id,deterministic);
 }));
+
+test('autonomous balanced research recovers an exact interrupted partial across rotated catalog lanes after normal backoff',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-all',intervalHours:1}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ const nowState={value:Date.now()};const now=()=>nowState.value;
+ let requests=0;deps.download=async options=>{
+  requests++;assert.equal(options.sha256,hash(buffers.a));
+  if(requests===1){
+   const d=await downloadHfGguf({...options,dryRun:true});mkdirSync(dirname(d.output),{recursive:true});writeFileSync(join(dirname(d.output),'.resume-'+options.sha256),buffers.a.subarray(0,8));
+   throw Object.assign(Error('Download cancelled or timed out'),{downloadedBytes:8,partialPreserved:true});
+  }
+  return downloadHfGguf({...options,fetchImpl:async(_url,opts)=>{
+   assert.equal(opts.headers.range,'bytes=8-');return new Response(buffers.a.subarray(8),{status:206,headers:{'content-range':'bytes 8-'+(buffers.a.length-1)+'/'+buffers.a.length,'content-length':String(buffers.a.length-8)}});
+  }});
+ };
+ const interrupted=await runAutomation({home,store,deps,now});assert.equal(interrupted.status,'partial-or-blocked');assert.equal(requests,1);
+ configureAutomation({home,updates:{researchMode:'balanced',maxResearchConfigs:1}});
+ deps.researchHelp=async()=> '--n-gpu-layers N';
+ // New search lane no longer returns A. Normal cadence/backoff is respected.
+ deps.discover=async()=>({variants:[model('b',buffers.b)],errors:[],incomplete:false});
+ nowState.value+=2*3600000;
+ const result=await runAutomation({home,store,deps,now});
+ assert.equal(result.status,'completed');assert.equal(result.results[0].id,'a');assert.equal(result.results[0].resumedBytes,8);
+ assert.equal(requests,2);assert.equal(counters().executions,1);
+ assert.ok(!result.results.some(x=>x.id==='b'&&x.status==='completed'));
+}));

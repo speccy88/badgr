@@ -120,7 +120,8 @@ export function rankCandidates(rows,{attempts={},scope,now=Date.now(),benchmarkM
  const max=Math.max(0,...capacities),min=Math.min(...capacities,max);
  for(const c of result){const relative=max>min?clamp((c.selection.capacityScore-min)/(max-min)):0;
   c.selection.relativeCapacity=relative;c.selection.explorationScore+=.8*relative;}
- result.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||Number(a.selection.backoffActive)-Number(b.selection.backoffActive)||
+ const acquisitionPriority=c=>c.eligible?(c.acquired?.owned?2:c.acquired?.resumeBytes>0?1:0):0;
+ result.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||Number(a.selection.backoffActive)-Number(b.selection.backoffActive)||acquisitionPriority(b)-acquisitionPriority(a)||
    b.selection.explorationScore-a.selection.explorationScore||b.selection.capacityScore-a.selection.capacityScore||
    Number(b.installed)-Number(a.installed)||String(a.id).localeCompare(String(b.id)));
  // Deduplicate *only* exact publisher-checksummed or locally verified artifact identities.

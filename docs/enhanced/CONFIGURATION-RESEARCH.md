@@ -25,3 +25,7 @@ Enable automation separately with `--enabled true` and, only if desired, verifie
 * Inference-only mode has a separate workload identity and no quality claim; held-out promotion requires agent mode.
 
 The configuration planner and dispatch/dedup/retention logic have controlled synthetic regression tests. Actual option support, performance, quality and memory behavior depend on the installed runtime, model and hardware; consult archived physical results rather than inferring gains from the configuration names.
+
+### Interrupted acquisitions and rotating searches
+
+A bounded rotating catalog search retains exact public immutable descriptors for verified Badgr-owned files and interrupted transfers. An older eligible owned artifact or a regular guarded GGUF partial with matching canonical artifact directory, pinned revision and publisher SHA is preferred over a new download, independently of optional hosted advice. Previous incomplete transfer backoff still applies; no completed identity is retried. The downloader rechecks canonical paths, Range response, final checksum, exact size and disk reserve. An abandoned or invalid partial is not executable. Existing user files are never deleted. To accommodate multi-gigabyte downloads over a slower connection, use a cycle budget such as 45 minutes and a separate maximum benchmark job of 15 minutes; the downloader retains its own timeout and safety checks.

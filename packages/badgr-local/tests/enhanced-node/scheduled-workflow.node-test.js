@@ -137,3 +137,15 @@ test('final memory sample overrides earlier completed inference, never advertise
   assert.equal(result.memorySafety.cleanup.confirmed,true);assert.equal(owned.child,null);
  }finally{await clean(f)}
 });
+test('optional synthetic judge runs only after strong quick results, under watchdog, with separate unscored failure evidence',async()=>{
+ const f=await fixture();let calls=0,loaded=false;
+ const backendFactory=()=>{const b={model:'fixture',kind:'fixture',child:null,load:async()=>{loaded=true;b.child={pid:123,exitCode:null,signalCode:null,kill(){throw Error('unexpected fixture termination')}};return {managed:true}},unload:async()=>{loaded=false;b.child=null;return{ok:true}}};return b};
+ const perf=async()=>({summary:{infrastructureFailures:0},trials:[]});
+ const suite=async({cases})=>({results:cases.map(c=>({id:c.id,status:'completed',strictSuccess:true})),summary:{measured:cases.length,strictSuccessRate:1,correctTasksPerMinute:20,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}});
+ try{
+  const config={...f.config,limits:{...f.config.limits,maxRuntimeMs:140000,maxJobMs:130000},aiJudge:{enabled:true,model:'gpt-6.3-astra',cases:1}};
+  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory,perf,suite,generateJudgeAnswer:async(o)=>{assert.equal(loaded,true);assert.ok(o.signal);assert.equal(o.timeoutMs,45000);return{status:'completed',answer:'synthetic-only'};},judge:async(_answer,o)=>{calls++;assert.equal(loaded,true);assert.equal(o.allowSyntheticUpload,true);assert.equal(o.judgeModel,'gpt-6.3-astra');return {status:'unscored',reason:'judge_unavailable'};}});
+  assert.equal(r.results[0].status,'completed');assert.equal(calls,1);assert.equal(loaded,false);
+  const j=f.store.list().find(x=>x.payload.kind==='scheduled-ai-judge');assert.equal(j.payload.supplementary,true);assert.equal(j.payload.records[0].status,'unscored');assert.ok(!JSON.stringify(j).includes('synthetic-only'));
+ }finally{await clean(f)}
+});
