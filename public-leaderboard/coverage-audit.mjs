@@ -20,6 +20,7 @@ export function verifyPrivateCoverageArchive(records,{runId,revision,artifactSha
  // Verify running source fingerprints against this exact trusted checkout.
  for(const file of files){const bytes=fs.readFileSync(new URL('../packages/badgr-local/src/enhanced/'+file,import.meta.url));assert(bytes.length<=4*2**20&&createHash('sha256').update(bytes).digest('hex')===m.runnerHashes?.[file],'Coverage runner source cannot be reproduced from trusted checkout');}
  const {recoverCoverage,summarizeCoverage}=require('../packages/badgr-local/src/enhanced/coverage-resume.js');
+ if(p.domainBackfill){const {verifyDomainBackfillLink}=require('../packages/badgr-local/src/enhanced/domain-backfill.js');assert(verifyDomainBackfillLink({get:id=>byId.get(id)},p.domainBackfill,m),'Invalid retained backfill link');}
  const batches=records.filter(r=>r.kind==='plan'&&r.payload?.kind==='coverage-batch'&&r.payload.cohortId===p.cohortId);
  assert(batches.length<=100&&batches.every(r=>typeof r.at==='string'&&Number.isFinite(Date.parse(r.at))),'Missing or excessive chronological coverage evidence');
  batches.sort((a,b)=>a.at.localeCompare(b.at)||a.id.localeCompare(b.id));const idx=batches.findIndex(x=>x.id===target.id);assert(idx>=0,'Coverage target not in cohort history');

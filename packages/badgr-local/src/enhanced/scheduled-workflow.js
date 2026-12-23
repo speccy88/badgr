@@ -1,3 +1,4 @@
+import {loadDomainBackfillReservation,verifyDomainBackfillLink} from './domain-backfill.js';
 import {loadPracticalReservation} from './practical-followup-dispatch.js';
 import {buildQuickProof,finalizeQuickProof,planPracticalFollowup,matchesPracticalFollowupExecution,validQuickGuard} from './quick-baseline-proof.js';
 import {verifyRunnerSource} from './coverage-finalization.js';
@@ -279,6 +280,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  if(config.practicalFollowup!==undefined&&(!isHash(config.practicalFollowup)||config.automationIdentity!==config.practicalFollowup||candidates.length!==1||mode!=='agent'||s.study||config.coverageOnly||config.captureQuickBaselineProof||s.domainStudy||s.promote||s.aiJudge||candidates[0].backend.optimization))throw Error('Invalid exclusive practical-only reservation');
  if(config.captureQuickBaselineProof!==undefined&&typeof config.captureQuickBaselineProof!=='boolean')throw Error('Invalid quick proof opt-in');
  if(config.captureQuickBaselineProof===true&&(mode!=='agent'||s.study||config.coverageOnly))throw Error('Quick proof capture requires ordinary agent workload');
+ if(config.domainBackfill===true&&(!config.coverageOnly||config.coverageExpectedCohort||candidates.length!==1||s.promote||s.aiJudge||candidates[0].backend.optimization))throw Error('Invalid exclusive initial domain reservation');
  if(config.coverageOnly===true&&(!s.domainStudy||!s.domainResume||mode!=='agent'||s.study))throw Error('Coverage-only reuse requires opt-in exact agent coverage');
  if(s.study?.kind==='sampling'&&mode!=='agent')throw Error('Taguchi sampling study requires the agent quality workload');
  const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:s.study?.workload??(mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null};
@@ -301,7 +303,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   const c=byKey.get(id),p=prepared.get(id),start=now();
   if(!c||!p)return {completed:false};
   const reportIds=[],runId=randomUUID();
-  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null;
+  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null,domainBackfill=null;
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
    await verifyArtifact(p.info,c,signal);
@@ -316,6 +318,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     practicalPlanProof=await planPracticalFollowup({finalization:store.get(reservation.baselineFinalizationId),store,candidate:{sha256:c.sha256,variant:{revision:c.revision},installed:false,fit:{allowed:refreshed.allowed===true||refreshed.deferable===true}},owned,retainedUntil:reservation.retainedUntil??true,sourceProof,hardware:p.hardware,runtime:c.backend.kind,launchConfig:c.backend.config,cap:reservation.cap,minimumStrict:reservation.minimumStrict,minimumCorrectPerMinute:reservation.minimumCorrectPerMinute,remainingMs:Math.min(maxRunMs-(now()-start),reservation.deadline-now()),now:now(),verifyOwned:async()=>true}); // checksum and canonical managed file already independently verified above
     if(!practicalPlanProof||practicalPlanProof.identity!==config.practicalFollowup)throw Error('Exact practical follow-up prelaunch proof unavailable');
    }
+   if(config.domainBackfill===true){stage='domain-backfill-prelaunch-proof';domainBackfill=await loadDomainBackfillReservation({home,identity:config.automationIdentity,candidate:c,store,hardware:p.hardware,now:now()});}
    stage='memory-stabilization';
    const effectiveStableMs=Math.max(s.stabilization.stableMs,hostLoading?.minimumStableWindowMs??0);
    const remainingForWait=Math.floor(Math.min(s.stabilization.maxWaitMs,maxRunMs-(now()-start)-5000));
@@ -411,11 +414,14 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     const identity=await coverageIdentity({protocol:domainProtocol,candidate:c,hardware:p.hardware,launchConfig,load,backend,sandbox:p.sandbox,budget:domainBudget,adapter,home,signal:watchdog.signal});
     if(config.coverageExpectedCohort&&config.coverageExpectedCohort!==identity.cohortId)throw Error('Unmatched exact-cohort coverage reuse');
     const history=recoverCoverage({store,identity});
-    if(!history.known.size)throw Error('Coverage-only reuse requires earlier verified exact-cohort observations');
+    if(domainBackfill){if(history.known.size||history.rejected.length)throw Error('Initial domain cohort is not empty');verifyDomainBackfillLink(store,domainBackfill,identity.manifest);}
+    else if(!history.known.size)throw Error('Coverage-only reuse requires earlier verified exact-cohort observations');
     const remaining=Math.floor(Math.min(s.domainMaxMs,maxRunMs-(now()-start)-15000));
     if(history.known.size<history.cases.length&&remaining<30000)throw Error('Coverage-only reuse has insufficient remaining time');
-    const coverage=await runCoverageBatch({identity,store,adapter,sandbox:p.sandbox,batchCap:s.domainCases,maxStudyMs:Math.max(1000,remaining),signal:watchdog.signal,record,suite});
-    reportIds.push(record('plan',coverage));
+    const width=s.domainTier==='professional'?8:9,cap=domainBackfill?Math.min(s.domainCases,Math.floor(remaining/(width*Math.max(30000,s.taskTimeoutMs)))*width):s.domainCases;
+    if(cap<1)throw Error('Insufficient balanced domain backfill time');
+    const coverage=await runCoverageBatch({identity,store,adapter,sandbox:p.sandbox,batchCap:cap,maxStudyMs:Math.max(1000,remaining),signal:watchdog.signal,record,suite});
+    reportIds.push(record('plan',{...coverage,...(domainBackfill?{domainBackfill}:{})}));
     completed=!watchdog.signal.aborted;
     return {completed};
    }

@@ -46,7 +46,7 @@ export function reserveCoverageReuse(state,choice,now){
  const ledger=state.coverageReuse??={},prior=ledger[choice.cohortId]??{};
  if(prior.pending||prior.terminal||prior.calls>=MAX_ATTEMPTS||choice.expires<=now||choice.budgetMs<45000)throw Error('Coverage reuse reservation unavailable');
  const calls=(prior.calls??0)+1,key=stableHash({protocol:'coverage-reuse-job-v1',cohort:choice.cohortId,call:calls});
- ledger[choice.cohortId]={...prior,calls,expires:choice.expires,artifactSha:choice.artifactSha,baselineKey:choice.baselineKey,pending:key,startedAt:now};
+ ledger[choice.cohortId]={...prior,calls,expires:choice.expires,artifactSha:choice.artifactSha,baselineKey:choice.baselineKey,pending:key,startedAt:now,...(choice.backfill?{backfill:choice.backfill,backfillProtocol:choice.backfill.fixtureProtocol}:{})};
  return key;
 }
 export function settleCoverageReuse(state,cohortId,{now,lifecycle,store,executed}){
@@ -57,9 +57,9 @@ export function settleCoverageReuse(state,cohortId,{now,lifecycle,store,executed
  else if(life.memorySafety?.cleanup?.confirmed!==true&&life.resourceDeferral?.runtimeStarted!==false){status='unknown-cleanup';terminal=true;}
  else if(life.completed===true){
   const batch=(life.reportIds??[]).map(id=>store.get(id)).find(r=>r?.payload?.kind==='coverage-batch');
-  if(!batch||batch.payload.cohortId!==cohortId){status='unmatched';terminal=true;}
+  if(!batch||(row.backfill?stableHash(batch.payload.domainBackfill??null)!==stableHash(row.backfill):batch.payload.cohortId!==cohortId)){status='unmatched';terminal=true;}
   else{
-   try{const chain=verifyFinalizationChain(store,cohortId);if(!chain.ordered.some(r=>r.payload.batchId===batch.id))throw Error('Unfinalized');if(batch.payload.coverageReport.complete){status='completed';terminal=true;}else status=batch.payload.newMeasured>0?'partial':'backoff';}
+   try{const chain=verifyFinalizationChain(store,batch.payload.cohortId);if(!chain.ordered.some(r=>r.payload.batchId===batch.id))throw Error('Unfinalized');if(batch.payload.coverageReport.complete){status='completed';terminal=true;}else status=batch.payload.newMeasured>0?'partial':'backoff';if(row.backfill)terminal=true;}
    catch{status='unfinalized';terminal=true;}
   }
  }else if(/exact-cohort|coverage-only reuse requires|coverage cohort/i.test(life.failure??'')){status='unmatched';terminal=true;}
