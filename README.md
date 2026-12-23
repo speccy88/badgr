@@ -39,7 +39,23 @@ node packages/badgr-local/examples/enhanced/demo.mjs
 
 Open the printed loopback URL (port 8766 by default). Overview shows recorded hardware and throughput; Comparisons shows the illustrative runs and matched workload charts; Hardware simulator lets you change capacities and assumptions. Exports are disabled in demo mode. Press Ctrl+C to stop and clean up its temporary store.
 
-<!-- SCREENSHOTS: insert four actual demo screenshots here when captured. -->
+### Overview
+
+![Badgr Lab dashboard with a fictional hardware profile and example throughput](docs/enhanced/screenshots/overview.png)
+
+### Matched workload comparisons
+
+![Illustrative comparison chart showing strict success and correct tasks per minute](docs/enhanced/screenshots/comparisons.png)
+
+### Hardware simulator
+
+![Hypothetical memory fit and user-supplied CAD cost assumptions for two generic hardware profiles](docs/enhanced/screenshots/simulator.png)
+
+### Mobile layout
+
+<img src="docs/enhanced/screenshots/mobile.png" alt="Responsive Badgr Lab overview on a narrow viewport, using fictional data" width="360">
+
+These are actual browser captures of the running application in its demo mode. All models, metrics, hardware and prices in the screenshots are fictional or explicitly hypothetical; the demo's records cannot enter normal rankings or be exported as benchmark results.
 
 ## Quick start
 
