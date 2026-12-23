@@ -1,3 +1,4 @@
+import {exactStat,metadataIdentity,sameMetadata,canonicalPathEqual,normalWindowsPath} from './file-identity.js';
 import {hostLoadEvidence,applyHostLoadRanking,preserveHostLoadOrder} from './host-load-ranking.js';
 import {inspectResumableHeader,revalidateResumableHeaderSource,inspectResumablePrefixBytes,inspectOwnedGgufHeader,revalidateOwnedGgufHeaderSource} from './resumable-header.js';
 import {pendingAcquisitions,prioritizeAcquisitions,acquisitionCheck,acquisitionSummary} from './acquisition-policy.js';
@@ -262,28 +263,28 @@ async function exactOwnedArtifact(v,own,managed){
  if(!own||own.deletedAt||v.source!=='huggingface'||v.gated===true||v.private===true||v.files?.length!==1||own.sha256!==v.files[0]?.sha256||own.size!==v.weightBytes)return false;
  try{
   const expected=await downloadHfGguf({repo:v.repo,revision:v.revision,filename:v.files[0].path,sizeBytes:v.weightBytes,sha256:v.files[0].sha256,destinationRoot:managed,maxDownloadBytes:v.weightBytes,minDiskBytes:0,resume:true,dryRun:true});
-  const st=await fsp.lstat(own.file);
-  return st.isFile()&&!st.isSymbolicLink()&&st.ino===own.ino&&st.dev===own.dev&&st.size===own.size&&st.mtimeMs===own.mtimeMs&&await fsp.realpath(own.file)===expected.output&&within(await fsp.realpath(managed),expected.output);
+  const st=await exactStat(o=>fsp.lstat(own.file,o));
+  return st.isFile()&&!st.isSymbolicLink()&&sameMetadata(st,own)&&canonicalPathEqual(await fsp.realpath(own.file),expected.output)&&within(await fsp.realpath(managed),expected.output);
  }catch{return false;}
 }
 async function resumePrefixBytes(candidate,managed){return inspectResumablePrefixBytes(candidate.variant,managed);}
 async function hasResumePrefix(candidate,managed){return (await resumePrefixBytes(candidate,managed))>0;}
 async function fingerprint(file,signal){
- const st=await fsp.lstat(file);if(!st.isFile()||st.isSymbolicLink())throw Error('Model is not a regular local file');
+ const st=await exactStat(o=>fsp.lstat(file,o));if(!st.isFile()||st.isSymbolicLink())throw Error('Model is not a regular local file');
  const hash=createHash('sha256');let n=0;
  for await(const b of fs.createReadStream(file,{signal,highWaterMark:1024*1024})){hash.update(b);n+=b.length;if(n>st.size)throw Error('Model changed during hash');}
- const after=await fsp.lstat(file);
- if(n!==st.size||after.size!==st.size||after.mtimeMs!==st.mtimeMs||after.ino!==st.ino||after.dev!==st.dev)throw Error('Model changed during hash');
- return {sha256:hash.digest('hex'),size:st.size,ino:st.ino,dev:st.dev,mtimeMs:st.mtimeMs};
+ const after=await exactStat(o=>fsp.lstat(file,o));
+ if(n!==st.size||!sameMetadata(after,st))throw Error('Model changed during hash');
+ return {sha256:hash.digest('hex'),...metadataIdentity(st)};
 }
-const within=(root,file)=>{const rel=path.relative(root,file);return rel&&rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel);};
+const within=(root,file)=>{if(process.platform==='win32'){root=normalWindowsPath(root);file=normalWindowsPath(file);if(!root||!file)return false;}const rel=path.relative(root,file);return rel&&rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel);};
 async function deleteOwned(entry,managed,signal){
  if(entry.deletedAt)return false;
  const root=await fsp.realpath(managed),actual=await fsp.realpath(entry.file);
- if(actual!==entry.file||!within(root,actual))throw Error('Owned artifact path no longer safe');
+ if(!canonicalPathEqual(actual,entry.file)||!within(root,actual))throw Error('Owned artifact path no longer safe');
  const fp=await fingerprint(actual,signal);
- if(fp.sha256!==entry.sha256||fp.ino!==entry.ino||fp.dev!==entry.dev||fp.size!==entry.size||fp.mtimeMs!==entry.mtimeMs)throw Error('Owned artifact changed; refusing deletion');
- const st=await fsp.lstat(actual);if(st.isSymbolicLink()||st.ino!==fp.ino||st.dev!==fp.dev||st.mtimeMs!==fp.mtimeMs)throw Error('Owned artifact changed before deletion');
+ if(fp.sha256!==entry.sha256||!sameMetadata(fp,entry))throw Error('Owned artifact changed; refusing deletion');
+ const st=await exactStat(o=>fsp.lstat(actual,o));if(st.isSymbolicLink()||!sameMetadata(st,fp))throw Error('Owned artifact changed before deletion');
  await fsp.unlink(actual);return true;
 }
 function resultSummary(store,result){
@@ -519,10 +520,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       // macOS temporary homes commonly have /var -> /private/var aliases.
       fp=await fingerprint(d.output,deadline);file=await fsp.realpath(d.output);
       if(!within(await fsp.realpath(managed),file))throw Error('Acquired artifact outside managed model root');
-      const canonical=await fsp.lstat(file);
-      if(!canonical.isFile()||canonical.isSymbolicLink()||canonical.ino!==fp.ino||canonical.dev!==fp.dev||canonical.size!==fp.size||canonical.mtimeMs!==fp.mtimeMs)throw Error('Acquired artifact changed during canonicalization');
+      const canonical=await exactStat(o=>fsp.lstat(file,o));
+      if(!canonical.isFile()||canonical.isSymbolicLink()||!sameMetadata(canonical,fp))throw Error('Acquired artifact changed during canonicalization');
       if(fp.sha256!==c.sha256)throw Error('Downloaded checksum mismatch');
-      if(ownedNow&&(file!==ownedEntry.file||fp.ino!==ownedEntry.ino||fp.dev!==ownedEntry.dev||fp.size!==ownedEntry.size||fp.mtimeMs!==ownedEntry.mtimeMs||fp.sha256!==ownedEntry.sha256))throw Error('Owned artifact identity or full publisher checksum changed');
+      if(ownedNow&&(!canonicalPathEqual(file,ownedEntry.file)||!sameMetadata(fp,ownedEntry)||fp.sha256!==ownedEntry.sha256))throw Error('Owned artifact identity or full publisher checksum changed');
       if(c.acquired?.ownedHeader)result.ownedHeader={source:'exact-owned-gguf',bytesRead:c.acquired.ownedHeader.bytesRead,publisherShaVerified:true};
       if(!d.reused){s.owned[fp.sha256]={file,...fp,createdAt:nowISO(now),sourceVariant:c.variant};save();}
      }

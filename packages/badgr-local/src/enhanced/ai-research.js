@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import {constants as FSC} from 'node:fs';
 import path from 'node:path';
 import {verifyWindowsPrivatePaths,windowsAncestorRequests} from './windows-private-path.js';
+import {exactStat,sameFullMetadata,hasExactWindowsIdentity,canonicalPathEqual,normalWindowsPath} from './file-identity.js';
 const ENDPOINT='https://api.openai.com/v1/responses';
 const MAX_RESPONSE=64*1024;
 const MAX_INPUT=48*1024;
@@ -30,22 +31,21 @@ async function resolveKey(apiKey){
   const windows=process.platform==='win32';
   if(!path.isAbsolute(keyFile)||!windows&&(typeof process.getuid!=='function'||!FSC.O_NOFOLLOW))return null;
   let handle,buffer,before,requests;
-  const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
-  const canonical=(a,b)=>a.toLowerCase()===b.toLowerCase();
-  const safeWin=s=>s.isFile()&&!s.isSymbolicLink()&&s.nlink===1&&Number.isSafeInteger(s.ino)&&s.ino>0&&Number.isSafeInteger(s.dev)&&s.dev>0;
+  const same=sameFullMetadata,canonical=canonicalPathEqual;
+  const safeWin=s=>s.isFile()&&!s.isSymbolicLink()&&s.nlink===1&&hasExactWindowsIdentity(s);
   try{
    if(windows){
-    before=await fs.lstat(keyFile);const actual=await fs.realpath(keyFile);
+    before=await exactStat(o=>fs.lstat(keyFile,o));const actual=normalWindowsPath(await fs.realpath(keyFile));
     if(!safeWin(before)||!canonical(actual,keyFile))return null;
     requests=[...windowsAncestorRequests(actual),{file:actual,directory:false,policy:'secret'}];
     if(!await verifyWindowsPrivatePaths(requests))return null;
    }
-   handle=await fs.open(keyFile,FSC.O_RDONLY|(FSC.O_NOFOLLOW??0)|(FSC.O_NONBLOCK??0));
-   const stat=await handle.stat();
+   handle=await fs.open(keyFile,FSC.O_RDONLY|(windows?0:(FSC.O_NOFOLLOW??0)|(FSC.O_NONBLOCK??0)));
+   const stat=await exactStat(o=>handle.stat(o));
    if(!stat.isFile()||(windows?(!safeWin(stat)||!same(stat,before)):stat.uid!==process.getuid()||(stat.mode&0o777)!==0o600)||stat.size<1||stat.size>4096)return null;
-   buffer=Buffer.alloc(stat.size+1);const {bytesRead}=await handle.read(buffer,0,buffer.length,0);
+   buffer=Buffer.alloc(stat.size+1);let bytesRead=0;while(bytesRead<buffer.length){const n=(await handle.read(buffer,bytesRead,buffer.length-bytesRead,bytesRead)).bytesRead;if(!n)break;bytesRead+=n;}
    if(bytesRead!==stat.size)return null;
-   if(windows&&(!same(await handle.stat(),stat)||!same(await fs.lstat(keyFile),stat)||!canonical(await fs.realpath(keyFile),keyFile)||!await verifyWindowsPrivatePaths(requests)))return null;
+   if(windows&&(!same(await exactStat(o=>handle.stat(o)),stat)||!same(await exactStat(o=>fs.lstat(keyFile,o)),stat)||!canonical(await fs.realpath(keyFile),keyFile)||!await verifyWindowsPrivatePaths(requests)))return null;
    const key=buffer.subarray(0,bytesRead).toString('utf8').trim();
    return /^[A-Za-z0-9_-]{8,1024}$/.test(key)?key:null;
   }catch{return null;}finally{buffer?.fill(0);await handle?.close().catch(()=>{});}

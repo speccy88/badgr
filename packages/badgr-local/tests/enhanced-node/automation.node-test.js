@@ -514,7 +514,7 @@ test('exact owned reuse still requires full publisher SHA even if prior ownershi
  // Simulate a misleading prior metadata cache that agrees with changed inode
  // timestamps; the content digest must still be independently revalidated.
  const stateFile=join(home,'automation-state.json'),state=JSON.parse(fs.readFileSync(stateFile,'utf8'));
- state.owned[hash(buffers.a)].mtimeMs=fs.statSync(output).mtimeMs;writeFileSync(stateFile,JSON.stringify(state));
+ const {exactStat,metadataIdentity}=await import('../../src/enhanced/file-identity.js');Object.assign(state.owned[hash(buffers.a)],metadataIdentity(await exactStat(o=>fs.promises.lstat(output,o))));writeFileSync(stateFile,JSON.stringify(state));
  const second=await runAutomation({home,store,deps,force:true});assert.equal(second.status,'partial-or-blocked');
  assert.match(second.results[0].reason,/checksum mismatch/);assert.equal(counters().executions,1);assert.equal(transfers,1);assert.deepEqual(fs.readFileSync(output),changed);
 }));

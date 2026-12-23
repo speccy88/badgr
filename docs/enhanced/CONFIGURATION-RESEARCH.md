@@ -196,3 +196,11 @@ reparse points, ambiguous identity, and missing PowerShell fail closed.
 The existing POSIX ownership/mode/no-follow checks and publisher SHA
 verification remain unchanged. Windows-specific behavior must pass native
 CI before being called verified.
+
+Windows uses lossless BigInt NTFS file identities and native nanosecond
+timestamps, serialized as decimal strings when archived. Numeric inode IDs
+above JavaScript's safe range are never rounded or used as ownership proof.
+Only canonical local-drive extended-length path prefixes are normalized;
+UNC/device and alternate-data-stream paths are rejected in protected path
+comparisons. Legacy Windows ownership entries without exact identity are
+retained rather than automatically reclaimed.
