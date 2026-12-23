@@ -82,33 +82,66 @@ if f(int(sys.argv[1]),4,ctypes.byref(r))!=0: raise OSError(ctypes.get_errno(),"p
 if not r.ri_phys_footprint: raise ValueError("Physical footprint unavailable")
 print(json.dumps({"physicalFootprintBytes":r.ri_phys_footprint,"peakPhysicalFootprintBytes":r.ri_lifetime_max_phys_footprint,"physicalSource":"darwin proc_pid_rusage V4"}))
 `;
-export async function sampleMemoryTelemetry({kind,pid,signal,platform=process.platform,readImpl=readFile,execImpl=exec,python='python3'}={}){
+const TELEMETRY_SOURCES=new Set(['linux-host-memory','linux-host-swap','linux-process-memory','darwin-host-memory','darwin-memory-pressure','darwin-process-footprint','nvidia-global-memory','nvidia-process-memory','runtime-status']);
+const PROBE_CODES=new Set(['timeout','cancelled','permission','not-found','invalid-data','unavailable']);
+const ms=n=>Number.isFinite(n)&&n>=0?Math.round(n*100)/100:null;
+function classifyProbeError(e){
+ if(e?.probeReason&&PROBE_CODES.has(e.probeReason))return e.probeReason;
+ if(e?.name==='AbortError'||e?.code==='ABORT_ERR')return 'cancelled';
+ if(e?.name==='TimeoutError'||e?.code==='ETIMEDOUT'||e?.killed===true)return 'timeout';
+ if(['EACCES','EPERM'].includes(e?.code))return 'permission';
+ if(['ENOENT','ESRCH'].includes(e?.code))return 'not-found';
+ return 'unavailable';
+}
+function invalidTelemetry(){const e=new Error('Invalid native telemetry');e.probeReason='invalid-data';return e;}
+/** Emit only fixed source names and bounded timing/categorical evidence. Raw
+ * probe output and exception strings (paths, command lines) never enter trace. */
+export async function timedTelemetryProbe(source,operation,{diagnostic,timeoutMs=null,now=()=>performance.now()}={}){
+ if(!TELEMETRY_SOURCES.has(source))throw Error('Unknown telemetry source');
+ const started=now();
+ const emit=e=>{try{diagnostic?.({source,configuredTimeoutMs:timeoutMs,...e});}catch{}};
+ emit({status:'started'});
+ try{
+  const value=await operation();
+  if(Number.isSafeInteger(timeoutMs)&&now()-started>timeoutMs){const e=new Error('Native telemetry exceeded source deadline');e.probeReason='timeout';throw e;}
+  emit({status:'completed',elapsedMs:ms(now()-started)});return value;
+ }catch(e){
+  const reason=classifyProbeError(e),elapsedMs=ms(now()-started);emit({status:'failed',elapsedMs,reason});
+  const error=new Error('Native telemetry source failed');error.telemetrySource=source;error.probeReason=reason;throw error;
+ }
+}
+export async function sampleMemoryTelemetry({kind,pid,signal,platform=process.platform,readImpl=readFile,execImpl=exec,python='python3',diagnostic}={}){
  const opts={timeout:900,signal,maxBuffer:256*1024,windowsHide:true,env:childEnvironment()};
+ const probe=(source,fn,timeoutMs=null)=>timedTelemetryProbe(source,fn,{diagnostic,timeoutMs});
  let hostAvailableBytes=null,counters={},pressureFreePercent=null;
- if(platform==='linux'){hostAvailableBytes=linuxAvailable(await readImpl('/proc/meminfo','utf8'));counters=linuxSwapCounters(await readImpl('/proc/vmstat','utf8'));}
+ if(platform==='linux'){
+  hostAvailableBytes=await probe('linux-host-memory',async()=>{const n=linuxAvailable(await readImpl('/proc/meminfo',{encoding:'utf8',signal}));if(!finiteBytes(n))throw invalidTelemetry();return n;});
+  counters=await probe('linux-host-swap',async()=>{const n=linuxSwapCounters(await readImpl('/proc/vmstat',{encoding:'utf8',signal}));if(!finiteBytes(n.swapouts))throw invalidTelemetry();return n;});
+ }
  else if(platform==='darwin'){
-  const [vm,pressure]=await Promise.all([execImpl('vm_stat',[],opts),execImpl('memory_pressure',['-Q'],opts)]);
-  hostAvailableBytes=darwinAvailable(vm.stdout);counters=darwinSwapCounters(vm.stdout);
-  pressureFreePercent=darwinPressureFree(pressure.stdout);
+  const [vm,pressure]=await Promise.all([
+   probe('darwin-host-memory',async()=>{const x=await execImpl('vm_stat',[],opts),available=darwinAvailable(x.stdout),swap=darwinSwapCounters(x.stdout);if(!finiteBytes(available)||!finiteBytes(swap.swapouts)||!finiteBytes(swap.pageouts))throw invalidTelemetry();return {available,swap};},900),
+   probe('darwin-memory-pressure',async()=>{const x=darwinPressureFree((await execImpl('memory_pressure',['-Q'],opts)).stdout);if(!Number.isInteger(x))throw invalidTelemetry();return x;},900)]);
+  hostAvailableBytes=vm.available;counters=vm.swap;pressureFreePercent=pressure;
  }
  else throw Error('No verified host memory telemetry for this platform');
- if(!finiteBytes(hostAvailableBytes))throw Error('Host available memory counter unavailable');
  const result={hostAvailableBytes,...counters,pressureFreePercent,hostSource:platform==='linux'?'/proc/meminfo MemAvailable':'vm_stat free+inactive+speculative'};
  if(platform==='darwin'){
-  // Test same-UID physical-footprint access before spawning the heavyweight child.
   const p=pid??process.pid;
-  const body=JSON.parse((await execImpl(python,['-c',darwinProbe,String(p)],opts)).stdout);
-  if(!finiteBytes(body.physicalFootprintBytes)||body.physicalFootprintBytes===0||!finiteBytes(body.peakPhysicalFootprintBytes)||body.peakPhysicalFootprintBytes<body.physicalFootprintBytes)throw Error('Darwin physical-footprint ledger unavailable');
+  const body=await probe('darwin-process-footprint',async()=>{
+   let body;try{body=JSON.parse((await execImpl(python,['-c',darwinProbe,String(p)],opts)).stdout);}catch(e){if(e instanceof SyntaxError)throw invalidTelemetry();throw e;}
+   if(!finiteBytes(body.physicalFootprintBytes)||body.physicalFootprintBytes===0||!finiteBytes(body.peakPhysicalFootprintBytes)||body.peakPhysicalFootprintBytes<body.physicalFootprintBytes)throw invalidTelemetry();return body;
+  },900);
   if(pid!==null&&pid!==undefined)Object.assign(result,body);
   else result.physicalProbeVerified=true;
- }else if(pid!==null&&pid!==undefined)Object.assign(result,linuxProcessMemory(await readImpl('/proc/'+pid+'/status','utf8')));
+ }else if(pid!==null&&pid!==undefined){
+  const memory=await probe('linux-process-memory',async()=>{const x=linuxProcessMemory(await readImpl('/proc/'+pid+'/status',{encoding:'utf8',signal}));if(!finiteBytes(x.rssBytes)||!finiteBytes(x.peakRssBytes)||!finiteBytes(x.swapBytes)||x.peakRssBytes<x.rssBytes)throw invalidTelemetry();return x;});
+  Object.assign(result,memory);
+ }
  if(kind==='llama.cpp-cuda'){
-  const [g,p]=await Promise.all([
-   execImpl('nvidia-smi',['--query-gpu=memory.total,memory.used,memory.free','--format=csv,noheader,nounits'],opts),
-   execImpl('nvidia-smi',['--query-compute-apps=pid,used_gpu_memory','--format=csv,noheader,nounits'],opts)
-  ]);
-  const gpu=parseGpuMemory(g.stdout),processes=parseGpuProcesses(p.stdout,pid);
-  if(!gpu||!processes)throw Error('NVIDIA global or per-process memory telemetry unavailable');
+  const [gpu,processes]=await Promise.all([
+   probe('nvidia-global-memory',async()=>{const x=parseGpuMemory((await execImpl('nvidia-smi',['--query-gpu=memory.total,memory.used,memory.free','--format=csv,noheader,nounits'],opts)).stdout);if(!x)throw invalidTelemetry();return x;},900),
+   probe('nvidia-process-memory',async()=>{const x=parseGpuProcesses((await execImpl('nvidia-smi',['--query-compute-apps=pid,used_gpu_memory','--format=csv,noheader,nounits'],opts)).stdout,pid);if(!x)throw invalidTelemetry();return x;},900)]);
   Object.assign(result,gpu,processes,{gpuSource:'nvidia-smi memory and process queries'});
  }
  return result;
@@ -138,14 +171,15 @@ export function createMemoryWatchdog({
  const controller=new AbortController();
  const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
  const stats={schema:1,kind,ceilingBytes:cap,hostReserveBytes:ramReserve,gpuReserveBytes:kind==='llama.cpp-cuda'?gpuReserve:null,
-   sampleIntervalMs:intervalMs,sampleTimeoutMs,samples:0,processSamples:0,maxObservedSampleGapMs:null,maxObservedSampleDurationMs:null,
+   sampleIntervalMs:intervalMs,sampleTimeoutMs,samples:0,processSamples:0,maxObservedSampleGapMs:null,maxObservedSampleDurationMs:null,maxObservedLoopDelayMs:null,maxObservedDeadlineOverrunMs:null,
+   telemetryDiagnostics:{samplesStarted:0,samplesCompleted:0,lateCompletedSamples:0,maxSourceDurationMs:{},sourceFailures:{},lastFailedSample:null},
    minHostAvailableBytes:null,minGpuFreeBytes:null,peakGpuProcessBytes:null,peakGpuGlobalUsedBytes:null,
    peakRssBytes:null,peakPhysicalFootprintBytes:null,peakSwapBytes:null,devicePeakBytes:null,
    baselineSwapouts:initialCounters?.swapouts??null,swapoutDelta:0,baselinePageouts:initialCounters?.pageouts??null,pageoutDelta:0,minPressureFreePercent:null,pressureFreeFloorPercent:platform==='darwin'?10:null,
    sources:{},residency:null,strictCudaEvidence:null,optimization:null,breach:null,killRequested:false,killAccepted:null,cleanup:null,
    scope:'owned runtime process; GPU device or host physical footprint; independent host/GPU reserves; reactive sampled guard'};
  const started=now();
- let active=false,timer=null,inflight=null,phase='prelaunch',owned=null,closed=false,last=null,lastSampleStart=null;
+ let active=false,timer=null,inflight=null,phase='prelaunch',owned=null,closed=false,last=null,lastSampleStart=null,lastLoopDelay=null;
  function updateSource(k,v){if(typeof v==='string')stats.sources[k]=v;}
  function terminate(c){
   if(!live(c)||stats.killRequested)return;
@@ -230,26 +264,70 @@ export function createMemoryWatchdog({
   if(c&&owned&&c!==owned)return breach('process_identity_changed','Owned runtime child identity changed unexpectedly',owned);
   if(c)owned??=c;
   if(owned&&!c&&phase==='inference')return breach('process_disappeared','Owned runtime process exited during benchmark',owned);
-  const t=now();
-  if(lastSampleStart!==null){
-   const gap=t-lastSampleStart;stats.maxObservedSampleGapMs=higher(stats.maxObservedSampleGapMs,gap);
-   if(c&&gap>sampleTimeoutMs+intervalMs+250)return breach('telemetry_stale','Independent memory sampling missed its bounded interval',c);
+  const t=now(),gap=lastSampleStart===null?null:t-lastSampleStart,loopDelay=lastLoopDelay;lastLoopDelay=null;
+  const diag=stats.telemetryDiagnostics;
+  if(gap!==null){
+   stats.maxObservedSampleGapMs=higher(stats.maxObservedSampleGapMs,gap);
+   if(c&&gap>sampleTimeoutMs+intervalMs+250){
+    diag.lastFailedSample={sequence:diag.samplesStarted+1,phase,category:'sample-interval-overrun',sampleElapsedMs:0,sampleDeadlineMs:sampleTimeoutMs,previousSampleGapMs:ms(gap),loopDelayMs:ms(loopDelay),deadlineOverrunMs:null,alarmDelayMs:null,pendingSources:[],failedSources:[],sourceTimings:[]};
+    return breach('telemetry_stale','Independent memory sampling missed its bounded interval',c);
+   }
   }
   lastSampleStart=t;
+  const sequence=++diag.samplesStarted,sourceRows=new Map();let traceClosed=false,alarmDelay=null,timedOut=false;
+  const diagnostic=evt=>{
+   if(traceClosed||!TELEMETRY_SOURCES.has(evt?.source))return;
+   const existing=sourceRows.get(evt.source);
+   if(evt.status==='started'){
+    if(!existing)sourceRows.set(evt.source,{source:evt.source,status:'pending',startOffsetMs:ms(now()-t),configuredTimeoutMs:Number.isSafeInteger(evt.configuredTimeoutMs)?evt.configuredTimeoutMs:null});
+   }else if(existing&&existing.status==='pending'&&['completed','failed'].includes(evt.status)){
+    const elapsed=ms(evt.elapsedMs);Object.assign(existing,{status:evt.status,elapsedMs:elapsed,...(evt.status==='failed'?{reason:PROBE_CODES.has(evt.reason)?evt.reason:'unavailable'}:{})});
+    if(elapsed!==null)diag.maxSourceDurationMs[evt.source]=higher(diag.maxSourceDurationMs[evt.source]??null,elapsed);
+    if(evt.status==='failed')diag.sourceFailures[evt.source]=(diag.sourceFailures[evt.source]??0)+1;
+   }
+  };
+  function recordFailure(category,e){
+   const elapsed=now()-t,overrun=Math.max(0,elapsed-sampleTimeoutMs);
+   stats.maxObservedDeadlineOverrunMs=higher(stats.maxObservedDeadlineOverrunMs,overrun);
+   const rows=[...sourceRows.values()].map(r=>({...r,...(r.status==='pending'?{elapsedMs:ms(Math.max(0,elapsed-(r.startOffsetMs??0)))}:{})}));
+   diag.lastFailedSample={sequence,phase,category,sampleElapsedMs:ms(elapsed),sampleDeadlineMs:sampleTimeoutMs,previousSampleGapMs:ms(gap),loopDelayMs:ms(loopDelay),deadlineOverrunMs:ms(overrun),alarmDelayMs:ms(alarmDelay),pendingSources:rows.filter(r=>r.status==='pending').map(r=>r.source),failedSources:rows.filter(r=>r.status==='failed').map(r=>r.source),sourceTimings:rows,
+     source:TELEMETRY_SOURCES.has(e?.telemetrySource)?e.telemetrySource:null,reason:PROBE_CODES.has(e?.probeReason)?e.probeReason:null};
+  }
   const timeout=new AbortController();let alarm;
   const bounded=AbortSignal.any([combined,timeout.signal]);
-  const task=Promise.resolve().then(()=>sample({kind,pid:c?.pid??null,phase,signal:bounded,platform}));
-  inflight=Promise.race([task,new Promise((_,reject)=>{alarm=setTimeout(()=>{timeout.abort();reject(new Error('Memory telemetry timed out'));},sampleTimeoutMs);})])
-   .then(x=>{if(combined.aborted)return false;if(c&&!live(c)){if(phase==='inference')return breach('process_disappeared','Runtime exited while collecting memory telemetry',c);return true;}return validate(x,c);})
-   .catch(e=>combined.aborted&&!stats.breach?false:breach('telemetry_unavailable','Required memory telemetry failed: '+String(e?.message??'unknown').slice(0,240),c??getChild()))
-   .finally(()=>{stats.maxObservedSampleDurationMs=higher(stats.maxObservedSampleDurationMs,now()-t);clearTimeout(alarm);inflight=null;});
+  const task=Promise.resolve().then(()=>sample({kind,pid:c?.pid??null,phase,signal:bounded,platform,diagnostic}));
+  inflight=Promise.race([task,new Promise((_,reject)=>{alarm=setTimeout(()=>{timedOut=true;alarmDelay=Math.max(0,now()-t-sampleTimeoutMs);timeout.abort();reject(new Error('Memory telemetry timed out'));},sampleTimeoutMs);})])
+   .then(x=>{
+    if(combined.aborted)return false;
+    // setTimeout cannot fire while the main event loop is blocked. Never
+    // accept a sample which returned after its original monotonic deadline.
+    if(now()-t>sampleTimeoutMs){diag.lateCompletedSamples++;recordFailure('late-sample-completion');return breach('telemetry_unavailable','Required memory telemetry exceeded its monotonic sample deadline',c??getChild());}
+    diag.samplesCompleted++;
+    if(c&&!live(c)){if(phase==='inference')return breach('process_disappeared','Runtime exited while collecting memory telemetry',c);return true;}
+    const result=validate(x,c);
+    if(!result&&stats.breach?.code==='telemetry_unavailable')recordFailure('telemetry-validation-failed');
+    return result;
+   })
+   .catch(e=>{
+    if(combined.aborted&&!stats.breach)return false;
+    const category=timedOut?'sample-deadline-exceeded':now()-t>sampleTimeoutMs?'late-probe-failure':'native-probe-failed';
+    recordFailure(category,e);
+    const labels=[...diag.lastFailedSample.pendingSources,...diag.lastFailedSample.failedSources];
+    const suffix=labels.length?' ('+[...new Set(labels)].join(', ')+')':'';
+    return breach('telemetry_unavailable','Required memory telemetry failed: '+category+suffix,c??getChild());
+   })
+   .finally(()=>{traceClosed=true;stats.maxObservedSampleDurationMs=higher(stats.maxObservedSampleDurationMs,now()-t);clearTimeout(alarm);inflight=null;});
   return inflight;
  }
- function loop(){if(!active||closed||combined.aborted)return;void check().finally(()=>{if(active&&!closed&&!combined.aborted){timer=setTimeout(loop,intervalMs);timer.unref?.();}});}
+ function scheduleLoop(){
+  const due=now()+intervalMs;
+  timer=setTimeout(()=>{lastLoopDelay=Math.max(0,now()-due);stats.maxObservedLoopDelayMs=higher(stats.maxObservedLoopDelayMs,lastLoopDelay);loop();},intervalMs);timer.unref?.();
+ }
+ function loop(){if(!active||closed||combined.aborted)return;void check().finally(()=>{if(active&&!closed&&!combined.aborted)scheduleLoop();});}
  async function arm(){
   if(active||closed)throw new Error('Memory watchdog already armed or closed');
   if(!await check())return false;
-  active=true;phase='loading';timer=setTimeout(loop,intervalMs);timer.unref?.();return true;
+  active=true;phase='loading';scheduleLoop();return true;
  }
  /** Runtime may call after spawn to minimize the first sample latency. Polling remains independent. */
  function childStarted(c){

@@ -15,7 +15,7 @@ import {detectHardware,parseLinuxMem,parseMacVm} from './hardware.js';
 import {readGgufMetadata,fromGguf} from './gguf.js';
 import {fitReserves,evaluateFitPolicy} from './fit-policy.js';
 import {createBackend,BackendError} from './runtime.js';
-import {createMemoryWatchdog,sampleMemoryTelemetry,DEFAULT_MAX_MEMORY_BYTES} from './memory-watchdog.js';
+import {createMemoryWatchdog,sampleMemoryTelemetry,timedTelemetryProbe,DEFAULT_MAX_MEMORY_BYTES} from './memory-watchdog.js';
 import {benchmarkBackend} from './tune.js';
 import {runSuite,buildCases,PodmanSandbox,redact,ModelProtocolError,InfrastructureError} from './agent.js';
 
@@ -294,7 +294,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const guardedSample=async(args)=>{
     // Native independent memory/host counters and runtime placement/SSD logs are
     // separate evidence. Runtime stats are local metadata, not a memory substitute.
-    const [native,status]=await Promise.all([memorySample(args),args.pid&&typeof backend?.stats==='function'?backend.stats():null]);
+    const [native,status]=await Promise.all([memorySample(args),args.pid&&typeof backend?.stats==='function'?timedTelemetryProbe('runtime-status',()=>backend.stats(),{diagnostic:args.diagnostic}):null]);
     return {...native,runtimeStatus:status};
    };
    watchdog=memoryWatchdogFactory({kind:c.backend.kind,limits:s,getChild:()=>backend?.child??null,signal:m.signal,sample:guardedSample,intervalMs:memoryIntervalMs,sampleTimeoutMs:memorySampleTimeoutMs,optimization:c.backend.optimization,initialCounters:stabilization.initialCounters});

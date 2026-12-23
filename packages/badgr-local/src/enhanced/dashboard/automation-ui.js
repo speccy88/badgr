@@ -68,9 +68,9 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
    const target=byId('auto-summary');if(!report)return;
    const list=node('ul');
    for(const r of report.results??[]){
-     const memory=r.memorySafety,peak=memory?.devicePeakBytes;
+     const memory=r.memorySafety,peak=memory?.devicePeakBytes,diag=memory?.telemetryDiagnostics?.lastFailedSample;
      const guard=memory?' · watchdog: '+(memory.breach?'stopped ('+memory.breach.reason+')':memory.cleanup?.confirmed?'clean exit':'no confirmed clean exit')+(Number.isFinite(peak)?' · peak '+(peak/2**30).toFixed(2)+'/'+(memory.ceilingBytes/2**30).toFixed(2)+' GiB':''):'';
-     list.append(node('li',display(r.model??r.id)+(r.configuration?.label?' · '+r.configuration.label:'')+': '+display(r.status)+(r.reason?' · '+r.reason:'')+(Number.isFinite(r.correctTasksPerMinute)?' · '+r.correctTasksPerMinute.toFixed(2)+' correct tasks/min':Number.isFinite(r.generationTokensPerSecond)?' · '+r.generationTokensPerSecond.toFixed(2)+' tokens/s':'')+guard+(r.stabilization?' · stabilization: '+display(r.stabilization.status):'')+(r.heldout?.comparable?' · separate held-out '+(100*r.heldout.strictSuccessRate).toFixed(1)+'% of '+r.heldout.measured+' cases':'')));
+     list.append(node('li',display(r.model??r.id)+(r.configuration?.label?' · '+r.configuration.label:'')+': '+display(r.status)+(r.reason?' · '+r.reason:'')+(Number.isFinite(r.correctTasksPerMinute)?' · '+r.correctTasksPerMinute.toFixed(2)+' correct tasks/min':Number.isFinite(r.generationTokensPerSecond)?' · '+r.generationTokensPerSecond.toFixed(2)+' tokens/s':'')+guard+(diag?' · telemetry '+display(diag.category)+' · '+display(diag.sampleElapsedMs)+'/'+display(diag.sampleDeadlineMs)+' ms'+((diag.pendingSources??[]).length?' · pending '+diag.pendingSources.join(', '):'')+((diag.failedSources??[]).length?' · failed '+diag.failedSources.join(', '):''):'')+(r.stabilization?' · stabilization: '+display(r.stabilization.status):'')+(r.heldout?.comparable?' · separate held-out '+(100*r.heldout.strictSuccessRate).toFixed(1)+'% of '+r.heldout.measured+' cases':'')));
    }
    const winner=report.best;
    target.replaceChildren(node('p',display(report.status)+' · '+humanDate(report.finishedAt??report.startedAt)));

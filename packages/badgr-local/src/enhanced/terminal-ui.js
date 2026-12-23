@@ -226,6 +226,7 @@ export class TerminalUI {
     Number.isFinite(s.generationTokensPerSecond?.median)?'Median native decode: '+s.generationTokensPerSecond.median.toFixed(1)+' tok/s':null,
     Number.isFinite(s.ttftMs?.median)?'Median first response: '+s.ttftMs.median.toFixed(1)+' ms':null,
     Number.isFinite(s.infrastructureFailures)?'Infrastructure failures: '+s.infrastructureFailures:null,
+    p.memorySafety?.telemetryDiagnostics?.lastFailedSample?'Telemetry diagnostic: '+p.memorySafety.telemetryDiagnostics.lastFailedSample.category+' · '+p.memorySafety.telemetryDiagnostics.lastFailedSample.sampleElapsedMs+'/'+p.memorySafety.telemetryDiagnostics.lastFailedSample.sampleDeadlineMs+' ms · '+[...(p.memorySafety.telemetryDiagnostics.lastFailedSample.pendingSources??[]),...(p.memorySafety.telemetryDiagnostics.lastFailedSample.failedSources??[])].join(', '):null,
     p.memorySafety?'Memory watchdog: '+(p.memorySafety.breach?.reason??'no observed breach')+' · peak '+gib(p.memorySafety.devicePeakBytes)+' / ceiling '+gib(p.memorySafety.ceilingBytes):null,
     r.recordCount!==undefined?'Records: '+r.recordCount:null,
     r.sha256?'Archive checksum: '+r.sha256:null,
