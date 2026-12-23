@@ -85,9 +85,16 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
    const state=data.automation??data;active=ownedActive||state.running===true||state.lock?.locked===true;
    const s=state.settings??{};
    const tiles=node('div',undefined,'auto-state');
-   const entries=[['Execution',active?(data.job?.watching?'Watching schedule':ownedActive?'Running':'External runner active'):(s.enabled?'Enabled':'Manual / disabled')],['Selection',s.mode==='manual'?'Manual':'Automatic'],['Next discovery',humanDate(state.nextDueAt)],['Archive',display(state.completed===undefined?undefined:state.completed+' completed')],['Retention',display(s.retention)],['Runtime',display(state.runtime??s.runtime)],['Fit strategy',s.fitPolicy==='maximum-capacity'?'Maximum capacity':'Safe fit'],['Memory ceiling',display(s.maxMemoryGiB)+' GiB'],['SSD cache',s.ssdMode==='ngram-cache'?'Static cache (opt-in)':s.ssdMode==='ngram-dynamic'?'Dynamic cache (opt-in)':'Off'],['Workload',s.benchmarkMode==='inference'?'Inference speed only':'Agent quality and inference'],['Research',s.researchMode==='balanced'?'Bounded native configurations':'Baseline only'],['Adaptive policy',s.policyMode==='openai'?'OpenAI: '+s.policyModel:s.policyMode==='feedback'?'Local feedback':'Off'],['Supplementary judge',s.aiJudge?'Enabled: '+s.aiJudgeModel:'Off'],['Hosted adviser',s.aiResearch?'Enabled: '+s.aiModel:'Off'],['Promotion',s.promotionMode==='heldout'?'Separate held-out suite':'Quick only']];
+   const entries=[['Execution',active?(data.job?.watching?'Watching schedule':ownedActive?'Running':'External runner active'):(s.enabled?'Enabled':'Manual / disabled')],['Selection',s.mode==='manual'?'Manual':'Automatic'],['Next discovery',humanDate(state.nextDueAt)],['Archive',display(state.completed===undefined?undefined:state.completed+' completed')],['Retention',display(s.retention)],['Runtime',display(state.runtime??s.runtime)],['Fit strategy',s.fitPolicy==='maximum-capacity'?'Maximum capacity':'Safe fit'],['Memory ceiling',display(s.maxMemoryGiB)+' GiB'],['SSD cache',s.ssdMode==='ngram-cache'?'Static cache (opt-in)':s.ssdMode==='ngram-dynamic'?'Dynamic cache (opt-in)':'Off'],['Workload',s.benchmarkMode==='inference'?'Inference speed only':'Agent quality and inference'],['Research',s.researchMode==='balanced'?(s.researchKnobs==='taguchi'?'Taguchi sampling L9':s.researchKnobs==='context'?'Measured context capacity':'Bounded native configurations'):'Baseline only'],['Adaptive policy',s.policyMode==='openai'?'OpenAI: '+s.policyModel:s.policyMode==='feedback'?'Local feedback':'Off'],['Supplementary judge',s.aiJudge?'Enabled: '+s.aiJudgeModel:'Off'],['Hosted adviser',s.aiResearch?'Enabled: '+s.aiModel:'Off'],['Promotion',s.promotionMode==='heldout'?'Separate held-out suite':'Quick only']];
    for(const [k,v] of entries){const tile=node('div',undefined,'hw-tile');tile.append(node('span',k),node('strong',v));tiles.append(tile);}
    status.replaceChildren(tiles);
+   if(state.studies?.length){const studies=node('div',undefined,'auto-candidate-list');studies.append(node('h3','Independent context / sampling experiments'));
+     for(const r of state.studies.slice(-12)){
+       const prefix=(r.artifact??'').slice(0,12);
+       const detail=r.kind==='context'?(r.maximumReliableContext?('Verified prompt threshold: '+r.maximumReliableContext+' tokens'):'Reliable prompt threshold not yet verified'):(r.cells+' / 9 matched L9 cells · '+(r.complete?'main effects available':'incomplete array')+' · '+(r.confirmation?.length?'independent confirmation recorded':'confirmation pending'));
+       studies.append(node('p',prefix+' · '+detail+' · '+r.failed+' failed'));
+     }status.append(studies);}
+
    if(data.job?.error)status.append(node('p',data.job.error,'notice'));
    if(settings||!initialized){renderSettings(s);initialized=true;}
    renderSummary(data.job?.result??state.lastRun??state.latestRun??state.archives?.[0]);
@@ -103,6 +110,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
      else{await load();}
    }catch(e){try{await load();}catch{}error(e);}finally{busyRequest=false;toggle();}
  }
+ byId('auto-research-knobs').addEventListener('change',()=>{if(byId('auto-research-knobs').value==='taguchi'&&Number(byId('auto-max-research-configs').value)<10)byId('auto-max-research-configs').value='10';});
  byId('auto-settings').addEventListener('submit',e=>{e.preventDefault();void action('settings',readSettings());});
  byId('auto-scan').addEventListener('click',()=>void action('discover',{}));
  byId('auto-run').addEventListener('click',()=>void action('run',{force:true}));
