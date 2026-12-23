@@ -4,8 +4,23 @@
   "license": "Apache-2.0",
   "description": "Badgr Local: free open-source local AI with an OpenAI-compatible API, built-in skills and a private control panel. Includes the badgr CLI.",
   "homepage": "https://aibadgr.com",
-  "repository": { "type": "git", "url": "https://github.com/AiBadgr/badgr.git" },
-  "keywords": ["local-ai", "local-llm", "ollama", "llama.cpp", "openai-compatible", "ai-agents", "self-hosted", "privacy", "open-webui", "mcp", "gpu"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AiBadgr/badgr.git"
+  },
+  "keywords": [
+    "local-ai",
+    "local-llm",
+    "ollama",
+    "llama.cpp",
+    "openai-compatible",
+    "ai-agents",
+    "self-hosted",
+    "privacy",
+    "open-webui",
+    "mcp",
+    "gpu"
+  ],
   "workspaces": [
     "packages/badgr-cli",
     "packages/badgr-local",
@@ -14,5 +29,8 @@
   ],
   "devDependencies": {
     "vitest": "^4.1.8"
+  },
+  "scripts": {
+    "test:enhanced": "node --test packages/badgr-local/tests/enhanced-node/*.node-test.js && vitest run packages/badgr-local/tests/enhanced-store.test.js packages/badgr-local/tests/enhanced-cli.test.js packages/badgr-local/tests/enhanced-agent.test.js --maxWorkers=2"
   }
 }

@@ -1,0 +1,1 @@
+{"discovery":{"huggingFace":true,"formats":["gguf"],"maxPages":1,"maxRepos":5,"enrichBaseConfig":true},"limits":{"maxCandidates":3,"maxDownloadBytes":0,"maxModelBytes":8589934592,"compatibility":{"runtime":"llama.cpp-cuda","contextTokens":8192}}}

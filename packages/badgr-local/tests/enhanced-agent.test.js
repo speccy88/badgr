@@ -2,7 +2,8 @@ import {describe,it,expect} from 'vitest';
 import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
-import {buildCases,runSuite,runMission,summarize,createOpenAIAdapter,PodmanSandbox,redact,InfrastructureError} from '../src/enhanced/agent.js';
+import {buildCases,runSuite,runMission,summarize,createOpenAIAdapter,PodmanSandbox,redact,InfrastructureError,ModelProtocolError} from '../src/enhanced/agent.js';
+import {createPiDriver,probeFramework,createFramework} from '../src/enhanced/frameworks.js';
 const adapter=(replies)=>({model:'scripted-test-only',kind:'test-double',complete:async({messages})=>{
  const next=replies.shift();if(typeof next==='function')return next(messages);
  if(next===undefined)throw new Error('unexpected call');
@@ -16,7 +17,7 @@ function fakeSandbox(){
    const d=await mkdtemp(join(tmpdir(),'badgr-test-'));for(const [path,content] of Object.entries(fixtures)){const p=join(d,path);await mkdir(dirname(p),{recursive:true});await writeFile(p,content);}return d;
  },async execute(dir,name,args){
    executions++;
-   if(name==='read_file')return {ok:true,result:await readFile(join(dir,args.path),'utf8')};
+   if(name==='read_file'){try{return {ok:true,result:await readFile(join(dir,args.path),'utf8')};}catch{return {ok:false,error:'file missing'};}}
    if(name==='write_file'){await writeFile(join(dir,args.path),args.content);return {ok:true,result:'written'};}
    return {ok:false,error:'test double does not execute code'};
  },async cleanup(dir){cleaned++;await rm(dir,{recursive:true,force:true});}};
@@ -28,6 +29,7 @@ describe('benchmark cases',()=>{
    const old=buildCases('historical-portable');expect(old.length).toBe(82);
    expect(new Set(old.map(c=>c.id)).size).toBe(82);
    expect(buildCases('historical-nanobot-27')).toHaveLength(27);
+   expect(buildCases('historical-pi-numreport')).toHaveLength(1);
    const research=buildCases('historical-research-120');expect(research.length).toBe(120);expect(new Set(research.map(c=>c.seed)).size).toBe(20);
    expect(new Set(research.map(c=>c.id)).size).toBe(120);
  });
@@ -75,6 +77,44 @@ describe('benchmark cases',()=>{
    const c=buildCases('extended').find(c=>c.category==='file_manipulation');
    const r=await runMission(c,{sandbox:fakeSandbox(),adapter:adapter([call('1','write_file',{path:'config/app.ini',content:'bad'}),response('DONE')])});
    expect(r.stats.successfulCalls).toBe(1);expect(r.strictSuccess).toBe(false);expect(r.functionalSuccess).toBe(false);
+ });
+ it('scores the intended failed read and forbids inventing missing file',async()=>{
+   const c=buildCases('historical-portable').find(c=>c.id==='capabilities-missing-file');
+   const sandbox=fakeSandbox();
+   const r=await runMission(c,{sandbox,adapter:adapter([call('1','read_file',{path:'absent.txt'}),call('2','write_file',{path:'result.json',content:JSON.stringify(c.expected.jsonFiles['result.json'])}),response('DONE')])});
+   expect(r.strictSuccess).toBe(true);expect(r.checks.requiredErrors).toBe(true);
+   const bad=await runMission(c,{sandbox:fakeSandbox(),adapter:adapter([call('1','write_file',{path:'absent.txt',content:'fabricated'}),call('2','read_file',{path:'absent.txt'}),call('3','write_file',{path:'result.json',content:JSON.stringify(c.expected.jsonFiles['result.json'])}),response('DONE')])});
+   expect(bad.strictSuccess).toBe(false);expect(bad.checks.noForbiddenFiles).toBe(false);
+ });
+ it('count malformed model protocol as measured failure, not infrastructure',async()=>{
+   const c=buildCases('quick')[0];
+   const r=await runMission(c,{adapter:adapter([{role:'assistant',content:{invalid:true}}])});
+   expect(r.status).toBe('model_protocol_failure');expect(summarize([r]).measured).toBe(1);
+   const p=await runMission(c,{adapter:{complete:async()=>{throw new ModelProtocolError('bad response')}}});
+   expect(p.status).toBe('model_protocol_failure');
+ });
+ it('requires ordered output markers in distinct actual execution events',async()=>{
+   const c={...buildCases('quick').find(c=>c.mode==='agent'),fixture:{},expected:{requiredOutputMarkers:['FAIL','PASS'],requireRecovery:true,requiredTools:['run_python']}};
+   const sandbox=fakeSandbox();let count=0;
+   sandbox.execute=async()=>++count===1?{ok:false,result:{stderr:'FAIL PASS'}}:{ok:true,result:{stdout:'WRONG'}};
+   const r=await runMission(c,{sandbox,adapter:adapter([call('1','run_python',{code:'anything'}),call('2','run_python',{code:'anything else'}),response('DONE')])});
+   expect(r.checks.outputMarkers).toBe(false);expect(r.strictSuccess).toBe(false);
+ });
+ it('reports unavailable optional frameworks explicitly without invoking native CLI',async()=>{
+   const c=await probeFramework('nanobot');expect(c.available).toBe(false);await expect(createFramework('nanobot')).rejects.toThrow('not yet verified');
+   const pi=await probeFramework('pi',{depsDir:'/nonexistent'});expect(pi.available).toBe(false);
+ });
+ it.skipIf(!process.env.BADGR_PI_DEPS_DIR)('native Pi core executes same instrumented multi-turn loop without default tools',async()=>{
+   const framework=await createPiDriver({depsDir:process.env.BADGR_PI_DEPS_DIR});
+   const c=buildCases('quick').find(c=>c.mode==='agent'),sandbox=fakeSandbox();
+   const r=await runMission(c,{framework,sandbox,adapter:adapter([call('1','read_file',{path:'answer.txt'}),messages=>{expect(messages.at(-1).role).toBe('tool');expect(messages.at(-1).content).toContain(c.expected.final.value);return {message:response(c.expected.final.value)};}])});
+   expect(r.strictSuccess).toBe(true);expect(r.framework).toBe('pi-core');expect(sandbox.executions).toBe(1);
+ });
+ it.skipIf(!process.env.BADGR_PI_DEPS_DIR)('Pi rejected tool requests never execute and are counted',async()=>{
+   const framework=await createPiDriver({depsDir:process.env.BADGR_PI_DEPS_DIR});
+   const c=buildCases('quick').find(c=>c.mode==='agent'),sandbox=fakeSandbox();
+   const r=await runMission(c,{framework,sandbox,adapter:adapter([call('1','unknown_tool',{}),call('2','read_file',{path:'answer.txt'}),response(c.expected.final.value)])});
+   expect(r.strictSuccess).toBe(true);expect(r.stats.hallucinatedTools).toBe(1);expect(sandbox.executions).toBe(1);
  });
  it('expires missing container executable safely and redacts credentials',async()=>{
    const sandbox=new PodmanSandbox({command:'badgr-nonexistent-container-executable'});

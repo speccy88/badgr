@@ -1,0 +1,1 @@
+{"backend":{"kind":"openai","baseURL":"http://127.0.0.1:8080","model":"REPLACE-WITH-INSTALLED-ID"},"benchmark":{"repetitions":3,"warmups":1,"maxTokens":128,"timeoutMs":120000,"requestSettings":{"temperature":0.2,"top_p":0.95}}}

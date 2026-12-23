@@ -143,3 +143,54 @@ export function compareMeasuredFootprint(estimate,observation){
  return {comparable:true,source:'measured-observation-vs-estimate',metric:observation.metric,samplingIntervalMs:observation.samplingIntervalMs??null,observedPeakIsLowerBound:observation.samplingIntervalMs>0,
    observedDeltaBytes:delta,estimateBytes:estimate.totalBytes,errorBytes:error,errorPercent:100*error/delta,residualOverheadBytes:Math.max(0,delta-estimate.weightsBytes-estimate.kvBytes),notes:['file weights and runtime tensor allocation may differ','sampled peak can miss transients','host overhead not measured by dedicated GPU counter']};
 }
+
+/** Per-artifact/engine/device measurement scope. Never pool different configurations.
+ * Repeated telemetry observations are needed for a defensible estimate; one sample
+ * is diagnostic only. A sampled peak does not establish a safe allocation limit.
+ */
+const SCOPE_FIELDS=['artifactId','runtimeId','hardwareId','cacheTypeK','cacheTypeV','flashAttention','batchSize','microbatch','concurrency'];
+function canonicalScope(scope){
+ if(!scope||typeof scope!=='object')throw new Error('missing calibration scope');
+ const fields={};
+ for(const key of SCOPE_FIELDS){
+  const val=scope[key];
+  if(['artifactId','runtimeId','hardwareId','cacheTypeK','cacheTypeV'].includes(key)){
+   if(typeof val!=='string'||!val.length||val.length>1000)throw new Error('missing or invalid calibration scope: '+key);
+  }else if(key==='flashAttention'){if(typeof val!=='boolean')throw new Error('missing or invalid calibration scope: '+key);}
+  else if(!Number.isSafeInteger(val)||val<1)throw new Error('missing or invalid calibration scope: '+key);
+  fields[key]=val;
+ }
+ return fields;
+}
+export function buildOverheadCalibration(scope,samples){
+ const expected=canonicalScope(scope), points=[];
+ for(const sample of samples??[]){
+  const got=canonicalScope(sample.scope);
+  if(JSON.stringify(got)!==JSON.stringify(expected))throw new Error('calibration sample has mismatched runtime/hardware/artifact settings');
+  const c=compareMeasuredFootprint(sample.estimate,sample.observation);
+  if(!c.comparable)throw new Error('incomparable calibration sample: '+c.reason);
+  points.push({contextTokens:sample.estimate.contextTokens,residualBytes:c.residualOverheadBytes,measuredDeltaBytes:c.observedDeltaBytes,
+    observedPeakIsLowerBound:c.observedPeakIsLowerBound});
+ }
+ if(!points.length)throw new Error('no comparable calibration samples');
+ const contextValues=[...new Set(points.map(p=>p.contextTokens))];
+ const residuals=points.map(p=>p.residualBytes).sort((a,b)=>a-b);
+ const m=Math.floor(residuals.length/2),medianBytes=residuals.length%2?residuals[m]:Math.round((residuals[m-1]+residuals[m])/2);
+ return {schemaVersion:1,source:'experimental-runtime-specific-calibration',scope:expected,samples:points,
+  distinctContexts:contextValues.length,minContextTokens:Math.min(...contextValues),maxContextTokens:Math.max(...contextValues),
+  medianBytes,maxResidualBytes:Math.max(...residuals),status:points.length>=3&&contextValues.length>=2?'multiple-observations':'diagnostic-only'};
+}
+export function predictCalibratedFootprint(estimate,calibration,scope,{diagnosticExtrapolation=false}={}){
+ const actual=canonicalScope(scope),expected=canonicalScope(calibration?.scope);
+ if(JSON.stringify(actual)!==JSON.stringify(expected))return {available:false,reason:'calibration scope mismatch'};
+ if(!number(estimate?.weightsBytes)||!known(estimate?.kvBytes)||!known(calibration?.medianBytes))return {available:false,reason:'missing shape/weight/calibration data'};
+ const context=estimate.contextTokens,inside=context>=calibration.minContextTokens&&context<=calibration.maxContextTokens;
+ if(!inside&&!diagnosticExtrapolation)return {available:false,reason:'context outside observed calibration range'};
+ const estimateBytes=estimate.weightsBytes+estimate.kvBytes+calibration.medianBytes;
+ // A conservative candidate retains 25% residual safety plus 128 MiB; this is
+ // still a heuristic and not a validated launch budget. Default generic planner
+ // remains unchanged pending replicated out-of-sample calibration.
+ const paddedBytes=estimate.weightsBytes+estimate.kvBytes+Math.ceil(calibration.maxResidualBytes*1.25+128*MIB);
+ return {available:true,estimateBytes,paddedBytes,source:'experimental-calibration',status:inside?calibration.status:'diagnostic-extrapolation',usableAsLaunchGuarantee:false,
+  observations:calibration.samples.length,notes:['do not generalize to other runtime/cache/artifact settings','sampled peaks may underestimate actual peak','padded value is heuristic, not confidence interval']};
+}

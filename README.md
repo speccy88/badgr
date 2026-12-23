@@ -12,6 +12,23 @@ badgr launch qwen3:8b    # or serve one specific model
 
 Requires Node.js 20.10 or newer.
 
+## Badgr Lab — opt-in local benchmarking
+
+This fork adds an independent local inference workbench without replacing the upstream control panel or legacy benchmark. Enhanced commands require Node.js 22.13+; Node 24 is recommended.
+
+```bash
+git clone https://github.com/speccy88/badgr.git
+cd badgr
+npm ci --ignore-scripts
+node packages/badgr-local/bin/badgr-local.js enhance --help
+node packages/badgr-local/bin/badgr-local.js enhance hardware
+node packages/badgr-local/bin/badgr-local.js enhance discover --config packages/badgr-local/examples/enhanced/discover.json
+node packages/badgr-local/bin/badgr-local.js enhance dashboard
+npm run test:enhanced
+```
+
+The dashboard listens on loopback only. Results and traces are stored in a private local SQLite database; exports remain private until explicitly shared. Catalog discovery can be offline or opt in to bounded Hub metadata calls. No weights are automatically downloaded by the enhanced workflow, no recurrent task is installed, and no hosted inference fallback or telemetry is used. See [installation](docs/enhanced/INSTALLATION.md), [architecture](docs/enhanced/ARCHITECTURE.md), [methodology](docs/enhanced/BENCHMARK_METHODOLOGY.md), [security](docs/enhanced/SECURITY.md) and [handoff / limitations](docs/enhanced/HANDOFF.md) before benchmarking.
+
 ## What you get
 
 - **Local OpenAI-compatible API** at `http://127.0.0.1:<port>/v1`: use it as a drop-in `base_url` for the OpenAI SDK, LangChain, Open WebUI, Continue, Cline and other clients.

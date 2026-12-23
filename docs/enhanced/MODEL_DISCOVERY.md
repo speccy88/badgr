@@ -1,0 +1,5 @@
+# Model discovery
+
+See [discovery and compatibility](DISCOVERY-COMPATIBILITY.md) for the provider schemas and exact assumptions. Hub queries are explicitly opt-in, bounded and paginated, including newly released models irrespective of popularity. Incomplete search coverage and request errors are reported, not represented as an exhaustive universal catalog. Immutable revisions, grouped weight shards, incomplete files, declared architecture and quantization metadata are retained where available. Remote metadata probes are bounded; they never download an entire model. Local directories and supported cache formats can be enumerated entirely offline. Never execute repository code in order to inspect metadata.
+
+Use `discover --config` with a local JSON file and then inspect the stored catalog in the dashboard. A model that fits a theoretical memory pool still requires a runtime capability confirmation and a real benchmark. Treat gated models, absent metadata, uncertain revisions and unsupported formats as review items, not compatible downloads.

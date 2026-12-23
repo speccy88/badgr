@@ -1,5 +1,6 @@
 import {parseArgs} from 'node:util';
 import fs from 'node:fs';
+import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {openStore,defaultEnhancedHome,envelope,acquireLock,recoverLock} from './store.js';
 import {createDashboard,csvRecords,htmlReport,markdownReport,svgReport} from './dashboard.js';
@@ -17,6 +18,10 @@ const HELP=`Usage: badgr enhance <command> [options]
   agent --config FILE           Run synthetic reference-agent suite with isolation
   plan --config FILE --dry-run  Build a bounded new-model review queue; no downloads
   schedule --dry-run            Print instructions only; never install a recurring task
+  scheduled-run --config FILE --dry-run  Evaluate persisted job history and budget
+  sync-serve --config FILE      Start authenticated result-only coordinator
+  sync-push --config FILE       Push summary records to private coordinator
+  framework-probe --config FILE Inspect optional agent framework
   history [--kind KIND]         Read versioned private records
   export --format json|csv|html|md|svg --file FILE
   import --file FILE            Merge compatible records from a trusted offline export
@@ -47,12 +52,12 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','estimate','probe','perf','native-bench','native-mlx','tune','agent','plan']);
+const configCommands=new Set(['discover','estimate','probe','perf','native-bench','native-mlx','tune','agent','plan','scheduled-run','sync-serve','sync-push','framework-probe']);
 const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
  if(!command||command==='help'||command==='--help'||command==='-h'){say(HELP);return 0;}
- let store,release,dashboard,abort=new AbortController();
+ let store,release,dashboard,coordinator,abort=new AbortController();
  const stop=()=>abort.abort();
  process.once('SIGINT',stop);process.once('SIGTERM',stop);
  try{
@@ -71,6 +76,7 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
    return 0;
   }
   store=await openStore(dir);
+  const envSecret=name=>{if(typeof name!=='string'||!/^BADGR_[A-Z0-9_]+$/.test(name))throw new Error('Specify a BADGR_... secret environment variable');const v=process.env[name];if(!v)throw new Error('Missing configured worker secret environment variable');return v;};
   const persist=(kind,data,meta={})=>{const record=envelope(kind,safePayload({...data,...meta}));store.add(record);print(record);return record;};
   const profile=async()=>{const {detectHardware}=await import('./hardware.js');return detectHardware({diskPath:dir});};
   switch(command){
@@ -134,6 +140,27 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     const known=store.list({kind:'performance',limit:10000}).flatMap(r=>r.payload.kind==='run'&&r.payload.artifactId&&!r.payload.loadFailure&&!r.payload.cleanupFailure&&r.payload.summary?.completed>0&&!r.payload.summary?.infrastructureFailures?[{id:r.payload.artifactId}]:[]);
     persist('plan',planCandidates({variants:catalog.variants,hardware,estimate:estimateCompatibility,limits:c.limits,known}));break;
   }
+  case 'framework-probe':{
+    const {probeFramework}=await import('./frameworks.js');const r=await probeFramework(c.framework??'reference',{depsDir:c.depsDir});print(r);if(!r.available)return 1;break;
+  }
+  case 'scheduled-run':{
+    if(!o['dry-run'])throw new Error('CLI scheduled-run currently supports dry-run only; trusted application callbacks may use runScheduled with a verified pre-job guard.');
+    const {runScheduled}=await import('./schedule-runner.js');const r=await runScheduled({plan:c.plan,profile:c.profile,home:path.join(dir,'schedule'),limits:c.limits,dryRun:true});print(r);break;
+  }
+  case 'sync-serve':{
+    const {createResultCoordinator}=await import('./worker-sync.js');
+    if(!c.workers||typeof c.workers!=='object')throw new Error('Config requires workers object mapping worker IDs to secretEnv');
+    const workers=Object.fromEntries(Object.entries(c.workers).map(([id,v])=>[id,{secret:envSecret(v.secretEnv),allowRaw:v.allowRaw===true}]));
+    const tls=c.tls?{key:fs.readFileSync(c.tls.keyFile),cert:fs.readFileSync(c.tls.certFile)}:undefined;
+    coordinator=await createResultCoordinator({store,workers,host:c.host??'127.0.0.1',port:c.port??8766,tls,allowPrivateBind:c.allowPrivateBind===true});
+    say('Private result coordinator: '+coordinator.url);
+    await new Promise(resolve=>{abort.signal.addEventListener('abort',resolve,{once:true});if(abort.signal.aborted)resolve();});break;
+  }
+  case 'sync-push':{
+    const {syncResults}=await import('./worker-sync.js');
+    const r=await syncResults({url:c.url,workerId:c.workerId,secret:envSecret(c.secretEnv),records:store.list({kind:o.kind??null,limit:10000}),includeRaw:c.includeRaw===true,allowPrivateRemote:c.allowPrivateRemote===true,batchSize:c.batchSize,timeoutMs:c.timeoutMs,signal:abort.signal});
+    print(r);break;
+  }
   case 'history':print({schema:1,records:store.list({kind:o.kind??null,limit:10000})});break;
   case 'export':{
     if(!o.file)throw new Error('--file FILE required');
@@ -152,5 +179,5 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   }
   return abort.signal.aborted?130:0;
  }catch(e){err(safePayload(e.message));return abort.signal.aborted?130:1;}
- finally{await dashboard?.close();store?.close();release?.();process.off('SIGINT',stop);process.off('SIGTERM',stop);}
+ finally{await dashboard?.close();await coordinator?.close();store?.close();release?.();process.off('SIGINT',stop);process.off('SIGTERM',stop);}
 }

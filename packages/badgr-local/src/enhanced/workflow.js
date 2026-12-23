@@ -9,10 +9,11 @@ export function planCandidates({variants,hardware,estimate,limits={},known=[]}){
     const size=m.weightBytes;
     const fit=estimate(m,hardware,limits.compatibility??{});
     const status=fit.status;
-    const hasRevision=typeof m.revision==='string'&&/^[0-9a-f]{40,64}$/i.test(m.revision);
+    const hasRevision=typeof m.revision==='string'&&/^(?:[0-9a-f]{40,64}|sha256:[0-9a-f]{64})$/i.test(m.revision);
+    const verifiedImmutable=hasRevision||(m.files?.length>0&&m.files.every(f=>typeof f.sha256==='string'&&/^[0-9a-f]{64}$/i.test(f.sha256)&&f.checksumVerified===true));
     const eligibleFit=['fully-gpu-resident','fully-unified-memory-resident','hybrid-gpu-cpu','cpu-only','fits','compatible'].includes(status);
     let decision,reason;
-    if(tested.has(m.id)){decision='skip';reason='already benchmarked immutable artifact';}
+    if(verifiedImmutable&&tested.has(m.id)){decision='skip';reason='already benchmarked immutable artifact';}
     else if(!m.complete){decision='skip';reason='incomplete artifact';}
     else if(!eligibleFit){decision='review';reason='fit/runtime compatibility not established: '+status;}
     else if(!Number.isFinite(size)||size>maxModelBytes){decision='skip';reason='model size unknown or above limit';}

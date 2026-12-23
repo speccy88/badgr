@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {groupWeightFiles,groupVariants,discoverModels,discoverHfRepo,discoverLocalModels,discoverOllamaManifests,fetchRemoteGgufHeader,nextLink,discoverHuggingFace} from '../../src/enhanced/discovery.js';
 import {parseGgufBuffer,fromGguf} from '../../src/enhanced/gguf.js';
-import {estimateCompatibility,kvEstimate,estimateContextLadder,compareMeasuredFootprint,GIB} from '../../src/enhanced/compatibility.js';
+import {estimateCompatibility,kvEstimate,estimateContextLadder,compareMeasuredFootprint,buildOverheadCalibration,predictCalibratedFootprint,GIB} from '../../src/enhanced/compatibility.js';
 import {parseNvidia,parseLinuxMem,parseMacVm,detectHardware} from '../../src/enhanced/hardware.js';
 const SHA='a'.repeat(40);
 const io=(path,size=99)=>({path,size,type:'file'});
@@ -130,4 +130,16 @@ test('group all quantizations by original model, keep revisions and publishers',
  const rows=[{id:'x',baseModel:'org/base',repo:'a/m',quantization:'Q4_K_M',format:'gguf',weightBytes:1},{id:'y',baseModel:'org/base',repo:'b/m',quantization:'INT4',format:'mlx',weightBytes:2},{id:'z',baseModel:'org/other',repo:'b/x',quantization:'INT4',format:'mlx',weightBytes:3}];
  const g=groupVariants(rows);
  assert.equal(g.length,2);assert.equal(g[0].variants.length,2);assert.deepEqual(g[0].quantizations,['Q4_K_M','INT4']);
+});
+
+test('calibration retains scope, refuses extrapolation by default, enables explicitly diagnostic predictions',()=>{
+ const scope={artifactId:'fixture@revision',runtimeId:'test-build',hardwareId:'fixture-GPU',cacheTypeK:'f16',cacheTypeV:'f16',flashAttention:false,batchSize:512,microbatch:512,concurrency:1};
+ const estimate=estimateCompatibility(model,hw,{runtime:'llama.cpp-cuda',contextTokens:4096});
+ const observation={metric:'dedicated-gpu-memory-delta',contextTokens:4096,concurrency:1,residency:'fully-gpu-resident',baselineBytes:1,peakBytes:5*GIB+1,samplingIntervalMs:180};
+ const c=buildOverheadCalibration(scope,[{scope,estimate,observation}]);assert.equal(c.status,'diagnostic-only');
+ const test=estimateCompatibility(model,hw,{runtime:'llama.cpp-cuda',contextTokens:8192});
+ assert.equal(predictCalibratedFootprint(test,c,scope).available,false);
+ const p=predictCalibratedFootprint(test,c,scope,{diagnosticExtrapolation:true});assert.equal(p.available,true);assert.equal(p.status,'diagnostic-extrapolation');assert.equal(p.usableAsLaunchGuarantee,false);
+ assert.equal(predictCalibratedFootprint(test,c,{...scope,flashAttention:true},{diagnosticExtrapolation:true}).available,false);
+ assert.throws(()=>buildOverheadCalibration(scope,[{scope:{...scope,flashAttention:true},estimate,observation}]),/mismatched/);
 });

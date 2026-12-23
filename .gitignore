@@ -18,3 +18,5 @@ benchmarks-private/
 results-private/
 reports-private/
 hardware-private/
+__pycache__/
+*.pyc
