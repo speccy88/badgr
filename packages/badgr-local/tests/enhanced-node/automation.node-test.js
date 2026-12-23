@@ -682,3 +682,87 @@ test('CLI selects practical v2 with a balanced cap and keeps ordinary v1 unchang
  assert.notEqual(await enhancedCli(['automation-config','--home',home,'--promotion-cases','8'],io),0);
  assert.equal(await enhancedCli(['automation-config','--home',home,'--promotion-protocol','badgr.synthetic.v1','--promotion-cases','8'],io),0,err);assert.equal(output.promotionProtocol,'badgr.synthetic.v1');
 }));
+
+test('opt-in cache pressure only evicts future marked draft after digest+intent and actual path absence; retained default and interrupted state fail closed', {skip:process.platform==='win32'},()=>exchange(async(home,store)=>{
+ const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b},u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b};
+ const str=x=>{const b=Buffer.from(x);return Buffer.concat([u64(b.length),b]);};
+ const fields=[['general.architecture','eagle3'],['eagle3.block_count',4],['eagle3.embedding_length',256],['eagle3.attention.head_count',4],['eagle3.attention.head_count_kv',2],['eagle3.attention.key_length',64],['eagle3.attention.value_length',64],['eagle3.context_length',8192],['eagle3.vocab_size',256]];
+ const h=Buffer.concat([Buffer.from('GGUF'),u32(3),u64(1),u64(fields.length),...fields.flatMap(([k,v])=>[str(k),u32(typeof v==='string'?8:4),typeof v==='string'?str(v):u32(v)])]);
+ const block=Buffer.alloc(2**20,42),dig=createHash('sha256').update(h);for(let i=0;i<129;i++)dig.update(block);const sha=dig.digest('hex'),bytes=h.length+129*2**20;
+ const draft={...model('draft',Buffer.from('placeholder')),weightBytes:bytes,files:[{path:'draft.gguf',sizeBytes:bytes,sha256:sha}],shape:{architecture:'eagle3',layers:4,hiddenSize:256,attentionHeads:4,kvHeads:2,keyHeadDim:64,valueHeadDim:64,contextLength:8192,vocabSize:256,metadataComplete:true,metadataSource:'gguf-header'}};
+ const target=model('b',buffers.b);
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-all',ownedCachePolicy:'retain'}});
+ const managed=join(home,'managed-models');mkdirSync(managed,{mode:0o700});
+ const plan=await downloadHfGguf({repo:draft.repo,revision:draft.revision,filename:'draft.gguf',sha256:sha,sizeBytes:bytes,destinationRoot:managed,maxDownloadBytes:bytes,minDiskBytes:0,resume:true,dryRun:true});
+ mkdirSync(dirname(plan.output),{recursive:true,mode:0o700});const fd=fs.openSync(plan.output,'wx',0o600);try{fs.writeSync(fd,h);for(let i=0;i<129;i++)fs.writeSync(fd,block);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+ const {exactStat,metadataIdentity}=await import('../../src/enhanced/file-identity.js');
+ const stateFile=join(home,'automation-state.json'),own={file:plan.output,sha256:sha,size:bytes,...metadataIdentity(await exactStat(o=>fs.promises.lstat(plan.output,o))),sourceVariant:draft,cacheEvictionEligible:true};
+ const seed={schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{[sha]:own},best:null,lastCycleId:null};
+ writeFileSync(stateFile,JSON.stringify(seed));
+ const {deps,counters}=fixtureDeps(store,[draft,target]);
+ // Simulated disk gauge, keyed to actual path existence. No real host
+ // filesystem pressure is created. The proof and unlink act on actual fixture.
+ deps.diskFree=async()=>2*2**30+(fs.existsSync(plan.output)?0:bytes);
+ const retained=await runAutomation({home,store,deps,force:true});assert.equal(counters().downloads,0);assert.ok(fs.existsSync(plan.output));assert.equal(retained.cacheEvictionActions.length,0);
+ configureAutomation({home,updates:{ownedCachePolicy:'evict-reacquirable'}});
+ // Legacy/unmarked files are never promoted to eviction authority by a setting.
+ let state=JSON.parse(fs.readFileSync(stateFile));state.owned[sha].cacheEvictionEligible=false;writeFileSync(stateFile,JSON.stringify(state));
+ await runAutomation({home,store,deps,force:true});assert.equal(counters().downloads,0);assert.ok(fs.existsSync(plan.output));
+ // Insufficient total reclaim and scheduler lock contention do not unlink.
+ state=JSON.parse(fs.readFileSync(stateFile));state.owned[sha].cacheEvictionEligible=true;writeFileSync(stateFile,JSON.stringify(state));
+ deps.diskFree=async()=>1*2**30;await runAutomation({home,store,deps,force:true});assert.ok(fs.existsSync(plan.output));assert.equal(counters().downloads,0);
+ deps.diskFree=async()=>2*2**30+(fs.existsSync(plan.output)?0:bytes);
+ const {acquireLock}=await import('../../src/enhanced/store.js'),releaseSchedule=acquireLock(join(home,'schedule'));
+ try{await runAutomation({home,store,deps,force:true});assert.ok(fs.existsSync(plan.output));assert.equal(counters().downloads,0);}finally{releaseSchedule();}
+ // A best model and any active/unknown runtime attempt are protected.
+ state=JSON.parse(fs.readFileSync(stateFile));state.owned[sha].cacheEvictionEligible=true;state.best={sha256:sha};writeFileSync(stateFile,JSON.stringify(state));
+ await runAutomation({home,store,deps,force:true});assert.ok(fs.existsSync(plan.output));assert.equal(counters().downloads,0);
+ state=JSON.parse(fs.readFileSync(stateFile));state.best=null;state.attempts.active={sha256:sha,status:'running'};writeFileSync(stateFile,JSON.stringify(state));
+ await runAutomation({home,store,deps,force:true});assert.ok(fs.existsSync(plan.output));assert.equal(counters().downloads,0);
+ state=JSON.parse(fs.readFileSync(stateFile));delete state.attempts.active;writeFileSync(stateFile,JSON.stringify(state));
+ // An interrupted intent is uncertain, not a second unlink permission.
+ state=JSON.parse(fs.readFileSync(stateFile));state.owned[sha].cacheEvictionEligible=true;state.owned[sha].cacheEviction={phase:'intent',intentId:'fixture-interrupted'};writeFileSync(stateFile,JSON.stringify(state));
+ const interrupted=await runAutomation({home,store,deps,force:true});assert.ok(fs.existsSync(plan.output));assert.equal(interrupted.cacheEvictionActions[0].status,'retained-uncertain');
+ // Test fixture only: reset interrupted intent as a separate, fresh verified
+ // case. Production never clears it automatically.
+ state=JSON.parse(fs.readFileSync(stateFile));delete state.owned[sha].cacheEviction;writeFileSync(stateFile,JSON.stringify(state));
+ const completed=await runAutomation({home,store,deps,force:true});
+ assert.equal(fs.existsSync(plan.output),false,JSON.stringify(completed.cacheEvictionActions));
+ assert.equal(completed.cacheEvictionActions[0].status,'deleted');
+ const ev=completed.cacheEvictionActions[0],intent=store.get(ev.intentId),disposition=store.get(ev.completedId);
+ assert.equal(intent.payload.publisherShaVerified,true);assert.equal(intent.payload.measured,false);
+ assert.equal(disposition.payload.status,'path-absent-verified');assert.ok(disposition.payload.observedFreeBytesDelta>0);
+ assert.equal(counters().downloads,1);assert.equal(counters().executions,1);
+ state=JSON.parse(fs.readFileSync(stateFile));assert.equal(state.owned[sha].cacheEviction.phase,'completed');assert.equal(state.owned[hash(buffers.b)].cacheEvictionEligible,true);
+ assert.equal(Object.values(state.attempts).some(x=>x.sha256===sha&&x.status==='completed'),false);
+}));
+
+test('static-cap cache eviction re-admits exact immutable descriptor only after material policy change and independent cycles', {skip:process.platform==='win32'},()=>exchange(async(home,store)=>{
+ const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b},u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b};
+ const str=x=>{const b=Buffer.from(x);return Buffer.concat([u64(b.length),b]);};
+ const fields=[['general.architecture','llama'],['llama.block_count',4],['llama.embedding_length',256],['llama.attention.head_count',4],['llama.attention.head_count_kv',2],['llama.attention.key_length',64],['llama.attention.value_length',64],['llama.context_length',8192],['llama.vocab_size',256]];
+ const h=Buffer.concat([Buffer.from('GGUF'),u32(3),u64(1),u64(fields.length),...fields.flatMap(([k,v])=>[str(k),u32(typeof v==='string'?8:4),typeof v==='string'?str(v):u32(v)])]);
+ const block=Buffer.alloc(2**20,43),dig=createHash('sha256').update(h);for(let i=0;i<129;i++)dig.update(block);const sha=dig.digest('hex'),bytes=h.length+129*2**20;
+ const cap={...model('cap',Buffer.from('placeholder')),weightBytes:bytes,files:[{path:'cap.gguf',sizeBytes:bytes,sha256:sha}]};cap.shape={...cap.shape,vocabSize:256,metadataComplete:true,metadataSource:'gguf-header'};
+ const target=model('b',buffers.b);target.shape={...target.shape,vocabSize:256,metadataComplete:true,metadataSource:'gguf-header'};
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-all',fitPolicy:'maximum-capacity',maxMemoryGiB:1.08,ownedCachePolicy:'evict-reacquirable'}});
+ const managed=join(home,'managed-models');mkdirSync(managed,{mode:0o700});
+ const plan=await downloadHfGguf({repo:cap.repo,revision:cap.revision,filename:'cap.gguf',sha256:sha,sizeBytes:bytes,destinationRoot:managed,maxDownloadBytes:bytes,minDiskBytes:0,resume:true,dryRun:true});
+ mkdirSync(dirname(plan.output),{recursive:true,mode:0o700});const fd=fs.openSync(plan.output,'wx',0o600);try{fs.writeSync(fd,h);for(let i=0;i<129;i++)fs.writeSync(fd,block);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}
+ const {exactStat,metadataIdentity}=await import('../../src/enhanced/file-identity.js');
+ const stateFile=join(home,'automation-state.json'),own={file:plan.output,sha256:sha,size:bytes,...metadataIdentity(await exactStat(o=>fs.promises.lstat(plan.output,o))),sourceVariant:cap,cacheEvictionEligible:true};
+ writeFileSync(stateFile,JSON.stringify({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{[sha]:own},best:null,lastCycleId:null}));
+ const {deps,counters}=fixtureDeps(store,[cap,target]);let t=Date.now(),now=()=>t;
+ deps.diskFree=async()=>2*2**30+(fs.existsSync(plan.output)?0:bytes);
+ const first=await runAutomation({home,store,deps,now,force:true});
+ assert.equal(first.cacheEvictionActions[0]?.category,'static-memory-policy',JSON.stringify(first.cacheEvictionActions));
+ assert.equal(fs.existsSync(plan.output),false);assert.equal(counters().downloads,1,JSON.stringify(first));
+ // Same cap/revision is not eligible to be reacquired.
+ deps.diskFree=async()=>20*2**30;t+=20000;
+ let reacquired=0;deps.download=async o=>{assert.equal(o.sha256,sha);reacquired++;throw Error('Synthetic transfer stopped before payload');};
+ await runAutomation({home,store,deps,now,force:true});assert.equal(reacquired,0);
+ configureAutomation({home,updates:{maxMemoryGiB:8}});t+=20000;
+ const observe=await runAutomation({home,store,deps,now,force:true});assert.equal(observe.admissionDecisions.find(x=>x.artifactId==='sha256:'+sha).state,'observing');assert.equal(reacquired,0);
+ t+=20000;const readmit=await runAutomation({home,store,deps,now,force:true});assert.equal(readmit.admissionDecisions.find(x=>x.artifactId==='sha256:'+sha).state,'readmitted');assert.equal(reacquired,1);
+ assert.equal(counters().executions,1); // only original target; no model load in interrupted reacquisition
+}));

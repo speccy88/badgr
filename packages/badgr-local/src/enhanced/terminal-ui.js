@@ -134,7 +134,7 @@ export class TerminalUI {
     return [...(s.history??[]).slice(0,10000).map(r=>this.row(summaryRow(r),()=>this.historyDetail(r))),...(!(s.history??[]).length?[this.row('No measured results yet.',null,{disabled:true})]:[])];
   case 5:
     return compact([
-      ...(s.preferenceFields??[]).filter(f=>f.key==='retention').map(f=>this.row(f.label+': '+scalar(prefs.retention),()=>this.editPreference(f,prefs.retention),{disabled:blocked||!has(c,'updatePreference'),detail:f.help??''})),
+      ...(s.preferenceFields??[]).filter(f=>['retention','ownedCachePolicy'].includes(f.key)).map(f=>this.row(f.label+': '+scalar(prefs[f.key]),()=>this.editPreference(f,prefs[f.key]),{disabled:blocked||!has(c,'updatePreference'),detail:f.help??''})),
       action('retentionPreview','Preview retention plan (read-only)',()=>this.perform('Previewing retention',({signal})=>c.retentionPreview({signal}),{detail:true})),
       action('archive','Write a private archive',()=>this.confirm('Create a private archive of eligible detailed records?',()=>this.perform('Archiving records',({signal})=>c.archive({signal}),{detail:true}))),
       action('applyRetention','Apply configured retention policy',()=>this.confirm('Apply retention policy? Only records archived and verified by the core may be pruned.',()=>this.perform('Applying retention',({signal})=>c.applyRetention({signal}),{detail:true}))),
@@ -245,7 +245,7 @@ export class TerminalUI {
   if(!has(this.controller,'updatePreference'))return;
   const save=n=>{
     const apply=()=>this.perform('Saving '+f.label,({signal})=>this.controller.updatePreference(f.key,n,{signal}));
-    if((f.confirm&&n===true&&v!==true)||(f.key==='ssdMode'&&n!==v&&n!=='off')||(f.key==='retention'&&n!==v&&n!=='keep-all')){this.confirm(f.key==='retention'?'Change model weight retention? Only successfully tested and verified Badgr-owned downloads may be deleted; all benchmark records remain.':'Enable '+f.label+'?',apply);return;}
+    if((f.confirm&&n===true&&v!==true)||(f.key==='ssdMode'&&n!==v&&n!=='off')||(f.key==='retention'&&n!==v&&n!=='keep-all')||(f.key==='ownedCachePolicy'&&n!==v&&n==='evict-reacquirable')){this.confirm(f.key==='retention'?'Change model weight retention? Only successfully tested and verified Badgr-owned downloads may be deleted; all benchmark records remain.':f.key==='ownedCachePolicy'?'Allow pressure-only eviction of future verified Badgr-owned downloads? Existing files, best models, and benchmark archives stay protected.':'Enable '+f.label+'?',apply);return;}
     return apply();
   };
   if(f.type==='bool')return save(!v);
@@ -509,6 +509,7 @@ export const automationPreferenceFields=Object.freeze([
  {key:'promotionMinStrict',label:'Promotion minimum strict fraction',type:'number',min:0,max:1},
  {key:'promotionMinCorrectPerMinute',label:'Promotion minimum correct/min',type:'number',min:0,max:10000},
  {key:'maxJobMinutes',label:'Maximum trial job minutes (0 = cycle)',type:'int',min:0,max:120},
+ {key:'ownedCachePolicy',label:'Owned cache pressure policy',type:'enum',choices:['retain','evict-reacquirable'],help:'Default retain. Opt-in allows pressure-only eviction of eligible future solely-owned downloads; best, imported files and archives are protected.'},
  {key:'retention',label:'Keep downloaded model weights',type:'enum',choices:['keep-all','delete-after-test','keep-best'],help:'Only verified downloads owned by Badgr can be removed. Original models and results remain.'},
  {key:'fitPolicy',label:'Hardware fit strategy',type:'enum',choices:['safe-fit','maximum-capacity'],help:'safe-fit = conservative; maximum-capacity = absolute best capacity within physical guards and explicit size limits.'},
  {key:'runtime',label:'Inference runtime',type:'enum',choices:['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal']},

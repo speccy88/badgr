@@ -5,7 +5,7 @@ const humanDate=value=>value&&Number.isFinite(new Date(value).getTime())?new Dat
 const display=value=>value===undefined||value===null||value===''?'—':String(value);
 const bool=value=>String(value===true);
 const fields={
- mode:'auto-mode',intervalHours:'auto-interval',retention:'auto-retention',runtime:'auto-runtime',
+ mode:'auto-mode',intervalHours:'auto-interval',retention:'auto-retention',ownedCachePolicy:'auto-owned-cache-policy',runtime:'auto-runtime',
  benchmarkMode:'auto-benchmark-mode',fitPolicy:'auto-fit-policy',discoveryRepos:'auto-discovery-repos',discoveryPages:'auto-discovery-pages',minModelGiB:'auto-min-size',maxModelGiB:'auto-max-size',maxMemoryGiB:'auto-memory-limit',ssdMode:'auto-ssd-mode',maxSsdGiB:'auto-ssd-limit',ssdCachePath:'auto-ssd-path',maxCandidates:'auto-max-candidates',query:'auto-query',enabled:'auto-enabled',
  binary:'auto-binary',modelRoots:'auto-root',sandboxImage:'auto-sandbox',localOnly:'auto-local-only',
  aiResearch:'auto-ai-research',aiModel:'auto-ai-model',aiDailyCallLimit:'auto-ai-daily-limit',aiJudge:'auto-ai-judge',aiJudgeModel:'auto-ai-judge-model',aiJudgeCases:'auto-ai-judge-cases',policyMode:'auto-policy-mode',policyModel:'auto-policy-model',policyDailyCallLimit:'auto-policy-daily-limit',maxPendingDownloads:'auto-max-pending-downloads',stabilizationSeconds:'auto-stabilization-window',stabilizationWaitSeconds:'auto-stabilization-wait',deleteTerminalFailures:'auto-delete-terminal-failures',stagedStudy:'auto-staged-study',stagedStudyHours:'auto-staged-study-hours',stagedStudyMinutes:'auto-staged-study-minutes',domainStudy:'auto-domain-study',domainCases:'auto-domain-cases',domainMinutes:'auto-domain-minutes',domainTier:'auto-domain-tier',domainResume:'auto-domain-resume',professionalCases:'auto-professional-cases',researchMode:'auto-research-mode',researchKnobs:'auto-research-knobs',maxResearchConfigs:'auto-max-research-configs',promotionMode:'auto-promotion-mode',promotionProtocol:'auto-promotion-protocol',promotionCases:'auto-promotion-cases',promotionMinStrict:'auto-promotion-strict',promotionMinCorrectPerMinute:'auto-promotion-throughput',maxJobMinutes:'auto-max-job-minutes',maxDownloadGiB:'auto-download-limit',maxRunMinutes:'auto-duration',contextTokens:'auto-context',maxContextTokens:'auto-max-context',allowDownloads:'auto-downloads',allowMissingTemperature:'auto-temperature'
@@ -14,7 +14,7 @@ const numberKeys=new Set(['intervalHours','minModelGiB','maxModelGiB','maxMemory
 const boolKeys=new Set(['enabled','localOnly','allowDownloads','allowMissingTemperature','aiResearch','aiJudge','deleteTerminalFailures','stagedStudy','domainStudy','domainResume']);
 export function initAutomation({demo=false,onRefresh=()=>{}}={}){
  if(demo){byId('auto-disabled-demo').hidden=false;for(const element of byId('auto-controls').querySelectorAll('input,select,textarea,button'))element.disabled=true;}
- let token=null,active=false,ownedActive=false,selected=null,initialized=false,poll=null,preview=null,busyRequest=false;
+ let token=null,active=false,ownedActive=false,selected=null,initialized=false,poll=null,preview=null,busyRequest=false,savedCachePolicy='retain';
  const status=byId('auto-status');
  const error=e=>{status.replaceChildren(node('p',e.message,'notice'));};
  async function api(path,body){
@@ -22,6 +22,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
    const data=await res.json();if(!res.ok)throw Error(data.error??res.statusText);return data;
  }
  function renderSettings(s){
+   savedCachePolicy=s?.ownedCachePolicy??'retain';
    for(const [key,id] of Object.entries(fields)){
      const input=byId(id);const value=s?.[key];
      if(value!==undefined&&value!==null)input.value=key==='modelRoots'?value.join('\n'):boolKeys.has(key)?bool(value):String(value);
@@ -114,7 +115,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
    }catch(e){try{await load();}catch{}error(e);}finally{busyRequest=false;toggle();}
  }
  byId('auto-research-knobs').addEventListener('change',()=>{if(byId('auto-research-knobs').value==='taguchi'&&Number(byId('auto-max-research-configs').value)<11)byId('auto-max-research-configs').value='11';});
- byId('auto-settings').addEventListener('submit',e=>{e.preventDefault();void action('settings',readSettings());});
+ byId('auto-settings').addEventListener('submit',e=>{e.preventDefault();const settings=readSettings();if(settings.ownedCachePolicy==='evict-reacquirable'&&savedCachePolicy!=='evict-reacquirable'&&!window.confirm('Allow pressure-only eviction of future verified Badgr-owned downloads? Best models, imported files and benchmark archives remain protected. Existing files are not authorized by this setting.'))return;void action('settings',settings);});
  byId('auto-scan').addEventListener('click',()=>void action('discover',{}));
  byId('auto-run').addEventListener('click',()=>void action('run',{force:true}));
  byId('auto-watch').addEventListener('click',()=>void action('watch',{}));

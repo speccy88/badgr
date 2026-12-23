@@ -7,20 +7,24 @@ const finite=n=>Number.isSafeInteger(n)&&n>=0;
 const SHAPE=['architecture','layers','hiddenSize','attentionHeads','kvHeads','keyHeadDim','valueHeadDim','keyHeadDimSwa','valueHeadDimSwa','contextLength','vocabSize','slidingWindow','slidingWindowPattern','layerTypes','experts','activeExperts','metadataComplete'];
 const compactShape=s=>Object.fromEntries(SHAPE.filter(k=>s?.[k]!=null).map(k=>[k,s[k]]));
 export const ADMISSION_LIMIT=1024;
-export function observationFor(candidate,{scope,runtime,version,settings}={}){
+export function materialKeyFor(candidate,{runtime,version,settings}={}){
+ const cfg=candidate.researchChoice?.configuration??candidate.researchChoice;
+ return stableHash({shape:compactShape(candidate.variant?.shape),runtime,version,fitPolicy:settings?.fitPolicy,cap:settings?.maxMemoryGiB,context:cfg?.contextTokens??settings?.contextTokens??null,config:cfg?.launchConfig??null});
+}
+export function observationFor(candidate,{scope,runtime,version,settings,evictedVerified=false}={}){
  const c=candidate,v=c.variant??{};
- if(!c.acquired?.owned||c.installed||!HASH.test(c.sha256??'')||v.source!=='huggingface'||v.private===true||v.gated===true||!REV.test(v.revision??'')||v.files?.length!==1||v.files[0].sha256!==c.sha256||!finite(c.bytes)||c.bytes!==v.weightBytes)return null;
+ if((!c.acquired?.owned&&!evictedVerified)||c.installed||!HASH.test(c.sha256??'')||v.source!=='huggingface'||v.private===true||v.gated===true||!REV.test(v.revision??'')||v.files?.length!==1||v.files[0].sha256!==c.sha256||!finite(c.bytes)||c.bytes!==v.weightBytes)return null;
  let category=null;
  if(c.modelRole?.standaloneEligible===false)category='static-standalone-role-incompatible';
- else if(c.acquired.ownedHeader?.reason==='pinned-header-shape-conflict')category='static-metadata-conflict';
- else if(c.acquired.ownedHeader&&c.acquired.ownedHeader.status!=='complete')category='metadata-incomplete';
+ else if(c.acquired?.ownedHeader?.reason==='pinned-header-shape-conflict')category='static-metadata-conflict';
+ else if(c.acquired?.ownedHeader&&c.acquired.ownedHeader.status!=='complete')category='metadata-incomplete';
  else if(c.fit?.staticMemoryCeiling)category='static-memory-policy';
  else if(!c.eligible&&c.fit?.allowed===false&&finite(c.fit.requiredBytes)&&finite(c.fit.usableBytes)&&c.fit.requiredBytes>c.fit.usableBytes)category='memory-headroom';
  const cfg=c.researchChoice?.configuration??c.researchChoice;
  const required=c.fit?.requiredBytes,usable=c.fit?.usableBytes;
  const context=cfg?.contextTokens??settings?.contextTokens??null;
- return {schema:1,sha256:c.sha256,revision:v.revision,scope:scope??null,architecture:v.shape?.architecture??null,
-  materialKey:stableHash({shape:compactShape(v.shape),runtime,version,fitPolicy:settings?.fitPolicy,cap:settings?.maxMemoryGiB,context,config:cfg?.launchConfig??null}),
+ return {schema:1,sha256:c.sha256,revision:v.revision,source:evictedVerified?'verified-evicted-descriptor-review-only':'exact-owned-observation',scope:scope??null,architecture:v.shape?.architecture??null,
+  materialKey:materialKeyFor(c,{runtime,version,settings}),
   shapeKey:stableHash(compactShape(v.shape)),completeHeader:v.shape?.metadataComplete===true&&['gguf-header','gguf-owned-header'].includes(v.shape?.metadataSource),
   category,eligible:c.eligible===true&&category===null,requiredBytes:finite(required)?required:null,usableBytes:finite(usable)?usable:null,
   marginBytes:finite(required)&&finite(usable)?usable-required:null,measured:false,runtimeStarted:false};
