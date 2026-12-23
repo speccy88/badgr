@@ -1,9 +1,10 @@
+import {initAutomation} from './automation-ui.js';
 import {isRun,hardwareLabel,inferenceView,latestMeasuredInference,agentView,tuningView} from './presentation.js';
 import {initSimulator} from './simulator-ui.js';
 import {chartWithExport,matchedPlot} from './charts.js';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
 const id=x=>document.getElementById(x);
-let rows=[],counts={},demoMode=false;
+let rows=[],counts={},demoMode=false,automationInitialized=false,matrixStarted=false;
 const empty=text=>el('div',text,'empty');
 const clear=node=>node.replaceChildren();
 const fmt=x=>x==null?'—':typeof x==='number'?Number(x.toFixed(2)).toLocaleString():String(x);
@@ -83,7 +84,7 @@ function renderRuntimes(){
  else {const candidate=[...sel.options].find(o=>o.value&&o.textContent.endsWith('detected'));if(candidate)sel.value=candidate.value;}
 }
 function renderHistory(){const kind=id('filter').value;const subset=rows.filter(r=>!kind||kind===r.kind);id('history').replaceChildren(...(subset.length?subset.map(details):[empty('No matching records.')]));}
-for(const b of document.querySelectorAll('[data-tab]'))b.addEventListener('click',()=>{for(const x of document.querySelectorAll('main>section'))x.hidden=x.id!==b.dataset.tab;for(const x of document.querySelectorAll('[data-tab]'))x.classList.toggle('selected',x===b);});
+for(const b of document.querySelectorAll('[data-tab]'))b.addEventListener('click',()=>{for(const x of document.querySelectorAll('main>section'))x.hidden=x.id!==b.dataset.tab;for(const x of document.querySelectorAll('[data-tab]'))x.classList.toggle('selected',x===b);if(b.dataset.tab==='matrix'){void loadMatrix();}});
 id('filter').addEventListener('change',renderHistory);
 id('hardware-select').addEventListener('change',renderRuntimes);
 id('recommend-form').addEventListener('submit',async ev=>{ev.preventDefault();const target=id('recommend-results');target.replaceChildren(empty('Calculating matched sets…'));try{
@@ -99,7 +100,8 @@ id('estimate').addEventListener('submit',async ev=>{ev.preventDefault();const ta
  const more=el('td'),d=el('details'),summary=el('summary','Memory breakdown');if(Number.isFinite(e.totalBytes)&&e.totalBytes>0){for(const [label,n] of [['Weights',e.weightsBytes],['KV cache',e.kvBytes],['Overhead',e.overheadBytes]]){if(!Number.isFinite(n))continue;const line=el('div',label+' '+fmt(n/1073741824)+' GiB '),bar=el('progress');bar.max=e.totalBytes;bar.value=n;bar.setAttribute('aria-label',label);line.append(bar);d.append(line);}}d.prepend(summary);d.append(el('pre',JSON.stringify(e,null,2)));more.append(d);tr.append(more);table.append(tr);}
  const wrap=el('div',null,'table');wrap.append(table);target.replaceChildren(data.rows.length?wrap:empty('No model rows in selected catalog.'));
  }catch(e){target.replaceChildren(empty(e.message));}});
-async function refresh(){try{const data=await json('/api/records');demoMode=data.demo===true;rows=data.records.filter(r=>demoMode||r.payload.source!=='synthetic-demo');counts=data.summary??{};id('demo-banner').hidden=!data.demo;if(demoMode){ id('comparison-eyebrow').textContent='FICTIONAL EXAMPLES';id('comparison-description').textContent='Fictional sample values demonstrate the layout and matched ranking. No actual model or hardware was measured.';id('rank-submit').textContent='Rank illustrative results';id('rank-description').textContent='Illustrative matched trial sets (fictional).';id('export').replaceChildren(el('h1','Demonstration data'),el('p','Exports are disabled in this isolated fictional demo.'));}render();id('error').textContent='';}catch(e){id('error').textContent=e.message;}}
+async function loadMatrix(){try{const m=await import('./matrix-ui.js');if(!matrixStarted){matrixStarted=true;await m.initBenchmarkMatrix({demo:demoMode});}else if(m.refreshBenchmarkMatrix)await m.refreshBenchmarkMatrix();}catch(e){id('matrix-results').textContent=e.message;}}
+async function refresh(){try{const data=await json('/api/records');demoMode=data.demo===true;rows=data.records.filter(r=>demoMode||r.payload.source!=='synthetic-demo');counts=data.summary??{};id('demo-banner').hidden=!data.demo;if(demoMode){ id('comparison-eyebrow').textContent='FICTIONAL EXAMPLES';id('comparison-description').textContent='Fictional sample values demonstrate the layout and matched ranking. No actual model or hardware was measured.';id('rank-submit').textContent='Rank illustrative results';id('rank-description').textContent='Illustrative matched trial sets (fictional).';id('export').replaceChildren(el('h1','Demonstration data'),el('p','Exports are disabled in this isolated fictional demo.'));}render();if(!automationInitialized){automationInitialized=true;initAutomation({demo:demoMode,onRefresh:refresh});}id('error').textContent='';}catch(e){id('error').textContent=e.message;}}
 function setTheme(value){document.documentElement.dataset.theme=value;id('theme-toggle').textContent=value==='light'?'Dark theme':'Light theme';try{localStorage.setItem('badgr-theme',value);}catch{}}
 let theme='dark';try{if(localStorage.getItem('badgr-theme')==='light')theme='light';}catch{}setTheme(theme);id('theme-toggle').addEventListener('click',()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark'));
 refresh();

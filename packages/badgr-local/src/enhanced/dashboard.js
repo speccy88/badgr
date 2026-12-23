@@ -1,7 +1,8 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import {randomBytes,timingSafeEqual} from 'node:crypto';
 import { openStore } from './store.js';
-const assets=new Map([['/','index.html'],['/app.js','app.js'],['/presentation.js','presentation.js'],['/simulator-ui.js','simulator-ui.js'],['/charts.js','charts.js'],['/style.css','style.css']]);
+const assets=new Map([['/','index.html'],['/app.js','app.js'],['/automation-ui.js','automation-ui.js'],['/matrix-ui.js','matrix-ui.js'],['/matrix.css','matrix.css'],['/presentation.js','presentation.js'],['/simulator-ui.js','simulator-ui.js'],['/charts.js','charts.js'],['/style.css','style.css']]);
 const types={html:'text/html; charset=utf-8',js:'application/javascript; charset=utf-8',css:'text/css; charset=utf-8'};
 const enc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function csvRecords(records){
@@ -25,18 +26,87 @@ export function svgReport(records){
   const max=Math.max(1,...kinds.map(k=>records.filter(r=>r.kind===k).length));
   return '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="'+(100+48*kinds.length)+'" viewBox="0 0 900 '+(100+48*kinds.length)+'"><rect width="100%" height="100%" fill="#0b101a"/><g fill="#e9f2ff" font-family="system-ui,sans-serif"><text x="36" y="44" font-size="24" font-weight="bold">Badgr · Stored record inventory</text><text x="36" y="70" font-size="13">Counts only; not a performance comparison.</text>'+kinds.map((k,i)=>{const n=records.filter(r=>r.kind===k).length,y=90+i*48;return '<text x="36" y="'+(y+20)+'" font-size="15">'+enc(k)+'</text><rect x="240" y="'+y+'" width="'+(580*n/max)+'" height="26" fill="#38bdf8" rx="5"/><text x="850" y="'+(y+20)+'" text-anchor="end" font-size="14">'+n+'</text>';}).join('')+'</g></svg>';
 }
-export async function createDashboard({dir,port=8765,demo=false}={}){
+export async function createDashboard({dir,port=8765,demo=false,automationApi}={}){
   if(!Number.isInteger(port)||port<0||port>65535)throw new Error('Invalid port');
   const store=await openStore(dir);
   let actualPort=null;
+  const token=randomBytes(32).toString('hex');
+  let job={active:false},jobController=null,jobPromise=null,discovering=false;
+  const sendJson=(reply,status,data)=>reply(status,'application/json',JSON.stringify(data));
+  const authorized=req=>{
+    const candidate=req.headers['x-badgr-token'];
+    return typeof candidate==='string'&&/^[a-f0-9]{64}$/.test(candidate)&&timingSafeEqual(Buffer.from(candidate),Buffer.from(token))&&
+      ['http://127.0.0.1:'+actualPort,'http://localhost:'+actualPort].includes(req.headers.origin)&&
+      req.headers['content-type']?.split(';')[0]==='application/json';
+  };
+  async function body(req){
+    const chunks=[];let n=0;
+    for await(const part of req){n+=part.length;if(n>16384)throw Error('Request body too large');chunks.push(part);}
+    const data=JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');
+    if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Expected object');
+    return data;
+  }
   const server=http.createServer(async(req,res)=>{
     const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"};
     const reply=(status,type,data)=>{res.writeHead(status,{...headers,'Content-Type':type});res.end(data);};
     try{
       if(!['127.0.0.1:'+actualPort,'localhost:'+actualPort].includes(req.headers.host))return reply(403,'text/plain','Forbidden host');
       if(req.headers.origin&&!['http://127.0.0.1:'+actualPort,'http://localhost:'+actualPort].includes(req.headers.origin))return reply(403,'text/plain','Forbidden origin');
-      if(req.method!=='GET')return reply(405,'text/plain','Read-only dashboard');
       const url=new URL(req.url,'http://127.0.0.1');
+      if(url.pathname.startsWith('/api/automation/')){
+        const action=url.pathname.slice('/api/automation/'.length);
+        if(demo){
+          if(req.method!=='GET')return sendJson(reply,403,{error:'Automation is disabled in demonstration mode'});
+          if(action==='status')return sendJson(reply,200,{active:false,automation:{settings:{enabled:false,mode:'automatic',benchmarkMode:'agent',discoveryRepos:12,discoveryPages:1,intervalHours:24,retention:'keep-best',runtime:'auto',maxModelGiB:8,maxCandidates:3,allowDownloads:false,localOnly:false,binary:'llama-server',modelRoots:[],sandboxImage:'auto',maxDownloadGiB:8,maxRunMinutes:60,contextTokens:4096,allowMissingTemperature:false},runtime:'fictional CUDA',completed:3,archives:[{status:'fictional completed cycle',finishedAt:'2026-01-01T12:00:00Z',best:{model:'Example Balanced 8B'},results:[{model:'Example Balanced 8B',status:'fictional completed',correctTasksPerMinute:5.25}]}]}});
+          if(action==='preview')return sendJson(reply,200,{candidates:[{id:'fictional-1',model:'Example Tiny 2B',quantization:'Q4_K_M',bytes:1.2*2**30,installed:true,eligible:true},{id:'fictional-2',model:'Example New 7B',quantization:'Q4_K_M',bytes:4.4*2**30,source:'Fictional catalog',eligible:true},{id:'fictional-3',model:'Example Balanced 8B',quantization:'Q4_K_M',bytes:4.96*2**30,eligible:false,reason:'Example: already benchmarked'},{id:'fictional-4',model:'Example Large 70B',quantization:'Q4_K_M',bytes:42*2**30,eligible:false,reason:'Example: exceeds memory budget'}]});
+          return sendJson(reply,403,{error:'Automation is disabled in demonstration mode'});
+        }
+        const {getAutomationStatus,configureAutomation,previewAutomation,runAutomation,watchAutomation}=automationApi??await import('./automation.js');
+        if(req.method==='GET'){
+          if(action==='status')return sendJson(reply,200,{token,automation:await getAutomationStatus({home:dir,store}),active:job.active||discovering,job});
+          if(action==='preview')return sendJson(reply,200,await previewAutomation({home:dir,store,refresh:false}));
+          return sendJson(reply,405,{error:'POST required'});
+        }
+        if(req.method!=='POST')return sendJson(reply,405,{error:'Unsupported method'});
+        if(!authorized(req))return sendJson(reply,403,{error:'Local authorization required'});
+        const data=await body(req);
+        if(action==='cancel'){
+          if(jobController)jobController.abort();
+          return sendJson(reply,200,{cancelRequested:Boolean(jobController)});
+        }
+        if(job.active||discovering)return sendJson(reply,409,{error:'Another automation operation is active'});
+        if(action==='settings'){
+          const allowed=new Set(['mode','intervalHours','retention','runtime','maxModelGiB','maxCandidates','query','enabled','binary','modelRoots','sandboxImage','maxDownloadGiB','maxRunMinutes','contextTokens','benchmarkMode','discoveryRepos','discoveryPages','localOnly','allowDownloads','allowMissingTemperature']);
+          if(Object.keys(data).some(k=>!allowed.has(k)))return sendJson(reply,400,{error:'Unsupported preference'});
+          return sendJson(reply,200,await configureAutomation({home:dir,updates:data}));
+        }
+        if(action==='discover'){
+          discovering=true;jobController=new AbortController();
+          try{return sendJson(reply,200,await previewAutomation({home:dir,store,refresh:true,signal:jobController.signal}));}
+          finally{discovering=false;jobController=null;}
+        }
+        if(action==='watch'){
+          const state=await getAutomationStatus({home:dir,store});
+          if(job.active||discovering)return sendJson(reply,409,{error:'Another automation operation is active'});
+          if(!state.settings?.enabled||state.settings.mode!=='automatic')return sendJson(reply,409,{error:'Enable automatic mode in preferences before starting session scheduling'});
+          jobController=new AbortController();job={active:true,watching:true,startedAt:new Date().toISOString()};
+          const signal=jobController.signal;
+          jobPromise=Promise.resolve().then(()=>watchAutomation({home:dir,store,signal,onCycle:result=>{job={...job,result};}}))
+            .then(()=>{job={...job,active:false,watching:false};},e=>{job={...job,active:false,watching:false,error:e.message};})
+            .finally(()=>{jobController=null;jobPromise=null;});
+          return sendJson(reply,202,{accepted:true});
+        }
+        if(action==='run'){
+          if(Object.keys(data).some(k=>!['force','modelId'].includes(k))||(data.modelId!==undefined&&(typeof data.modelId!=='string'||data.modelId.length>1024)))return sendJson(reply,400,{error:'Invalid run options'});
+          jobController=new AbortController();job={active:true,startedAt:new Date().toISOString()};
+          jobPromise=Promise.resolve().then(()=>runAutomation({home:dir,store,force:data.force===true,modelId:data.modelId,signal:jobController.signal}))
+            .then(result=>{job={...job,active:false,result};},e=>{job={...job,active:false,error:e.message};})
+            .finally(()=>{jobController=null;jobPromise=null;});
+          return sendJson(reply,202,{accepted:true});
+        }
+        return sendJson(reply,404,{error:'Unknown automation action'});
+      }
+      if(req.method!=='GET')return reply(405,'text/plain','Read-only dashboard');
       if(assets.has(url.pathname)){
         const f=assets.get(url.pathname);return reply(200,types[f.split('.').pop()],await fs.readFile(new URL('./dashboard/'+f,import.meta.url)));
       }
@@ -44,6 +114,18 @@ export async function createDashboard({dir,port=8765,demo=false}={}){
         const kind=url.searchParams.get('kind');
         const records=store.list({kind,limit:1000});
         return reply(200,'application/json',JSON.stringify({schema:1,demo,records,summary:store.countSummary(),historyLimit:1000}));
+      }
+      if(url.pathname==='/api/matrix'){
+        const {buildBenchmarkMatrix}=await import('./matrix.js');
+        const runs=store.list({runsOnly:true,limit:10000});
+        const more=store.list({runsOnly:true,limit:1,offset:10000}).length>0;
+        // Prioritize run-level rows, then attach bounded trial detail from the
+        // archive; individual trial records always remain available in history.
+        const details=['performance','agent','tuning'].flatMap(kind=>store.list({kind,payloadKind:'trial',limit:10000}));
+        const cycles=store.list({kind:'plan',payloadKind:'automation-cycle',limit:10000});
+        const matrix=buildBenchmarkMatrix([...runs,...details,...cycles],{allowDemo:demo,inputLimit:50000,displayLimit:10000});
+        if(more)matrix.warning=[matrix.warning,'More than 10,000 runs are archived; this view displays the latest 10,000. Older rows remain available in the private store.'].filter(Boolean).join(' ');
+        return sendJson(reply,200,matrix);
       }
       if(url.pathname==='/api/recommend'){
         const {recommendRuns}=await import('./recommendation.js');
@@ -89,5 +171,5 @@ export async function createDashboard({dir,port=8765,demo=false}={}){
   try{await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});}
   catch(e){store.close();throw e;}
   actualPort=server.address().port;
-  return {server,url:'http://127.0.0.1:'+actualPort,close:()=>new Promise((resolve,reject)=>server.close(e=>{store.close();e?reject(e):resolve();}))};
+  return {server,url:'http://127.0.0.1:'+actualPort,close:async()=>{jobController?.abort();await jobPromise;return new Promise((resolve,reject)=>server.close(e=>{store.close();e?reject(e):resolve();}));}};
 }

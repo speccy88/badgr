@@ -46,9 +46,25 @@ By default the coordinator only binds a literal loopback address. Use a private 
 
 Requests are HMAC-SHA256 signed over version, method, path, worker ID, timestamp, nonce and exact body SHA-256. Timestamp window is five minutes, replay nonce cache bounded; duplicate result IDs are idempotent across restart. The replay cache is process-local, not durable; a restart cannot create duplicate records because content-addressed sync IDs are retained in SQLite. Incoming records are schema/version checked, redaction checked and transactionally ingested. Altered projection content receives a different record ID (separate projection), rather than overwriting historical data. One request accepts at most 128 records and 8 MiB; default sync sends 64 records per batch from at most 10,000 supplied records and caps individual request duration. Larger exports require explicit partitioning by the caller. No automatic retries; after an interrupted batch, repeat the operation and already accepted records deduplicate. The coordinator does not accept untrusted job descriptions, backend configuration to execute, or arbitrary code.
 
-## Bounded manual/scheduled execution
+## No-JSON standalone automation (recommended)
 
-The existing `planCandidates` planner discovers eligible installed models or proposes downloads for operator review. The new runner consumes a versioned plan without executing arbitrary strings or automatically downloading any model. Preview first:
+Use **Automation** in the web dashboard or `badgr enhance tui` over SSH. Both share the private preferences and archive. The CLI also supports flags without user-maintained JSON:
+
+```sh
+badgr enhance automation-config --enabled true --mode automatic --interval-hours 24 --retention keep-best --allow-downloads true
+badgr enhance automation-discover
+badgr enhance automation-run --dry-run
+badgr enhance automation-run
+badgr enhance automation-summary
+```
+
+The default is disabled; the download toggle is independently off. Set `--local-only true` for offline discovery. Select an exact candidate with `automation-run --model ID`, or let the runner automatically test compatible unseen artifacts. `--force` bypasses the due time, not immutable artifact deduplication. The runner records successful, failed and skipped cycles; cancelled or failed attempts back off rather than becoming successful scores. The foreground `automation-watch` command can run unattended until interrupted; a cron job can instead call `automation-run` repeatedly (the saved interval controls eligibility). A CLI or agent can read structured summaries and compare archived evidence. No OS schedule is installed.
+
+Automatic execution currently manages single-file GGUF via an installed llama-server CPU, CUDA or Metal backend. Runtime capability, verified source checksums, disk budget and resource guards constrain eligible candidates. Choose `--benchmark-mode agent` for isolated quick agent quality + inference tests (requires preloaded trusted sandbox) or `--benchmark-mode inference` for throughput without executing agent tools. Best-model retention uses a scope-specific rank: strict task success then useful throughput for agent benchmarks, measured generation speed for the inference-only scope. It never ranks across incompatible scopes. Download retention affects exclusively immutable artifacts the runner owns and verifies; original user models and benchmark records remain. See [README](../../README.md) for usage.
+
+## Advanced bounded manual/scheduled execution
+
+The separate low-level `planCandidates` planner discovers eligible installed models or proposes downloads for operator review. The new runner consumes a versioned plan without executing arbitrary strings or automatically downloading any model. Preview first:
 
 ```js
 import {runScheduled} from './packages/badgr-local/src/enhanced/schedule-runner.js';
@@ -124,7 +140,7 @@ Each job stores measured performance with one repetition of the three runtime sm
 
 ## Explicit model acquisition
 
-A separate `download-model` CLI command supports one explicitly selected public single-file Hugging Face GGUF pinned to an immutable commit SHA. It does not execute repository code, auto-select a model, enable remote-code loading, or run from scheduled workflow decisions. Preview first; the selected output directory must already exist.
+For low-level explicit acquisitions, a separate `download-model` CLI command supports one explicitly selected public single-file Hugging Face GGUF pinned to an immutable commit SHA. It does not execute repository code, auto-select a model, enable remote-code loading, or run from scheduled workflow decisions. Preview first; the selected output directory must already exist.
 
 ```json
 {

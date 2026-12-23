@@ -36,7 +36,7 @@ const HELP=`Usage: badgr enhance <command> [options]
   history [--kind KIND]         Read versioned private records
   export --format json|csv|html|md|svg --file FILE
   import --file FILE            Merge compatible records from a trusted offline export
-  dashboard [--port N]          Read-only private loopback dashboard (default 8765)
+  dashboard [--port N]          Private loopback dashboard and automation controls (default 8765)
   recover-lock                 Explicit recovery when the local PID is demonstrably dead
 
 Options:

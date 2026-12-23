@@ -2,7 +2,7 @@
 
 **A local AI benchmarking workbench for making informed model and hardware decisions.**
 
-Badgr Lab is an independent, Apache-2.0 fork of [AiBadgr/badgr](https://github.com/AiBadgr/badgr). It extends the original Badgr Local inference server and benchmark with an opt-in, reproducible lab: discover models, assess memory requirements, measure actual performance, compare matched workloads, and explore hypothetical hardware before purchasing or upgrading.
+Badgr Lab is an independent, Apache-2.0 fork of [AiBadgr/badgr](https://github.com/AiBadgr/badgr). It extends the original Badgr Local inference server and benchmark with an opt-in, reproducible benchmark runner: discover models for your hardware, select or automatically test unseen compatible variants, archive measurements, and explore hypothetical hardware before purchasing or upgrading.
 
 It is for local-model enthusiasts, developers, and researchers who want to know not just how quickly a model generates tokens, but how reliably it completes a useful task on their own hardware.
 
@@ -15,10 +15,11 @@ It is for local-model enthusiasts, developers, and researchers who want to know 
 | Measure | Local OpenAI-compatible and Ollama endpoints, managed llama.cpp, native llama-bench and MLX measurements |
 | Optimize | Bounded measured tuning with held-out validation |
 | Evaluate agents | Versioned synthetic tasks, strict artifact checks, reference agent and optional Pi/Nanobot adapters |
-| Compare | Matched task rankings, latency, throughput, confidence intervals and Pareto frontiers |
+| Compare | Interactive sortable matrix of measured benchmark results; matched task rankings, latency, throughput, confidence intervals and Pareto frontiers |
 | Explore hardware | Editable hypothetical RAM, GPU/VRAM, context, quantization and CAD cost assumptions |
 | Preserve evidence | Private SQLite history, local dashboard, JSON/CSV/HTML/Markdown/SVG exports and chart PNG |
-| Automate carefully | Explicit guarded schedules, verified immutable downloads and authenticated result-only synchronization |
+| Automate | Adjustable discovery cadence, automatic or manual selection, exact-identity deduplication, verified downloads, retention policies, and archived results |
+| Use anywhere | Responsive web UI, interactive terminal UI for SSH/headless machines, and scriptable CLI for cron and agents |
 
 ## Design philosophy
 
@@ -26,7 +27,7 @@ It is for local-model enthusiasts, developers, and researchers who want to know 
 - **Evidence over marketing.** Generation speed, prompt processing, first-response latency, task success and memory mean different things. Unknown values stay unavailable; simulated values are never presented as measurements.
 - **Fair comparison.** Rank only comparable task sets and settings. Preserve runtime, model, hardware, test version and workload identity. A fast model is not necessarily the best coding or agent model.
 - **Hardware-neutral.** Detect the machine where the program runs. User-defined profiles are hypothetical, not hard-coded machine benchmarks.
-- **Explicit resource ownership.** Never unload someone else's model, install a permanent job, or download weights behind the operator's back.
+- **Explicit resource ownership.** Unattended downloads and retention are opt-in. Only models downloaded and owned by Badgr may be removed; existing files and benchmark evidence are preserved. An OS schedule is created by the operator, not installed silently.
 - **Keep the original spirit.** The dark navy/cyan interface carries forward the upstream benchmark's visual language. The existing Badgr Local control panel, legacy benchmark and functional interfaces remain available without promotional sign-up cards.
 
 ## Screenshots and interactive demonstration
@@ -37,11 +38,29 @@ The screenshots for this guide use an isolated **fictional demonstration dataset
 node packages/badgr-local/examples/enhanced/demo.mjs
 ```
 
-Open the printed loopback URL (port 8766 by default). Overview shows recorded hardware and throughput; Comparisons shows the illustrative runs and matched workload charts; Hardware simulator lets you change capacities and assumptions. Exports are disabled in demo mode. Press Ctrl+C to stop and clean up its temporary store.
+Open the printed loopback URL (port 8766 by default). Overview shows recorded hardware and throughput; Comparisons shows the illustrative runs and matched workload charts; Hardware simulator lets you change capacities and assumptions. Automation actions and exports are disabled in demo mode. Press Ctrl+C to stop and clean up its temporary store.
 
 ### Overview
 
 ![Badgr Lab dashboard with a fictional hardware profile and example throughput](docs/enhanced/screenshots/overview.png)
+
+### Automated discovery and benchmark preferences
+
+![Read-only automation controls and fictional compatibility candidates](docs/enhanced/screenshots/automation.png)
+
+### Terminal interface
+
+![Interactive terminal interface in the matching Badgr palette](docs/enhanced/screenshots/terminal.png)
+
+![Terminal candidate selection and compatibility](docs/enhanced/screenshots/terminal-candidates.png)
+
+![Terminal benchmark comparison matrix with fictional data](docs/enhanced/screenshots/terminal-matrix.png)
+
+Try the same fictional terminal demonstration in an interactive terminal with `node packages/badgr-local/examples/enhanced/terminal-demo.mjs`. It does not read your private results or launch models.
+
+### Interactive benchmark matrix
+
+![Sortable benchmark matrix with distinct matched test groups](docs/enhanced/screenshots/matrix.png)
 
 ### Matched workload comparisons
 
@@ -55,7 +74,7 @@ Open the printed loopback URL (port 8766 by default). Overview shows recorded ha
 
 <img src="docs/enhanced/screenshots/mobile.png" alt="Responsive Badgr Lab overview on a narrow viewport, using fictional data" width="360">
 
-These are actual browser captures of the running application in its demo mode. All models, metrics, hardware and prices in the screenshots are fictional or explicitly hypothetical; the demo's records cannot enter normal rankings or be exported as benchmark results.
+These are actual captures of the running browser and terminal interfaces in isolated demonstration mode. All models, metrics, hardware and prices in the screenshots are fictional or explicitly hypothetical; the demo's records cannot enter normal rankings or be exported as benchmark results.
 
 ## Quick start
 
@@ -72,41 +91,50 @@ node packages/badgr-local/bin/badgr-local.js enhance --help
 
 This installs the JavaScript dependencies, not model weights, GPU drivers or an inference runtime. The enhanced CLI is invoked through the checkout entry point in this tutorial. If you package the fork's CLI, `badgr enhance` is its short form. Do not install the upstream npm CLI expecting this fork's enhanced commands.
 
-Choose an existing local runtime independently: llama.cpp for your CPU or supported accelerator, Ollama if installed, or MLX-LM on Apple Silicon. For a first functional benchmark start a model you already have using that runtime, then leave its HTTP endpoint running.
+Install the inference runtime for the hardware you will use. Automatic runs manage their own llama-server process; advanced adapters also support already-running Ollama and OpenAI-compatible endpoints and native MLX measurements.
 
-### 2. Detect your hardware and discover models
+### 2. Choose your interface (no JSON configuration)
+
+From the checkout, launch either interface:
 
 ```bash
-node packages/badgr-local/bin/badgr-local.js enhance hardware
-node packages/badgr-local/bin/badgr-local.js enhance discover --config packages/badgr-local/examples/enhanced/discover.json
+# Browser dashboard, local machine
 node packages/badgr-local/bin/badgr-local.js enhance dashboard
+
+# Interactive terminal interface, including SSH sessions
+node packages/badgr-local/bin/badgr-local.js enhance tui
 ```
 
-The supplied discovery example explicitly opts into a small Hugging Face metadata search; it **does not download weights**. To stay offline, copy the JSON file, set `huggingFace: false` and provide `localRoots` and/or `ollamaRoots` for installed files. The dashboard prints its URL (default http://127.0.0.1:8765).
+The web dashboard prints a private loopback URL, normally http://127.0.0.1:8765. Open **Automation**. In the terminal UI, choose the corresponding automation section. Both interfaces use the same private preferences and benchmark archive. On a remote machine, keep the dashboard local and optionally forward its port through an authenticated SSH session; no public listener is required.
 
-### 3. Measure a running model
+1. Install an appropriate local inference runtime (automatic execution currently supports an installed **llama-server** for CPU, CUDA or Metal). Choose inference-only speed tests on machines without an agent sandbox, or prepare a local isolated agent sandbox for quality evaluation; see [installation](docs/enhanced/INSTALLATION.md).
+2. Select **Discover compatible models**. Badgr detects the current hardware and scans common model locations and, if enabled, public Hugging Face GGUF metadata.
+3. Choose a particular compatible candidate to test, or select automatic mode to let Badgr choose new compatible candidates. The download toggle explicitly permits bounded downloads of verified immutable artifacts.
+4. Set the discovery interval, model and download size limits, runtime, and retention policy. The default cadence is 24 hours. Select **Run now**, **Test selected model**, or **Start session scheduling** to run whenever due while the dashboard is open. Already completed benchmark identities are skipped, including previously downloaded weights that Badgr has since removed.
+5. Inspect the archived run report, including blocked or skipped models. Benchmarks and their evidence remain in the archive even if Badgr removes a model's downloaded weights. **Keep best** ranks comparable agent tests by strict accuracy, then correct tasks/minute, or inference-only tests by observed generation speed. It never ranks different hardware or protocols as though identical.
 
-Copy [perf-endpoint.json](packages/badgr-local/examples/enhanced/perf-endpoint.json) to your own private directory and edit the runtime URL and model ID. Example shape:
+### 3. Run unattended from cron or an agent
 
-```json
-{
-  "backend": {
-    "kind": "openai",
-    "baseURL": "http://127.0.0.1:8080",
-    "model": "REPLACE-WITH-INSTALLED-ID"
-  },
-  "benchmark": {"repetitions": 3, "warmups": 1, "maxTokens": 128, "timeoutMs": 120000}
-}
-```
-
-Probe it first, then benchmark it:
+You can configure and query automation from the CLI without creating JSON files:
 
 ```bash
-node packages/badgr-local/bin/badgr-local.js enhance probe --config my-perf.json
-node packages/badgr-local/bin/badgr-local.js enhance perf --config my-perf.json
+node packages/badgr-local/bin/badgr-local.js enhance automation-config --enabled true --mode automatic --interval-hours 24 --retention keep-best --allow-downloads true
+node packages/badgr-local/bin/badgr-local.js enhance automation-discover
+node packages/badgr-local/bin/badgr-local.js enhance automation-run --dry-run
+node packages/badgr-local/bin/badgr-local.js enhance automation-run
+node packages/badgr-local/bin/badgr-local.js enhance automation-status
+node packages/badgr-local/bin/badgr-local.js enhance automation-summary
+# Alternatively, keep a foreground runner active; Ctrl+C stops it.
+node packages/badgr-local/bin/badgr-local.js enhance automation-watch
 ```
 
-The endpoint must already exist and serve the selected model. Missing native token timings stay unknown. For native prompt/generation throughput, use `native-bench --config FILE` or `native-mlx --config FILE` with an installed binary/environment and already installed model; see [backend configuration](docs/enhanced/BACKENDS.md). Keep exact context, quantization and generation settings with every result.
+To select an individual candidate from discovery, use `automation-run --model EXACT_CATALOG_ID`. A forced cycle bypasses the time window, not duplicate detection. Select agent quality (requires an isolated sandbox) or inference-only speed with `--benchmark-mode inference`; scores and retention rankings are scoped separately. The CLI emits structured result summaries for agents, including status, archived measurements and any blockers; an agent can run a cycle and return those verified results rather than inventing scores. A cron job can invoke the run command hourly, and the saved cadence controls whether new discovery and tests are due. Choose an appropriate absolute executable/check-out path and keep logs private:
+
+```cron
+0 * * * * cd /absolute/path/to/badgr && /absolute/path/to/node packages/badgr-local/bin/badgr-local.js enhance automation-run >> /private/path/badgr-automation.log 2>&1
+```
+
+An existing runtime, approved resource limits and available disk/RAM/accelerator headroom are required. Badgr never installs drivers or changes your system scheduler automatically. If a model cannot run safely or a source fails, the archive records the reason rather than treating it as a benchmark score.
 
 ### 4. Compare hardware and model fit
 
@@ -114,14 +142,9 @@ Open **Compatibility ladder**, select your saved hardware and catalog, choose th
 
 ### 5. Evaluate agent quality
 
-Copy [agent.json](packages/badgr-local/examples/enhanced/agent.json), supply the local endpoint/model, and prepare a trusted Python container image using rootless Podman with cgroup v2. The evaluator validates the sandbox and disables executable trials rather than falling back to host execution.
+Automatic runs use a versioned quick benchmark when an isolated local sandbox is available. Executable tasks use a verified rootless Podman environment; the evaluator never falls back to unrestricted host execution. The reference agent, Pi and optional Nanobot adapters remain available for advanced comparisons.
 
-```bash
-node packages/badgr-local/bin/badgr-local.js enhance agent --config my-agent.json
-node packages/badgr-local/bin/badgr-local.js enhance recommend
-```
-
-Start with the quick level before larger suites. Review [agent benchmark design](docs/enhanced/AGENT_BENCHMARKS.md), [scoring](docs/enhanced/SCORING.md) and framework installation instructions. In Comparisons, select the workload and rank matched runs. Strict successful tasks/minute measures useful throughput, not raw token speed. Pi and Nanobot are optional; their versioned dependencies and isolation requirements are documented.
+In **Benchmark matrix**, review results side by side, search and sort metrics within each matched group; use **Comparisons** for matched charts and workload rankings. Strict successful tasks/minute measures useful throughput, not raw token speed. Review [agent benchmark design](docs/enhanced/AGENT_BENCHMARKS.md), [scoring](docs/enhanced/SCORING.md) and framework installation instructions. For advanced, explicitly configured custom endpoints and native protocols see [backend configuration](docs/enhanced/BACKENDS.md). These low-level pathways are optional, not required for the normal automation workflow.
 
 ### 6. Keep and share results
 
@@ -146,7 +169,7 @@ Records live in `~/.badgr-local/enhanced` by default; `--home DIR` selects a sep
 | `sync-serve --config FILE` / `sync-push --config FILE` | Authenticated result-only synchronization |
 | `calibrate --config FILE` | Compare compatible footprint measurements and scope calibration |
 
-Prefix these commands with `node packages/badgr-local/bin/badgr-local.js enhance`. Read the [scheduler and worker guide](docs/enhanced/WORKERS-SCHEDULER.md) before enabling actual downloads or runs. The project does not install OS schedules or dispatch arbitrary remote shell jobs.
+Prefix these commands with `node packages/badgr-local/bin/badgr-local.js enhance`. Read the [automation guide](docs/enhanced/AUTOMATION.md) and [scheduler and worker guide](docs/enhanced/WORKERS-SCHEDULER.md) before enabling actual downloads or runs. The project does not install OS schedules or dispatch arbitrary remote shell jobs.
 
 ## Architecture and current support
 
