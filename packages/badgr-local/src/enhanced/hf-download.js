@@ -1,3 +1,4 @@
+import {exactStat,sameMetadata,canonicalPathEqual} from './file-identity.js';
 // Explicit single-file HF GGUF acquisition; no code execution or implicit scheduling. Apache-2.0.
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -43,7 +44,7 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
  let current=root;
  for(const part of relative){
   current=path.join(current,part);await fs.mkdir(current,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e});
-  const st=await fs.lstat(current);if(!st.isDirectory()||st.isSymbolicLink()||await fs.realpath(current)!==current)throw Error('Destination child is not a real local directory');
+  const st=await fs.lstat(current);if(!st.isDirectory()||st.isSymbolicLink()||!canonicalPathEqual(await fs.realpath(current),current))throw Error('Destination child is not a real local directory');
  }
  try{
   const existing=await inspect(output,sizeBytes,deadline);
@@ -60,13 +61,13 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
   // Resume only an exact publisher-digest-named regular file in the verified artifact directory.
   if(resume){
    try{
-    const before=await fs.lstat(stage);
+    const before=await exactStat(o=>fs.lstat(stage,o));
     if(!before.isFile()||before.isSymbolicLink())throw invalid('Resume path is not a regular file; refusing to follow it');
     stageOwned=true;
     if(before.size<0||before.size>sizeBytes)throw invalid('Resume prefix exceeds expected artifact size');
     fd=await fs.open(stage,constants.O_RDWR|(constants.O_NOFOLLOW??0));
-    const opened=await fd.stat();
-    if(opened.ino!==before.ino||opened.dev!==before.dev||opened.size!==before.size||opened.mtimeMs!==before.mtimeMs)throw invalid('Resume prefix changed while opening');
+    const opened=await exactStat(o=>fd.stat(o));
+    if(!sameMetadata(opened,before))throw invalid('Resume prefix changed while opening');
     const chunk=Buffer.alloc(1024*1024);
     while(bytes<before.size){
      if(deadline.aborted)throw cancelled();
@@ -77,8 +78,8 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
      if(magic.length===4&&magic.toString('ascii')!=='GGUF')throw invalid('Resume prefix is not GGUF');
      hash.update(piece);bytes+=bytesRead;
     }
-    const after=await fd.stat();
-    if(after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ino!==before.ino||after.dev!==before.dev)throw invalid('Resume prefix changed during hashing');
+    const after=await exactStat(o=>fd.stat(o));
+    if(!sameMetadata(after,before))throw invalid('Resume prefix changed during hashing');
     // A prefix smaller than the format magic is not safe to keep between runs.
     if(bytes>0&&bytes<4)throw invalid('Resume prefix is smaller than GGUF magic');
     resumedBytes=bytes;
@@ -134,8 +135,8 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
   if(bytes!==sizeBytes||magic.toString('ascii')!=='GGUF')throw invalid('Artifact truncated');
   const calculated=hash.digest('hex');if(sha256&&calculated!==sha256.toLowerCase())throw invalid('Publisher SHA-256 mismatch');
   await fd.sync();
-  const written=await fd.stat(),actual=await fs.lstat(stage);
-  if(!actual.isFile()||actual.isSymbolicLink()||written.size!==sizeBytes||actual.ino!==written.ino||actual.dev!==written.dev||actual.size!==written.size||actual.mtimeMs!==written.mtimeMs)throw invalid('Staged artifact changed before publication');
+  const written=await exactStat(o=>fd.stat(o)),actual=await exactStat(o=>fs.lstat(stage,o));
+  if(!actual.isFile()||actual.isSymbolicLink()||written.size!==sizeBytes||!sameMetadata(actual,written))throw invalid('Staged artifact changed before publication');
   await fd.close();fd=null;
   if(deadline.aborted)throw cancelled();
   // Atomic link never overwrites output. Only a verified complete artifact is exposed.

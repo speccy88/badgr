@@ -53,16 +53,34 @@ test('keyfile must be an absolute regular 0600 file, owned by caller, not symlin
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'badgr-ai-key-test-'));
  const original=process.env.BADGR_OPENAI_KEY_FILE;
  const keyfile=path.join(dir,'key');
+ const setPrivate=async secure=>{
+  if(process.platform!=='win32'){await fs.chmod(keyfile,secure?0o600:0o644);return;}
+  // Test fixture only: Windows chmod does not establish or remove ACL rights.
+  const {execFileSync}=await import('node:child_process');
+  const script=[
+   "$ErrorActionPreference='Stop'",
+   "$file=$env:BADGR_FIXTURE_ACL_PATH",
+   "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User",
+   "$acl=[IO.File]::GetAccessControl($file)",
+   "$acl.SetAccessRuleProtection($true,$false)",
+   "foreach($r in @($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]))){$acl.RemoveAccessRuleSpecific($r)}",
+   "$acl.AddAccessRule(([Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,[Security.AccessControl.AccessControlType]::Allow)))",
+   ...(secure?[]:["$acl.AddAccessRule(([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),[Security.AccessControl.FileSystemRights]::Read,[Security.AccessControl.AccessControlType]::Allow)))"]),
+   "[IO.File]::SetAccessControl($file,$acl)"
+  ].join(';');
+  execFileSync('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{timeout:10000,env:{...process.env,BADGR_FIXTURE_ACL_PATH:keyfile}});
+ };
  const candidates=[c('one'),c('two')];
  try{
-   await fs.writeFile(keyfile,'dummy-file-key\n',{mode:0o600});
+   await fs.writeFile(keyfile,'dummy-file-key\n',{mode:0o600});await setPrivate(true);
+   if(process.platform==='win32'){const {inspectWindowsPrivatePaths,windowsAncestorRequests}=await import('../../src/enhanced/windows-private-path.js');const {exactStat,sameFullMetadata,hasExactWindowsIdentity,canonicalPathEqual,normalWindowsPath}=await import('../../src/enhanced/file-identity.js');const actual=normalWindowsPath(await fs.realpath(keyfile));assert.ok(actual,'key canonical local drive');assert.ok(canonicalPathEqual(await fs.realpath(actual),actual),'canonical target resolves to itself');const pre=await exactStat(o=>fs.lstat(keyfile,o)),target=await exactStat(o=>fs.lstat(actual,o));assert.ok(hasExactWindowsIdentity(pre)&&pre.nlink===1&&!pre.isSymbolicLink(),'key native lstat identity');assert.ok(sameFullMetadata(pre,target),'nominated alias and canonical target have same exact native identity');const proof=await inspectWindowsPrivatePaths([...windowsAncestorRequests(actual),{file:actual,directory:false,policy:'secret'}]);assert.equal(proof.allowed,true,proof.reason);const fd=await fs.open(actual,'r');try{const opened=await exactStat(o=>fd.stat(o));assert.ok(sameFullMetadata(pre,opened),'key native open identity matches');}finally{await fd.close();}}
    process.env.BADGR_OPENAI_KEY_FILE=keyfile;
    const out=await rankResearchCandidates({model:'test-model',enabled:true,candidates,fetchImpl:async(_url,req)=>{assert.equal(req.headers.Authorization,'Bearer dummy-file-key');assert.ok(!req.body.includes(keyfile));return response([row('c2')]);}});
    assert.equal(out.decision.source,'openai-responses');
-   await fs.chmod(keyfile,0o644);
+   await setPrivate(false);
    const reject=async()=>assert.equal((await rankResearchCandidates({model:'test-model',enabled:true,candidates,fetchImpl:async()=>assert.fail()})).decision.reason,'key-unavailable');
    await reject();
-   await fs.chmod(keyfile,0o600);await fs.symlink(keyfile,path.join(dir,'link'));
+   await setPrivate(true);await fs.symlink(keyfile,path.join(dir,'link'));
    process.env.BADGR_OPENAI_KEY_FILE=path.join(dir,'link');await reject();
    process.env.BADGR_OPENAI_KEY_FILE='relative';await reject();
    process.env.BADGR_OPENAI_KEY_FILE=keyfile;await fs.writeFile(keyfile,'invalid key with spaces');await reject();
