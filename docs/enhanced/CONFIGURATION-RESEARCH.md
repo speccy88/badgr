@@ -95,3 +95,39 @@ Before removal, the private database records an exact terminal-retention intent 
 #### File-cache advice assessment
 
 Linux's descriptor-scoped [`posix_fadvise(POSIX_FADV_DONTNEED)`](https://man7.org/linux/man-pages/man2/posix_fadvise.2.html) is advisory; the kernel may discard eligible cached pages, ignores partial-page requests and may not free dirty pages immediately. It is not a memory guarantee and later model loading may read those pages again. The POSIX advice option is not required on every platform ([POSIX specification](https://man7.org/linux/man-pages/man3/posix_fadvise.3p.html)); Apple's [file-system guidance](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/FileSystem/Articles/FilePerformance.html) describes a different per-file caching control. The [Node filesystem API](https://nodejs.org/api/fs.html) does not expose a portable cache-advice method. A verified native descriptor-specific helper and physical comparison would be needed before using file-cache advice; reopening by an untrusted path or issuing global cache clear/swap commands is not acceptable. No cache-advice behavior is enabled here. Removing one redundant complete file scan on exact owned reuse is a concrete, portable reduction in file I/O without weakening checksum or watchdog constraints.
+
+### Host-loading pressure as a discovery prior (experimental)
+
+Balanced research on Linux/CUDA learns a local, 30-day, bounded archive-backed
+ranking preference. The source requires a Badgr-owned single public immutable
+artifact with a previously verified publisher SHA and recorded byte count, an
+exact configuration/launch identity, matching detected hardware and runtime
+version, current memory ceiling and the linked scheduled lifecycle with confirmed
+owned-child cleanup. Historical runtime identification is version and configured
+binary path, not an executable binary digest; this is a local diagnostic prior,
+not transferable proof of identical binaries or physical machines. A host with
+the same hardware fingerprint after an in-place binary replacement is not
+distinguishable if that binary reports an unchanged version. Do not use these
+observations as capacity calibration or import them into another host's state.
+
+A completed strict full-GPU lifecycle without guard breaches, with zero sampled
+swap and observed reserves, establishes a successful loading observation. Failed
+pre-residency loading with an explicit global swap-out violation or diagnosed
+Linux host-memory probe over its monotonic deadline and confirmed owned-child
+termination is a pressure observation. A timeout does **not** prove lack of
+memory, and global swap is not proof that the model itself caused pressure.
+Only repeated distinct configurations of an exact artifact and at least one
+guarded success influence the size preference. No score is assigned to a failure.
+
+The researcher prefers existing owned/resumable work first. Among new admitted
+candidates, the observed successful size envelope and nearby/intermediate
+sizes receive a preference; another quantization or family remains eligible.
+Repeated exact failures merit lower priority, with a weaker related-family
+hint. In maximum-capacity mode, one lane in four qualifying lifecycle
+observations prefers candidate sizes above the success envelope, rather than
+permanently narrowing to small models. Safe-fit uses a conservative preference;
+neither mode imposes a new hard byte cutoff. AI and adaptive policy may reorder
+within the deterministic priority tiers but cannot override admission or
+acquisition progress. Manual selection remains available. The private cycle
+archive includes categorical observation IDs, sizes, scope and selected reason.
+No prompts, raw diagnostics or secrets are supplied to the ranking heuristic.

@@ -1,3 +1,4 @@
+import {hostLoadEvidence,applyHostLoadRanking,preserveHostLoadOrder} from './host-load-ranking.js';
 import {inspectResumableHeader,revalidateResumableHeaderSource,inspectResumablePrefixBytes,inspectOwnedGgufHeader,revalidateOwnedGgufHeaderSource} from './resumable-header.js';
 import {pendingAcquisitions,prioritizeAcquisitions,acquisitionCheck,acquisitionSummary} from './acquisition-policy.js';
 import {prepareAdaptivePolicy,applyAdaptivePolicy} from './adaptive-policy.js';
@@ -218,7 +219,9 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
  const candidates=rankCandidates(views,{attempts:state.attempts,scope,benchmarkMode:settings.benchmarkMode,now:nowMs});
  const pendingTransfers=pendingAcquisitions(views);
  prioritizeAcquisitions(candidates,freeBytes,pendingTransfers,settings.maxPendingDownloads);
- return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates,acquisition:acquisitionSummary(pendingTransfers,freeBytes,settings.maxPendingDownloads),exploration:row?.payload.exploration??null,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
+ const hostLoad=hostLoadEvidence({state,store,hardware:h,runtime,scope,settings,scopeFor:archived=>scopeFor(archived,runtime,settings,ssdCache?.sha256),now:nowMs});
+ const ranked=applyHostLoadRanking(candidates,hostLoad,settings.fitPolicy);
+ return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates:ranked,hostLoad,acquisition:acquisitionSummary(pendingTransfers,freeBytes,settings.maxPendingDownloads),exploration:row?.payload.exploration??null,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
 }
 export async function previewAutomation({home,store,refresh=false,signal,deps={}}){
  if(!refresh)return preview({home,store,refresh,signal,deps});
@@ -323,7 +326,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   let failed=false,previewed=null,downloaded=0,dispatched=0,acquisitions=0,researchHelp=null;
   try{
    previewed=await preview({home,store,refresh:!manual||!store.list({kind:'catalog',limit:100}).some(r=>r.payload.automationCatalog===true),signal:deadline,persist:!dryRun,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force});
-   base.catalogId=previewed.catalogId;base.acquisition=previewed.acquisition;
+   base.catalogId=previewed.catalogId;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;
    let pendingTransfers=pendingAcquisitions(previewed.candidates);
    if(dryRun)return {...base,status:'preview',runtime:previewed.runtime,candidates:previewed.candidates,errors:previewed.errors};
    let candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
@@ -389,7 +392,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    // Reclaim eligible owned weights before evaluating the next disk-fit queue.
    if(await cleanTerminalOwned()){
     previewed=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force});
-    base.catalogId=previewed.catalogId;base.acquisition=previewed.acquisition;pendingTransfers=pendingAcquisitions(previewed.candidates);
+    base.catalogId=previewed.catalogId;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;pendingTransfers=pendingAcquisitions(previewed.candidates);
     // Local catalog entries were captured before the deletion. Do not
     // fingerprint a stale local alias of a just-deleted owned artifact.
     const deletedPaths=new Set(Object.values(s.owned).filter(x=>x.deletedAt).map(x=>x.file));
@@ -452,6 +455,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(p.policyMode==='openai'&&!permitted&&prepared.lanes.length>=2)base.policyDecision.reason='daily-policy-call-limit';
     }
    }
+   if(!manual)selected=preserveHostLoadOrder(selected);
    if(!selected.length){base.reason=manual?candidates[0]?.reason:pendingTransfers.size?'Waiting for an incomplete download: current backoff or guarded disk reserve blocks new work':'No new compatible candidates';}
    const needsSandbox=selected.length&&p.benchmarkMode==='agent';
    const image=needsSandbox?await (deps.sandboxChoice??sandboxChoice)(p):null;
