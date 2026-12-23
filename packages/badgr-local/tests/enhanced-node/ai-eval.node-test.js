@@ -31,7 +31,7 @@ function makeMock(fn){
  };
 }
 test('frozen synthetic case set has unique IDs, explicit evidence, and stable digests',()=>{
- const cases=buildOpenEndedCases();assert.equal(cases.length,12);assert.equal(new Set(cases.map(c=>c.id)).size,cases.length);
+ const cases=buildOpenEndedCases();assert.equal(cases.length,13);assert.equal(new Set(cases.map(c=>c.id)).size,cases.length);
  for(const c of cases){assert.equal(c.synthetic,true);assert.equal(c.rubric.reduce((n,x)=>n+x.weight,0),10);assert.match(c.fixtureDigest,/^[a-f0-9]{64}$/);assert.ok(c.rubric.every(x=>x.expectedEvidence.length>20));}
  cases[0].prompt='mutated';assert.notEqual(buildOpenEndedCases()[0].prompt,'mutated');
  assert.equal(buildOpenEndedCases().find(c=>c.id==='quality-parser-contract').prompt.includes('2\n3'),true);

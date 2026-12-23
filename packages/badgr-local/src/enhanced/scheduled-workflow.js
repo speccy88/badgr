@@ -1,3 +1,4 @@
+import {runDomainStudy,summarizeDomainScorecard,selectDomainCases,DOMAIN_PROTOCOL} from './domain-scorecard.js';
 import {waitForStableResources} from './resource-stabilization.js';
 import {buildOpenEndedCases,generateSyntheticAnswer,judgeSyntheticAnswer} from './ai-eval.js';
 import {normalizeSampling,samplingRequest} from './context-sampling-research.js';
@@ -64,7 +65,8 @@ function studySettings(value,contextTokens){
  return {kind:value.kind,identity:value.identity,workload:value.workload,seeds:[...value.seeds],contextStudy:c};
 }
 function settings(config){
- const l=config.limits??{},p=config.promotion??{},b=config.benchmark??{},j=config.aiJudge??{},z=config.stabilization??{};
+ const l=config.limits??{},p=config.promotion??{},b=config.benchmark??{},j=config.aiJudge??{},z=config.stabilization??{},d=config.domainStudy??{};
+ const domainCases=integer(d.maxCases,27,9,27,"domainStudy.maxCases");if(domainCases%9)throw Error("Domain case cap must be 9,18,27");
  const stableMs=integer(z.stableMs,10000,1000,30000,'stableMs'),maxWaitMs=integer(z.maxWaitMs,60000,stableMs,180000,'maxWaitMs'),intervalMs=integer(z.intervalMs,1000,100,stableMs,'stabilizationIntervalMs');
  if(j.enabled===true&&(typeof j.model!=='string'||!/^gpt-[A-Za-z0-9._-]{1,80}$/.test(j.model)))throw Error('Invalid optional AI judge model');
  const fitPolicy=config.fitPolicy??'safe-fit',reserves=fitReserves(fitPolicy,{minRamBytes:l.minRamBytes,minVramBytes:l.minVramBytes});
@@ -91,6 +93,7 @@ function settings(config){
   minQuickCorrectPerMinute:number(p.minQuickCorrectPerMinute,1,0,10000,'minQuickCorrectPerMinute'),
   maxStandardCases:integer(p.maxStandardCases,12,1,48,'maxStandardCases'),
   minRemainingMs:integer(p.minRemainingMs,60000,1000,3600000,'minRemainingMs'),
+  domainStudy:d.enabled===true,domainCases,domainMaxMs:integer(d.maxDurationMs,1800000,60000,3600000,"domainStudy.maxDurationMs"),
   aiJudge:j.enabled===true,aiJudgeModel:j.model??'gpt-6.3-astra',aiJudgeCases:integer(j.cases,1,1,2,'aiJudgeCases'),
  };
 }
@@ -366,7 +369,8 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     const result=await suite({level,cases,adapter,sandbox:p.sandbox,signal:watchdog.signal,budget,
       onResult:trial=>record('agent',{kind:'trial',runId:agentRunId,level,trial})});
     const {results,...rest}=result;
-    const recordId=record('agent',{...rest,kind:'run',runId:agentRunId,runtimeKind:c.backend.kind,profileConfig,requestedCases:cases.length,completedCases:results.length,caseIds:cases.map(x=>x.id)});
+    const domainScorecard=summarizeDomainScorecard({scope:"legacy-partial",cases,results,budget});
+    const recordId=record('agent',{...rest,domainScorecard,kind:'run',runId:agentRunId,runtimeKind:c.backend.kind,profileConfig,requestedCases:cases.length,completedCases:results.length,caseIds:cases.map(x=>x.id)});
     reportIds.push(recordId);return result;
    };
    stage='quick';
@@ -385,6 +389,23 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
      promotion=standard.results.length===cases.length&&!standard.summary?.infrastructureFailures&&!standard.summary?.disabled&&!standard.summary?.cancelled&&!watchdog.signal.aborted?'completed':'incomplete';
     }
    }
+   let domainPromotion='not-requested';
+   if(s.domainStudy&&promotion!=='incomplete'&&!watchdog.signal.aborted){
+    const remaining=Math.floor(Math.min(s.domainMaxMs,maxRunMs-(now()-start)-15000));
+    if(!eligible(quick,'quick',quickCases.length,s))domainPromotion='quick-screening-threshold-not-met';
+    else if(remaining<s.domainCases*30000)domainPromotion='insufficient-time-budget';
+    else{
+     stage='domain-scorecard';
+     const agentRunId=randomUUID(),domainBudget={...budget,maxTokens:Math.max(budget.maxTokens,768)};
+     try{
+      const result=await runDomainStudy({adapter,sandbox:p.sandbox,signal:watchdog.signal,budget:domainBudget,maxCases:s.domainCases,maxStudyMs:remaining,suite,onResult:trial=>record('agent',{kind:'trial',runId:agentRunId,level:DOMAIN_PROTOCOL,trial})});
+      const {results,...rest}=result;
+      reportIds.push(record('agent',{...rest,kind:'run',runId:agentRunId,runtimeKind:c.backend.kind,profileConfig:{...profileConfig,budget:domainBudget,seed:rest.domainScorecard.seed},requestedCases:s.domainCases,completedCases:results?.length??0,caseIds:selectDomainCases(s.domainCases).map(x=>x.id)}));
+      domainPromotion=rest.domainScorecard.complete?'completed':rest.domainScorecard.rows.some(r=>r.measured>0)?'partial':'not-measured';
+     }catch{domainPromotion='not-measured';}
+    }
+   }
+   if(s.domainStudy)reportIds.push(record('plan',{kind:'scheduled-domain-promotion',runId,domainPromotion,requestedCases:s.domainCases,protocol:DOMAIN_PROTOCOL}));
    if(s.aiJudge&&promotion!=='incomplete'&&!watchdog.signal.aborted){
     const threshold=eligible(quick,'quick',quickCases.length,s);
     const cases=buildOpenEndedCases().slice(0,s.aiJudgeCases);
