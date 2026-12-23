@@ -3,15 +3,33 @@
  */
 import fs from 'node:fs/promises';
 const SIZE = {0:1,1:1,2:2,3:2,4:4,5:4,6:4,7:1,10:8,11:8,12:8};
-export async function readGgufMetadata(file, {maxBytes=16*1024*1024, maxEntries=100000}={}) {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes<24 || maxBytes>64*1024*1024) throw new Error('invalid GGUF read budget');
+export async function readGgufMetadata(file, options={}) {
   const h=await fs.open(file,'r');
-  try {
-    const size=(await h.stat()).size;
-    const bytes=Buffer.alloc(Math.min(size,maxBytes));
-    const {bytesRead}=await h.read(bytes,0,bytes.length,0);
-    return parseGgufBuffer(bytes.subarray(0,bytesRead),{maxEntries});
-  }finally{await h.close();}
+  try{return await readBoundedGgufMetadata(h,options);}
+  finally{await h.close();}
+}
+export async function readBoundedGgufMetadata(h,{maxBytes=16*1024*1024,maxEntries=100000}={}) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes<24 || maxBytes>64*1024*1024) throw new Error('invalid GGUF read budget');
+    const before=await h.stat();
+    if(!before.isFile())throw new Error('GGUF metadata source must be a regular file');
+    const limit=Math.min(before.size,maxBytes);
+    // Typical headers are much smaller than the 64 MiB maximum-capacity
+    // ceiling. Read each prefix once and grow only on an actual truncation.
+    const sizes=[1,4,16,64].map(n=>Math.min(limit,n*1024*1024)).filter((n,i,a)=>a.indexOf(n)===i);
+    let bytes=Buffer.alloc(0),bytesRead=0,parsed;
+    for(const size of sizes){
+      const next=Buffer.alloc(size);bytes.copy(next);bytes=next;
+      while(bytesRead<size){
+        const r=await h.read(bytes,bytesRead,size-bytesRead,bytesRead);
+        if(!r.bytesRead)throw new Error('GGUF metadata source truncated while reading');
+        bytesRead+=r.bytesRead;
+      }
+      parsed=parseGgufBuffer(bytes,{maxEntries});
+      if(parsed.complete||!/outside bounded header/.test(parsed.warning??''))break;
+    }
+    const after=await h.stat();
+    if(after.size!==before.size||after.mtimeMs!==before.mtimeMs||after.ino!==before.ino||after.dev!==before.dev)throw new Error('GGUF metadata source changed while reading');
+    return parsed;
 }
 
 export function parseGgufBuffer(b,{maxEntries=100000}={}){

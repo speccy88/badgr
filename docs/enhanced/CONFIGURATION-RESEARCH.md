@@ -152,3 +152,33 @@ candidate ID and independently verified complete artifact are required.
 The proof (cycle/catalog/lifecycle IDs and byte counts) is archived before
 normal exact owned-file checksum/inode verification and any deletion.
 Missing or ambiguous records retain the artifact. No state history is erased.
+
+### Strict discrete-GPU loading mode: why no DirectIO profile is exposed
+
+For PrismML commit `03ec60072cdd32a03ae931969af62e57bfb0c8dc`, the
+installed help advertises `--load-mode dio` as an optional direct-I/O mode.
+The [exact loader source](https://github.com/PrismML-Eng/llama.cpp/blob/03ec60072cdd32a03ae931969af62e57bfb0c8dc/src/llama-model-loader.cpp#L570-L571)
+disables mmap in that mode. The
+[exact placement code](https://github.com/PrismML-Eng/llama.cpp/blob/03ec60072cdd32a03ae931969af62e57bfb0c8dc/src/llama-model.cpp#L1714-L1716)
+assigns the input layer to the CPU, with the mapped-buffer path conditional
+on mmap and backend support
+([allocation logic](https://github.com/PrismML-Eng/llama.cpp/blob/03ec60072cdd32a03ae931969af62e57bfb0c8dc/src/llama-model.cpp#L1947-L1980)).
+Direct I/O can therefore turn the normally mapped CPU-side tensor into an
+ordinary host allocation; the existing strict CUDA residency gate rejects
+that allocation. GPU staging in this mode is conditional, not a guarantee
+that every tensor is placed on the GPU. A reported requested mode is also not
+proof that the underlying filesystem honored DirectIO. No production model
+was loaded in this investigation, and no RAM or speed improvement is claimed.
+Default loading remains unchanged; locking pages, lazy disk tensors,
+CPU/MoE spill and arbitrary tensor placement overrides are not exposed as
+automatic research alternatives under strict discrete-GPU mode.
+
+Acquisition and independent artifact checksums stream weights in bounded
+chunks (1 MiB for the principal fingerprint and scheduler verifier), not
+whole-model JavaScript buffers. Those separate integrity checks remain
+necessary; normal filesystem page caching can still affect host pressure.
+Local GGUF metadata reads now grow through bounded prefixes only until all
+metadata is parsed, avoiding repeated unconditional 64 MiB reads at each
+maximum-capacity preflight. They retain neither the full artifact nor
+tensor buffers and do not clear global OS cache, alter swap or relax
+watchdog requirements.
