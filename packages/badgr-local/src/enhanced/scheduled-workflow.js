@@ -19,6 +19,7 @@ import {envelope,stableHash} from './store.js';
 import {runScheduled} from './schedule-runner.js';
 import {detectHardware,parseLinuxMem,parseMacVm} from './hardware.js';
 import {readGgufMetadata,fromGguf} from './gguf.js';
+import {standaloneModelRole} from './compatibility.js';
 import {fitReserves,evaluateFitPolicy} from './fit-policy.js';
 import {createBackend,BackendError} from './runtime.js';
 import {createMemoryWatchdog,sampleMemoryTelemetry,timedTelemetryProbe,DEFAULT_MAX_MEMORY_BYTES} from './memory-watchdog.js';
@@ -151,6 +152,9 @@ async function temperatures(){
  return temps;
 }
 async function preflightDefault(c,info,config,s,home){
+ const metadata=await readGgufMetadata(info.actual,{maxBytes:64*2**20}),shape=fromGguf(metadata);
+ const modelRole=standaloneModelRole(shape);
+ if(modelRole.standaloneEligible===false)return {allowed:false,reason:modelRole.reason,modelRole};
  const hw=await detectHardware({diskPath:home,llamaBinary:c.backend.binary});
  if(!s.allowBattery&&await onAc()!==true)return {allowed:false,reason:'Battery operation or unknown AC state'};
  const load=os.loadavg()[0]/Math.max(1,os.availableParallelism());
@@ -163,7 +167,6 @@ async function preflightDefault(c,info,config,s,home){
  let fit=null;
  if(s.fitPolicy==='maximum-capacity'){
   // Use the actual local artifact, not catalog guesses; repeated after SHA verification.
-  const metadata=await readGgufMetadata(info.actual,{maxBytes:64*2**20}),shape=fromGguf(metadata);
   const launch=c.backend.config;
   if(c.backend.kind!=='llama.cpp-cpu'&&launch.gpuLayers!==undefined&&launch.gpuLayers<shape.layers+1)return {allowed:false,reason:'Maximum capacity supports full GPU offload only; choose sufficient gpuLayers'};
   fit=evaluateFitPolicy({format:'gguf',complete:metadata.complete,weightBytes:info.size,shape},hw,{runtime:c.backend.kind,contextTokens:s.contextTokens,fitPolicy:s.fitPolicy,minRamBytes:s.minRamBytes,minVramBytes:s.minVramBytes,cacheTypeK:launch.cacheTypeK??'f16',cacheTypeV:launch.cacheTypeV??'f16',microbatch:launch.microbatchSize??512});
@@ -270,7 +273,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const c=byKey.get(id);if(!c)return {allowed:false};
    const info=await inspectFile(c,config.modelRoots,s.maxModelBytes);
    const result=await preflight(c,info,config,s,home);
-   if(!result?.allowed&&!result?.deferable){guardStops.push({id,reason:result?.reason??'Resource preflight denied'});return {allowed:false}}
+   if(!result?.allowed&&!result?.deferable){guardStops.push({id,reason:result?.reason??'Resource preflight denied',...(result?.modelRole?{category:'static-standalone-role-incompatible',measured:false,runtimeStarted:false,modelRole:result.modelRole}:{})});return {allowed:false}}
    if(signal?.aborted)return {allowed:false};
    const sandbox=mode==='agent'?sandboxFactory(config.sandboxImage):null;
    prepared.set(id,{info,hardware:result.hardware??null,sandbox});return {allowed:true};

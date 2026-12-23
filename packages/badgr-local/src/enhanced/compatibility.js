@@ -50,7 +50,21 @@ export function kvEstimate(model,{contextTokens=8192,concurrency=1,cacheType='f1
   }
   return {bytes:Math.ceil(total*concurrency),fullLayers:full,slidingLayers:sliding,recurrentLayers:recurrent,assumptions:['KV cache estimate from architecture fields','missing KV head count upper-bounded by query heads','SWA capped only with an explicit supported runtime option']};
 }
+/** Explicit registered architecture, not names or parameter counts.
+ * llama.cpp's EAGLE3 model consumes hidden features from its target:
+ * https://github.com/ggml-org/llama.cpp/blob/master/src/models/eagle3.cpp
+ * Amazon P-EAGLE's creator documents the same target dependency:
+ * https://huggingface.co/amazon/GPT-OSS-20B-P-EAGLE
+ * No speculative-pairing launch support is implied by this classification.
+ */
+export function standaloneModelRole(model){
+ const architecture=model?.shape?.architecture??model?.architecture??null;
+ if(architecture==='eagle3')return {schema:1,role:'speculative-draft',standaloneEligible:false,architecture,evidence:'registered-target-dependent-architecture',reason:'EAGLE3 is a speculative decoding draft requiring a separate target model; standalone benchmark not supported',speculativePairing:'requires-explicit-compatible-target-and-runtime-validation'};
+ return {schema:1,role:'unclassified',standaloneEligible:null,architecture,evidence:null,reason:null};
+}
 function runtimeStatus(model,hardware,options){
+  const role=standaloneModelRole(model);
+  if(role.standaloneEligible===false)return {state:'unsupported',reason:role.reason,modelRole:role};
   const runtime=options.runtime??null;
   if(!runtime)return {state:'unknown',reason:'choose an inference runtime'};
   const r=hardware.runtimes?.[runtime];

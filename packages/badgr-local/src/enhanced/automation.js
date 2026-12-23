@@ -23,6 +23,7 @@ import {discoverModels} from './discovery.js';
 import {planExploration,advanceExploration,rankCandidates,selectionEvidence} from './exploration.js';
 export {selectionEvidence} from './exploration.js';
 import {evaluateFitPolicy,FIT_POLICIES} from './fit-policy.js';
+import {standaloneModelRole} from './compatibility.js';
 import {downloadHfGguf} from './hf-download.js';
 import {runScheduledWorkflow} from './scheduled-workflow.js';
 import {PodmanSandbox,redact} from './agent.js';
@@ -103,7 +104,9 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=n
  const estimate=fit.estimate;
  const selection=selectionEvidence(v,fit);
  const declared=v.totalParameters??v.shape?.totalParameters;
- if(v.format!=='gguf'||v.complete!==true||v.files?.length!==1||!f?.path?.endsWith('.gguf'))reason='Requires a complete single-file GGUF';
+ const modelRole=standaloneModelRole(v);
+ if(modelRole.standaloneEligible===false)reason=modelRole.reason;
+ else if(v.format!=='gguf'||v.complete!==true||v.files?.length!==1||!f?.path?.endsWith('.gguf'))reason='Requires a complete single-file GGUF';
  else if(/(?:^|[-_.\/])(?:imatrix|mmproj|projector|tokenizer|vocab|adapter|lora)(?:[-_.\/]|$)/i.test(f.path))reason='Auxiliary file, not language-model weights';
  else if(!installed&&Number.isFinite(declared)&&declared>0&&bytes/declared<.10)reason='Artifact is too small for declared model parameter count';
  else if(!Number.isSafeInteger(bytes)||bytes>Math.floor(p.maxModelGiB*GIB)||bytes<Math.max(4,p.minModelGiB*GIB))reason='Outside model size budget';
@@ -123,7 +126,7 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=n
  // Never change ranks, retry prior configuration or claim a root cause.
  const diagnosticPrior=sha&&chosen?.eligible===true&&!reason?Object.values(state.attempts).find(a=>a.sha256===sha&&a.workloadScope===scope&&a.status==='completed'&&a.configuration?.id&&a.configuration.id!==chosen.id&&diagnosticExplorationHint(a.failurePatterns,{admittedAlternative:true})):null;
  const diagnosticHint=diagnosticPrior?{...diagnosticExplorationHint(diagnosticPrior.failurePatterns,{admittedAlternative:true}),priorConfiguration:diagnosticPrior.configuration.id,admittedConfiguration:chosen.id}:null;
- return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v,...(diagnosticHint?{diagnosticHint}:{}),...(acquired?{acquired}:{}),...(research?{configurations,researchChoice,baselineFit,configurationPlanVerified:typeof research.help==='string'&&/--(?:ctx-size|n-gpu-layers|gpu-layers)\b/.test(research.help)&&typeof h.runtimes?.[r]?.version==='string'&&h.runtimes[r].version.trim().length>0}:{})};
+ return {selection,modelRole,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v,...(diagnosticHint?{diagnosticHint}:{}),...(acquired?{acquired}:{}),...(research?{configurations,researchChoice,baselineFit,configurationPlanVerified:typeof research.help==='string'&&/--(?:ctx-size|n-gpu-layers|gpu-layers)\b/.test(research.help)&&typeof h.runtimes?.[r]?.version==='string'&&h.runtimes[r].version.trim().length>0}:{})};
 }
 async function managedFreeBytes(home,deps,observed){
  try{
@@ -224,6 +227,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
    }else acquired.prefixHeader={status:prefixHeader.status,reason:prefixHeader.reason,bytesRead:prefixHeader.bytesRead??null,publisherShaVerified:false,provisional:true};
   }
   const view=candidateView(admissionVariant,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker,research,acquired);
+  if(acquired?.owned&&own?.staticModelRole?.standaloneEligible===false&&own.staticModelRole.architecture==='eagle3'){view.modelRole=own.staticModelRole;view.eligible=false;view.reason=own.staticModelRole.reason;}
   if(ownedHeader&&ownedHeader.status!=='complete'){
    view.eligible=false;view.reason='Exact owned GGUF header not complete: '+ownedHeader.reason;
   }
@@ -385,6 +389,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    // A pinned metadata conflict is a static admission rejection, not a
    // measured runtime failure. Record evidence in this private cycle; retain
    // the owned bytes for reconciliation rather than deleting on a guess.
+   base.staticModelRoleRejections=candidates.filter(c=>c.modelRole?.standaloneEligible===false).map(c=>({schema:1,artifactId:c.sha256?'sha256:'+c.sha256:null,revision:c.variant.revision??null,model:c.model,category:'static-standalone-role-incompatible',measured:false,runtimeStarted:false,role:c.modelRole,retention:c.acquired?.owned?'retained-existing-policy':'not-acquired'}));
    base.staticMetadataRejections=candidates.filter(c=>c.acquired?.owned&&c.acquired.ownedHeader?.reason==='pinned-header-shape-conflict').map(c=>({
     schema:1,artifactId:'sha256:'+c.sha256,revision:c.variant.revision,model:c.model,category:'static-metadata-conflict',
     measured:false,runtimeStarted:false,retention:'retained-unreconciled-metadata',publisherRevalidationRequired:true,
@@ -628,6 +633,17 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
      const run=w.results?.find(x=>x.status==='completed');
      if(!run){
+      const roleStop=w.guardStops?.find(x=>x.category==='static-standalone-role-incompatible'&&x.runtimeStarted===false&&x.measured===false&&x.modelRole?.standaloneEligible===false);
+      if(roleStop){
+       // Actual local header discovered the role after acquisition. This is
+       // a static, non-measured rejection, not a failed model benchmark.
+       Object.assign(result,{status:'skipped',reason:roleStop.reason,modelRole:roleStop.modelRole,measured:false,runtimeStarted:false});
+       const archiveId=add(store,'plan',{kind:'static-model-role-rejection',category:roleStop.category,artifactId:'sha256:'+fp.sha256,model:c.model,automationIdentity:key,role:roleStop.modelRole,measured:false,runtimeStarted:false});
+       result.archiveIds=[archiveId];
+       const own=s.owned[fp.sha256];if(own&&!own.deletedAt)own.staticModelRole=roleStop.modelRole;
+       s.attempts[key]={...s.attempts[key],...result,status:'static-rejected',finishedAt:nowISO(now),retryAt:null};
+       save();base.results.push(result);continue;
+      }
       const interrupted=w.results?.find(x=>x.resultId);
       const lifecycle=interrupted?store.get(interrupted.resultId)?.payload:null;
       if(lifecycle){result.archiveIds=[interrupted.resultId,...(lifecycle.reportIds??[])];if(lifecycle.memorySafety)result.memorySafety=lifecycle.memorySafety;if(lifecycle.stabilization)result.stabilization=lifecycle.stabilization;if(lifecycle.resourceDeferral?.runtimeStarted===false){result.resourceDeferral=lifecycle.resourceDeferral;}if(lifecycle.optimizationEvidence)result.optimizationEvidence=lifecycle.optimizationEvidence;}

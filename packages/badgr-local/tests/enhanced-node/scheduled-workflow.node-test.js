@@ -257,3 +257,18 @@ test('exact coverage opt-in initial batch and explicit owned reuse skip performa
   const batches=f.store.list({kind:'plan',payloadKind:'coverage-batch'});assert.equal(batches.length,2);assert.equal(Math.max(...batches.map(x=>x.payload.coverageReport.measured)),18);
  }finally{await clean(f)}
 });
+
+test('default preflight blocks actual EAGLE3 GGUF header before any backend or sandbox start',async()=>{
+ const f=await fixture();
+ try{
+  const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b;},u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b;};
+  const str=x=>{const b=Buffer.from(x);return Buffer.concat([u64(b.length),b]);};
+  const draft=Buffer.concat([Buffer.from('GGUF'),u32(3),u64(1),u64(1),str('general.architecture'),u32(8),str('eagle3')]);
+  const c=f.config.candidates[0];await fs.writeFile(c.modelPath,draft);c.sha256=createHash('sha256').update(draft).digest('hex');
+  const result=await runScheduledWorkflow({config:f.config,home:f.home,store:f.store,dryRun:false,backendFactory:()=>{throw Error('must not launch')},sandboxFactory:()=>{throw Error('must not create sandbox')}});
+  assert.equal(result.guardStops[0].category,'static-standalone-role-incompatible');
+  assert.equal(result.guardStops[0].measured,false);assert.equal(result.guardStops[0].runtimeStarted,false);
+  assert.equal(result.guardStops[0].modelRole.role,'speculative-draft');
+  assert.equal(result.results.some(x=>x.status==='completed'),false);
+ }finally{await clean(f);}
+});

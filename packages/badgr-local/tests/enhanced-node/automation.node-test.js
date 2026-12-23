@@ -600,3 +600,30 @@ test('automatic domain resume after ordinary admission reuses retained canonical
  const next=await runAutomation({home,store,deps,force:true});
  assert.equal(next.status,'completed',next.reason);assert.equal(downloads,1);assert.equal(ordinary,1);assert.equal(reuse,1); // one-hour reuse backoff
 }));
+
+test('EAGLE3 architecture is static draft-only; no standalone download and no fabricated benchmark',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',benchmarkMode:'inference'}});
+ const draft=model('a',buffers.a);
+ draft.shape={...draft.shape,architecture:'eagle3'};draft.baseModel='amazon/GPT-OSS-20B-P-EAGLE';
+ const target={...model('b',buffers.b),repo:'fixture/Eagle-target-name'};
+ const {deps,counters}=fixtureDeps(store,[draft,target]);
+ const preview=await previewAutomation({home,store,refresh:true,deps});
+ const d=preview.candidates.find(x=>x.id==='a'),t=preview.candidates.find(x=>x.id==='b');
+ assert.equal(d.eligible,false);assert.equal(d.modelRole.role,'speculative-draft');assert.equal(t.eligible,true);
+ const manual=await runAutomation({home,store,deps,modelId:'a',force:true});
+ assert.equal(counters().downloads,0);assert.equal(counters().executions,0);
+ assert.equal(manual.staticModelRoleRejections.length,1);
+ assert.equal(manual.staticModelRoleRejections[0].measured,false);assert.equal(manual.staticModelRoleRejections[0].runtimeStarted,false);
+ assert.equal(getAutomationStatus({home,store}).completed,0);
+}));
+
+test('late draft-only role from real workflow guard is archived as static rejection, not benchmark failure',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',benchmarkMode:'inference'}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ deps.execute=async()=>({results:[],guardStops:[{category:'static-standalone-role-incompatible',measured:false,runtimeStarted:false,reason:'EAGLE3 requires separate target',modelRole:{schema:1,architecture:'eagle3',role:'speculative-draft',standaloneEligible:false,reason:'EAGLE3 requires separate target'}}]});
+ const result=await runAutomation({home,store,deps});
+ assert.equal(counters().downloads,1);assert.equal(result.results[0].status,'skipped');assert.equal(result.results[0].measured,false);
+ assert.equal(result.results[0].runtimeStarted,false);assert.equal(store.get(result.results[0].archiveIds[0]).payload.kind,'static-model-role-rejection');
+ assert.equal(getAutomationStatus({home,store}).completed,0);
+ assert.ok(fs.existsSync(join(home,'managed-models','a.gguf')));
+}));
