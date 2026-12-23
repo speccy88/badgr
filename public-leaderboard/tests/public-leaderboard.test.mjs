@@ -52,3 +52,9 @@ test('native Prism semantic version, build and commit retained; no truncated b0 
  const f=fixture();f[0].payload.hardware.runtimes['llama.cpp-cuda'].version='0.7.0-dev (build 12178, commit 03ec60072)';
  assert.equal(summarizeGuardedArchive(f,args).runtime.version,'0.7.0-dev-b12178-03ec60072');
 });
+test('practical v2 cannot be published as v1 or through a relabeled trial',()=>{
+ const a=fixture();a[2].payload.level='practical-heldout-v2';assert.throws(()=>summarizeGuardedArchive(a,args),/private pending public-protocol review/);
+ const b=fixture();b[2].payload.practicalScorecard={protocol:'practical-heldout-v2',complete:true};assert.throws(()=>summarizeGuardedArchive(b,args),/private pending public-protocol review/);
+ const c=fixture();c[4].payload.trial.version='practical-heldout-v2';assert.throws(()=>summarizeGuardedArchive(c,args),/cannot be relabeled/);
+ const d=generated();d.results[1].protocol.suite='practical-heldout-v2';d.results[1].protocolSha256=protocolDigest(d.results[1].protocol,d.provenance.badgrCommit);assert.throws(()=>validateContribution(rehash(d)),/protocol.suite/);
+});

@@ -113,6 +113,7 @@ function dedicatedDomainResult(p,records,guard,commit,runtime){
 }
 function agentResult(p,records,guard,commit,runtime){
  if(['domain-scorecard-v1','professional-work-v1'].includes(p.level))return dedicatedDomainResult(p,records,guard,commit,runtime);
+ assert(p.level!=='practical-heldout-v2'&&!Object.hasOwn(p,'practicalScorecard'),'Practical holdout v2 is private pending public-protocol review');
  const s=p.summary,b=p.profileConfig?.budget;
  assert(s&&s.measured===s.attempted&&s.measured===p.requestedCases&&s.measured===p.completedCases&&s.measured>0&&
   s.infrastructureFailures===0&&s.cancelled===0&&s.disabled===0&&Array.isArray(p.caseIds)&&p.caseIds.length===s.measured&&b,'Incomplete or unmatched agent archive');
@@ -121,6 +122,7 @@ function agentResult(p,records,guard,commit,runtime){
  const byCase=new Map(trialRows.map(r=>[r.payload.trial?.id,r.payload.trial]));
  assert(trialRows.length===p.caseIds.length&&byCase.size===p.caseIds.length&&p.caseIds.every(id=>byCase.has(id)),'All matched agent trial records must be present');
  const trials=p.caseIds.map(x=>byCase.get(x));
+ assert(!trials.some(x=>x.version==='practical-heldout-v2'||x.id.startsWith('practical-heldout-v2/')),'Practical holdout trial cannot be relabeled as a v1 suite');
  assert(trials.every(x=>typeof x.strictSuccess==='boolean'&&typeof x.functionalSuccess==='boolean'&&typeof x.version==='string'&&Number.isSafeInteger(x.seed)&&n(x.elapsedSeconds)!==null&&!['infrastructure_failure','disabled','cancelled'].includes(x.status)),'Incomplete or invalid matched trial');
  const strict=trials.filter(x=>x.strictSuccess).length,functional=trials.filter(x=>x.functionalSuccess).length,elapsed=trials.reduce((sum,x)=>sum+x.elapsedSeconds,0);
  assert(strict===s.strictSuccesses&&functional===s.functionalSuccesses&&Math.abs(elapsed-s.elapsedSeconds)<1e-6&&elapsed>0,'Agent summary disagrees with matched trial outcomes');
@@ -143,6 +145,7 @@ export function summarizeGuardedArchive(records,{runId,modelRepo,revision,quanti
  assert(artifactSha&&typeof guard.scheduleRunId==='string','Verified artifact identity missing');
  const rows=guard.reportIds.map(id=>byId.get(id)).filter(r=>['performance','agent'].includes(r?.kind)&&r.payload?.kind==='run');
  assert(rows.length>0,'Linked benchmark summaries missing');
+ assert(!rows.some(r=>r.payload.level==='practical-heldout-v2'||Object.hasOwn(r.payload,'practicalScorecard')),'Practical holdout v2 lifecycle is private pending public-protocol review');
  assert(rows.every(r=>r.payload.scheduled===true&&r.payload.scheduleRunId===guard.scheduleRunId&&r.payload.artifactId===guard.artifactId&&r.payload.profileConfig),'Linked benchmark identity mismatch');
  assert(rows.filter(r=>['domain-scorecard-v1','professional-work-v1'].includes(r.payload.level)).length<=1,'Multiple dedicated capability studies in one lifecycle are unsupported');
  const baseline=rows.find(r=>!['domain-scorecard-v1','professional-work-v1'].includes(r.payload.level));assert(baseline,'Domain study requires linked baseline lifecycle');const profile=baseline.payload.profileConfig,h=guard.hardware??baseline.payload.hardware,runtime=normalizeRuntime(guard,profile,h);

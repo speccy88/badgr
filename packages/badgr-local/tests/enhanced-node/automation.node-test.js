@@ -674,3 +674,11 @@ test('practical promotion scopes do not reuse prior quick archives or mix six/tw
  configureAutomation({home,updates:{promotionProtocol:'badgr.synthetic.v1'}});
  assert.equal((await previewAutomation({home,store,deps})).scope,old);
 }));
+test('CLI selects practical v2 with a balanced cap and keeps ordinary v1 unchanged',()=>exchange(async(home)=>{
+ let output,err;
+ const io={say:s=>output=JSON.parse(s),err:s=>err=s};
+ assert.equal(await enhancedCli(['automation-config','--home',home,'--promotion-mode','heldout','--promotion-protocol','practical-heldout-v2','--promotion-cases','6'],io),0,err);
+ assert.equal(output.promotionProtocol,'practical-heldout-v2');assert.equal(output.promotionCases,6);
+ assert.notEqual(await enhancedCli(['automation-config','--home',home,'--promotion-cases','8'],io),0);
+ assert.equal(await enhancedCli(['automation-config','--home',home,'--promotion-protocol','badgr.synthetic.v1','--promotion-cases','8'],io),0,err);assert.equal(output.promotionProtocol,'badgr.synthetic.v1');
+}));
