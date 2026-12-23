@@ -1,0 +1,140 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "aa3f2bde0785ea6aae5bed1c1379c766ff852341faa6fb76bd91544ed25d643d",
+  "provenance": {
+    "badgrCommit": "c83089e61a12b021591074605722e7a1b32f178b",
+    "evidence": "completed-guarded-lifecycle",
+    "artifactCheck": "sha256-verified-by-workflow",
+    "modelMetadata": "operator-declared-public-revision"
+  },
+  "hardware": {
+    "kind": "dedicated-gpu",
+    "platform": "linux",
+    "architecture": "x64",
+    "device": "NVIDIA GeForce RTX 2060 SUPER",
+    "deviceMemoryBytes": 8589934592,
+    "systemMemoryBytes": 7721418752
+  },
+  "model": {
+    "repository": "turintech/Nemotron-3.5-Bolt-E4B-Artemis-GGUF",
+    "revision": "05bdadeeeab4678c065cf425ba7368c56f5dd224",
+    "quantization": "IQ3_XXS",
+    "artifactSha256": "a92891d51c8c3c0118abb950f4bc5baa8950b6de0bb363561508dea1d3127851"
+  },
+  "runtime": {
+    "backend": "llama.cpp-cuda",
+    "version": "0.7.0-dev-b12178-03ec60072",
+    "contextTokens": 2048,
+    "cacheTypeK": "q8_0",
+    "cacheTypeV": "q8_0",
+    "flashAttention": "on",
+    "batchSize": null,
+    "microbatchSize": 512,
+    "threads": null,
+    "optimization": "none"
+  },
+  "memory": {
+    "scope": "cuda-process-vram",
+    "peakBytes": 3040870400,
+    "ceilingBytes": 8589934592,
+    "hostReserveBytes": 1073741824,
+    "gpuReserveBytes": 268435456,
+    "minHostAvailableBytes": 5062782976,
+    "minGpuFreeBytes": 5120196608,
+    "samples": 89,
+    "samplingIntervalMs": 200
+  },
+  "results": [
+    {
+      "kind": "performance",
+      "protocol": {
+        "version": "runtime-smoke-v1",
+        "suite": "runtime-smoke",
+        "caseSetSha256": "528df9a97ab9a9f1cce5d1fc7ad44bf48b51035284539d0b9427560f594b431d",
+        "samples": 3,
+        "seed": 42,
+        "contextTokens": 2048,
+        "maxTokens": 128,
+        "timeoutMs": null,
+        "requestTimeoutMs": 30000,
+        "repetitions": 1,
+        "warmups": 0,
+        "framework": null,
+        "frameworkVersion": null,
+        "temperature": 0.2,
+        "topP": 0.95,
+        "topK": 20,
+        "thinking": false
+      },
+      "protocolSha256": "c49d6c844eec2e112a67c618ceecf6914baba428e7ba875e229baf7df82672f0",
+      "comparable": false,
+      "metrics": {
+        "completed": 3,
+        "generationTokensPerSecond": 88.45643520566121,
+        "promptTokensPerSecond": 438.0521282032562,
+        "ttftMs": 63.38069600000745,
+        "endToEndOutputTokensPerSecond": 39.34291586441131
+      }
+    },
+    {
+      "kind": "agent",
+      "protocol": {
+        "version": "badgr-agent-case-v1",
+        "suite": "quick",
+        "caseSetSha256": "60b6a272c59cb13d32541554dd9376b2e909d375e1aeb73b6a34ce5871d49790",
+        "samples": 4,
+        "seed": 42,
+        "contextTokens": 2048,
+        "maxTokens": 256,
+        "timeoutMs": 60000,
+        "requestTimeoutMs": 30000,
+        "repetitions": 1,
+        "warmups": 0,
+        "framework": "reference",
+        "frameworkVersion": null,
+        "temperature": null,
+        "topP": null,
+        "topK": null,
+        "thinking": null
+      },
+      "protocolSha256": "d57cb994a9c6d7a64b949668f77fafaa9e6689af9082f21688fb90dbb7c71869",
+      "comparable": true,
+      "metrics": {
+        "measured": 4,
+        "strictSuccesses": 3,
+        "functionalSuccesses": 3,
+        "elapsedSeconds": 2.467078905000002
+      }
+    },
+    {
+      "kind": "agent",
+      "protocol": {
+        "version": "badgr-agent-case-v1",
+        "suite": "standard-heldout-screening",
+        "caseSetSha256": "60fc490bc174a46e51c5c1fe7d20d82dad53e09449084e49078ac3f5904d7cf1",
+        "samples": 8,
+        "seed": 42,
+        "contextTokens": 2048,
+        "maxTokens": 256,
+        "timeoutMs": 60000,
+        "requestTimeoutMs": 30000,
+        "repetitions": 1,
+        "warmups": 0,
+        "framework": "reference",
+        "frameworkVersion": null,
+        "temperature": null,
+        "topP": null,
+        "topK": null,
+        "thinking": null
+      },
+      "protocolSha256": "bd028a8ed4629b973900a5d46133d1ac36d85712d117109257dedb971c496c74",
+      "comparable": true,
+      "metrics": {
+        "measured": 8,
+        "strictSuccesses": 6,
+        "functionalSuccesses": 6,
+        "elapsedSeconds": 1.7335015180000046
+      }
+    }
+  ]
+}
