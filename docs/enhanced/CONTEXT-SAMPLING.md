@@ -75,11 +75,16 @@ not interaction estimates. Partial/failed runs never masquerade as a full
 orthogonal experiment. The study runs across automatic cycles under the
 existing per-job and per-cycle deadlines and attempt deduplication.
 
-With all nine rows completed, the best observed row by quality first and
-useful throughput second is repeated on independent confirmation seeds
-223344 and 557799. This is a check of the observed winning cell, not a claim
-that the global continuous optimum is known. Report quality uncertainty;
-compare confirmation separately from training cells.
+With all nine exactly matched rows completed, choose the best **marginal
+level of each factor**, based on mean strict success first and mean correct
+tasks per minute as a tie-break. This predicts the best compromise
+combination under the additive main-effect design, potentially outside
+the nine observed cells. Confirm the predicted combination on independent
+seeds 223344 and 557799 (one extra cell, not another sweep). Archive the
+observed best cell, factor means, predicted combination, and independent
+confirmation with Wilson quality uncertainty. Compare confirmation to the
+observed best descriptively: seeds differ, interactions are not resolved,
+and the global continuous optimum is not established.
 
 Study records include exact protocol, sampling, context, configuration,
 seed, memory ceiling and independent cleanup proof. They are not normal

@@ -2,6 +2,8 @@
  * full-residency guards, timed execution and verified cleanup. */
 import {stableHash} from './store.js';
 import {evaluateFitPolicy} from './fit-policy.js';
+const FACTORS=['temperature','topP','topK'];
+const LEVELS=[[.2,.1,.7],[.95,.8,1],[20,10,40]];
 const BASE=Object.freeze({temperature:.2,topP:.95,topK:20,thinking:false});
 const MAX=12,GIB=2**30;
 const exact=x=>x&&typeof x==='object'&&!Array.isArray(x);
@@ -42,20 +44,25 @@ export function planContextSampling({model,hardware,runtime,settings,baseLaunchC
  }else {
    // L9(3^4) first three columns, using nonzero temperature so the
    // greedy sampler cannot silently disable top-k/top-p main effects.
-   const levels=[[.2,.1,.7],[.95,.8,1],[20,10,40]];
+   const levels=LEVELS;
    for(let a=0;a<3;a++)for(let b=0;b<3;b++){
      if(plans.length>=Math.min(9,maxTrials))break;
      const c=(a+b)%3;
      add('taguchi-l9-'+(a*3+b+1),requested,{temperature:levels[0][a],topP:levels[1][b],topK:levels[2][c],thinking:false},null);
    }
-   // Independent confirmation of the observed best row only after all nine
-   // complete and have same matched workload. Partial arrays are screening.
+   // Predict best marginal factor levels from the complete L9, then
+   // independently confirm that combination (possibly outside the array).
    if(maxTrials>=10&&plans.length===9){
-     const matched=plans.map(p=>prior.find(r=>r.studyIdentity===p.studyIdentity&&r.status==='completed'&&r.matched===true&&number(r.strictSuccessRate,0,1)&&number(r.correctTasksPerMinute,0,1e6)&&r.repetitions===2));
-     if(matched.every(Boolean)){
-       const winner=[...matched].sort((a,b)=>b.strictSuccessRate-a.strictSuccessRate||b.correctTasksPerMinute-a.correctTasksPerMinute)[0];
-       const row=plans.find(p=>p.studyIdentity===winner.studyIdentity);
-       add('taguchi-confirm-'+row.id,requested,row.sampling,null,true);
+     const matches=plans.map(p=>prior.filter(r=>r.studyIdentity===p.studyIdentity&&r.status==='completed'&&r.matched===true&&number(r.strictSuccessRate,0,1)&&number(r.correctTasksPerMinute,0,1e6)&&r.repetitions===2));
+     if(matches.every(r=>r.length===1)){
+       // The immutable study identity binds the planned protocol; use the
+       // authoritative plan, not any arbitrary sampled configuration in history.
+       const matched=matches.map((r,i)=>({...r[0],configuration:plans[i],studyMatched:true}));
+       const analysis=analyseL9(matched);
+       if(analysis.complete){
+         add('taguchi-confirm-predicted',requested,analysis.predictedCombination.sampling,null,true);
+         plans.at(-1).taguchiPrediction={observedBest:analysis.observedBest,predictedCombination:analysis.predictedCombination,mainEffects:analysis.mainEffects};
+       }
      }
    }
  }
@@ -67,17 +74,50 @@ export function contextCapacity(rows){
  return {maximumReliableContext:Math.max(0,...validated.map(r=>Number.isFinite(r.studyReport.validatedThreshold?.actualPromptTokenRange?.min)?Math.floor(r.studyReport.validatedThreshold.actualPromptTokenRange.min):0))||null,
  measurements:validated.map(r=>({contextTokens:r.configuration.contextTokens,measuredPromptTokens:r.studyReport.measuredPromptTokens,correctRate:r.studyReport.correctRate,validatedThreshold:r.studyReport.validatedThreshold,lengths:r.studyReport.lengths??[],elapsedMs:r.studyReport.elapsedMs??null,peakMemoryBytes:r.memorySafety?.devicePeakBytes??null}))};
 }
-/** Main effects from a complete matched L9 only. Confirmation remains separate;
- * these estimates cannot resolve factor interactions or guarantee global optimum. */
-export function taguchiSummary(rows){
- const cells=rows.filter(r=>r?.status==='completed'&&r.studyMatched===true&&r.configuration?.workload==='sampling-quick-repeat-v1'&&r.repetitions===2&&number(r.strictSuccessRate,0,1)&&number(r.correctTasksPerMinute,0,1e6));
- const confirmation=rows.filter(r=>r?.status==='completed'&&r.studyMatched===true&&r.configuration?.workload==='sampling-confirmation-v1');
- const complete=cells.length===9&&new Set(cells.map(r=>r.configuration.id)).size===9;
- const mainEffects={};
- if(complete)for(const factor of ['temperature','topP','topK']){
-  mainEffects[factor]=[];
-  const levels=[...new Set(cells.map(r=>r.configuration.sampling[factor]))];
-  for(const level of levels){const group=cells.filter(r=>r.configuration.sampling[factor]===level);if(group.length!==3)return {complete:false,cells:cells.length,mainEffects:{},confirmation:[]};mainEffects[factor].push({level,meanStrictSuccess:group.reduce((n,r)=>n+r.strictSuccessRate,0)/3,meanCorrectTasksPerMinute:group.reduce((n,r)=>n+r.correctTasksPerMinute,0)/3});}
+const metricsOrder=(a,b)=>b.strictSuccessRate-a.strictSuccessRate||b.correctTasksPerMinute-a.correctTasksPerMinute;
+const observation=r=>({id:r.configuration.id,sampling:r.configuration.sampling,strictSuccessRate:r.strictSuccessRate,correctTasksPerMinute:r.correctTasksPerMinute,uncertainty:r.studyReport?.summary?.wilson95??null});
+function validL9Cell(r){
+ const c=r?.configuration;
+ if(r?.status!=='completed'||r.studyMatched!==true||c?.workload!=='sampling-quick-repeat-v1'||r.repetitions!==2||!number(r.strictSuccessRate,0,1)||!number(r.correctTasksPerMinute,0,1e6))return false;
+ const m=/^taguchi-l9-([1-9])$/.exec(c.id??'');
+ if(!m)return false;
+ const n=Number(m[1])-1,a=Math.floor(n/3),b=n%3;
+ return c.sampling?.temperature===LEVELS[0][a]&&c.sampling?.topP===LEVELS[1][b]&&c.sampling?.topK===LEVELS[2][(a+b)%3]&&c.sampling?.thinking===false;
+}
+/** Main effects from a complete exactly matched L9 only. Quality-first and
+ * useful throughput as tie-break are explicit; interactions remain unresolved. */
+function analyseL9(cells){
+ const partial={complete:false,cells:cells.length,mainEffects:{},observedBest:null,predictedCombination:null};
+ if(cells.length!==9||!cells.every(validL9Cell)||new Set(cells.map(r=>r.configuration.id)).size!==9||new Set(cells.map(r=>r.configuration.studyIdentity)).size!==9)return partial;
+ if(new Set(cells.map(r=>stableHash({context:r.configuration.contextTokens,launch:r.configuration.launchConfig,seeds:r.configuration.seeds,workload:r.configuration.workload}))).size!==1)return partial;
+ if(cells.some(r=>JSON.stringify(r.configuration.seeds)!==JSON.stringify([42,100045])))return partial;
+ // Verify every two-factor pair occurs exactly once, not just marginals.
+ for(let i=0;i<FACTORS.length;i++)for(let j=i+1;j<FACTORS.length;j++){
+  const pairs=new Set(cells.map(r=>JSON.stringify([r.configuration.sampling[FACTORS[i]],r.configuration.sampling[FACTORS[j]]])));
+  if(pairs.size!==9)return partial;
  }
- return {complete,cells:cells.length,mainEffects,confirmation:confirmation.map(r=>({sampling:r.configuration.sampling,strictSuccessRate:r.strictSuccessRate,correctTasksPerMinute:r.correctTasksPerMinute,uncertainty:r.studyReport?.summary?.wilson95??null}))};
+ const mainEffects={},sampling={thinking:false};
+ for(const [i,factor] of FACTORS.entries()){
+  const levels=LEVELS[i].map(level=>{
+   const group=cells.filter(r=>r.configuration.sampling[factor]===level);
+   if(group.length!==3)return null;
+   return {level,meanStrictSuccess:group.reduce((n,r)=>n+r.strictSuccessRate,0)/3,meanCorrectTasksPerMinute:group.reduce((n,r)=>n+r.correctTasksPerMinute,0)/3};
+  });
+  if(levels.some(v=>v===null))return partial;
+  mainEffects[factor]=levels;
+  const best=[...levels].sort((a,b)=>b.meanStrictSuccess-a.meanStrictSuccess||b.meanCorrectTasksPerMinute-a.meanCorrectTasksPerMinute)[0];
+  sampling[factor]=best.level;
+ }
+ const observedBest=observation([...cells].sort(metricsOrder)[0]);
+ return {complete:true,cells:9,mainEffects,observedBest,predictedCombination:{sampling:normalizeSampling(sampling),criterion:'quality-first-throughput-tiebreak',observedInArray:cells.some(r=>JSON.stringify(normalizeSampling(r.configuration.sampling))===JSON.stringify(normalizeSampling(sampling)))}};
+}
+export function taguchiSummary(rows){
+ const candidates=rows.filter(r=>r?.configuration?.workload==='sampling-quick-repeat-v1'&&r.status==='completed'&&r.studyMatched===true);
+ const analysis=analyseL9(candidates);
+ const confirmation=rows.filter(r=>r?.status==='completed'&&r.studyMatched===true&&r.configuration?.workload==='sampling-confirmation-v1'&&r.repetitions===2&&number(r.strictSuccessRate,0,1)&&number(r.correctTasksPerMinute,0,1e6)).map(r=>({
+   ...observation(r),
+   predictedMatch:analysis.complete&&JSON.stringify(normalizeSampling(r.configuration.sampling))===JSON.stringify(analysis.predictedCombination.sampling),
+   deltaVsObservedBest:analysis.complete?{strictSuccessRate:r.strictSuccessRate-analysis.observedBest.strictSuccessRate,correctTasksPerMinute:r.correctTasksPerMinute-analysis.observedBest.correctTasksPerMinute,comparison:'descriptive-only-independent-seeds'}:null
+ }));
+ return {...analysis,confirmation,limitations:['Marginal main effects do not resolve interactions.','Independent confirmation compares different seeds descriptively, not proof of global or continuous optimum.']};
 }

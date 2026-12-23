@@ -10,7 +10,7 @@ test('L9 contains baseline, three levels per factor and all pairs once, confirma
  assert.throws(()=>planContextSampling({...base,settings:{...base.settings,maxStudyTrials:4},kind:'sampling'}),/nine cells/);
  const history=plans.map((p,i)=>({studyIdentity:p.studyIdentity,status:'completed',matched:true,strictSuccessRate:i/8,correctTasksPerMinute:i+1,repetitions:2}));
  assert.equal(planContextSampling({...base,kind:'sampling',prior:history.slice(0,8)}).length,1);
- const remaining=planContextSampling({...base,kind:'sampling',prior:history});assert.equal(remaining.length,1);assert.deepEqual(remaining[0].seeds,[223344,557799]);assert.deepEqual(remaining[0].sampling,plans[8].sampling);
+ const remaining=planContextSampling({...base,kind:'sampling',prior:history});assert.equal(remaining.length,1);assert.deepEqual(remaining[0].seeds,[223344,557799]);assert.ok(remaining[0].taguchiPrediction.predictedCombination);assert.equal(remaining[0].id,'taguchi-confirm-predicted');
  assert.equal(planContextSampling({...base,kind:'sampling',prior:[...history,{studyIdentity:remaining[0].studyIdentity,status:'completed'}]}).length,0);
 });
 test('context sweep limited by true native context, cap, and fit; no tiny prompt credit',()=>{
@@ -23,4 +23,25 @@ test('sampling bounds, actual API names, and complete-array summaries',()=>{
  const rows=planContextSampling({...base,kind:'sampling'}).map((p,i)=>({configuration:p,status:'completed',studyMatched:true,repetitions:2,strictSuccessRate:i/8,correctTasksPerMinute:i+1}));
  assert.equal(taguchiSummary(rows.slice(0,8)).complete,false);assert.equal(taguchiSummary(rows).complete,true);
  assert.equal(taguchiSummary(rows).mainEffects.temperature.length,3);
+});
+
+test('complete L9 predicts best marginal combination outside observed array and confirms with independent seeds',()=>{
+ const plans=planContextSampling({...base,kind:'sampling'});
+ const score=s=>.42+.08*Number(s.temperature===.7)+.1*Number(s.topP===.8)+.12*Number(s.topK===40);
+ const observations=plans.map(p=>({configuration:p,studyIdentity:p.studyIdentity,status:'completed',matched:true,studyMatched:true,strictSuccessRate:score(p.sampling),correctTasksPerMinute:2,repetitions:2,studyReport:{summary:{wilson95:{lower:.2,upper:.9}}}}));
+ const analysis=taguchiSummary(observations);
+ const prediction={temperature:.7,topP:.8,topK:40,thinking:false};
+ assert.deepEqual(analysis.predictedCombination.sampling,prediction);
+ assert.equal(analysis.predictedCombination.observedInArray,false);
+ assert.ok(analysis.observedBest.uncertainty);
+ const next=planContextSampling({...base,kind:'sampling',prior:observations});
+ assert.equal(next.length,1);assert.deepEqual(next[0].sampling,prediction);
+ assert.deepEqual(next[0].seeds,[223344,557799]);assert.equal(next[0].workload,'sampling-confirmation-v1');
+ assert.deepEqual(next[0].taguchiPrediction.observedBest,analysis.observedBest);
+ const confirmed=taguchiSummary([...observations,{...observations[0],configuration:next[0],strictSuccessRate:.8,correctTasksPerMinute:3}]);
+ assert.equal(confirmed.confirmation[0].predictedMatch,true);assert.equal(confirmed.confirmation[0].deltaVsObservedBest.comparison,'descriptive-only-independent-seeds');
+ assert.equal(confirmed.confirmation[0].uncertainty.lower,.2);
+ const damaged=[...observations];damaged[8]={...damaged[8],configuration:{...damaged[8].configuration,sampling:{...damaged[8].configuration.sampling,topK:40}}};
+ assert.equal(taguchiSummary(damaged).complete,false);
+ assert.equal(planContextSampling({...base,kind:'sampling',prior:[...observations,observations[0]]}).length,0);
 });
