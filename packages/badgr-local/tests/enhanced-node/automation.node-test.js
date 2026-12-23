@@ -410,12 +410,18 @@ test('rotated remote catalog incomplete GGUF shape recovers from exact partial h
  };
  const t={value:Date.now()},now=()=>t.value;
  const first=await runAutomation({home,store,deps,now});assert.equal(first.status,'partial-or-blocked');assert.equal(requests,1);
- configureAutomation({home,updates:{fitPolicy:'maximum-capacity',researchMode:'balanced',maxResearchConfigs:1}});
- deps.discover=async()=>({variants:[model('b',buffers.b)],errors:[],incomplete:false});deps.researchHelp=async()=> '--n-gpu-layers N';
+ configureAutomation({home,updates:{fitPolicy:'maximum-capacity',researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:2,retention:'delete-after-test'}});
+ deps.discover=async()=>({variants:[model('b',buffers.b)],errors:[],incomplete:false});deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
  t.value+=3600000;
  const preview=await runAutomation({home,store,deps,now,dryRun:true,force:true});
  const recovered=preview.candidates.find(c=>c.id==='a');assert.ok(recovered?.eligible,recovered?.reason);assert.equal(recovered.variant.shape.metadataSource,'gguf-resumable-prefix');assert.equal(recovered.variant.shape.metadataComplete,true);assert.equal(recovered.acquired.prefixHeader.publisherShaVerified,false);assert.equal(recovered.acquired.prefixHeader.provisional,true);
  const resumed=await runAutomation({home,store,deps,now,force:true});assert.equal(resumed.status,'completed');assert.equal(resumed.results[0].id,'a');assert.equal(resumed.results[0].resumedBytes,prefixSize);assert.equal(counters().executions,1);assert.equal(requests,2);
+ // The .resume file has disappeared after publication; the stored descriptor
+ // still carries prior provisional metadata. Reconcile from the exact owned
+ // complete model, not a nonexistent prefix, then full hash before dispatch.
+ const ownedPreview=await runAutomation({home,store,deps,now,dryRun:true,force:true}),ownedCandidate=ownedPreview.candidates.find(c=>c.id==='a');
+ assert.ok(ownedCandidate?.eligible,ownedCandidate?.reason);assert.equal(ownedCandidate.variant.shape.metadataSource,'gguf-owned-header');assert.equal(ownedCandidate.acquired.owned,true);assert.equal(ownedCandidate.acquired.ownedHeader.publisherRevalidationRequired,true);
+ const next=await runAutomation({home,store,deps,now,force:true});assert.equal(next.status,'completed');assert.equal(next.results[0].id,'a');assert.equal(next.results[0].configuration.id,'batch-256-128');assert.equal(next.results[0].ownedHeader.publisherShaVerified,true);assert.equal(counters().executions,2);assert.equal(requests,2);assert.equal(next.retentionActions[0].status,'deleted');assert.equal(getAutomationStatus({home,store}).ownedArtifacts,0);
 }));
 
 async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-after-test'}={}){
@@ -456,3 +462,58 @@ async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-aft
 test('terminal final configuration failure releases exact guarded-success owned model only after normal cooldown',()=>terminalGroupFixture());
 test('terminal failure with unconfirmed child cleanup never releases owned model',()=>terminalGroupFixture({cleanupConfirmed:false}));
 test('keep-best retains its selected owned model even when configuration group terminal',()=>terminalGroupFixture({retention:'keep-best'}));
+
+async function allFailedGroup({enable=true,retention='delete-after-test',unknownCleanup=false}={}){
+ return exchange(async(home,store)=>{
+  configureAutomation({home,updates:{enabled:true,allowDownloads:true,researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:2,intervalHours:.01,retention,deleteTerminalFailures:enable}});
+  const {deps}=fixtureDeps(store,[model('a',buffers.a)]);deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
+  let file,runs=0,transfers=0;
+  deps.download=async o=>{const d=await downloadHfGguf({...o,fetchImpl:async()=>{transfers++;return new Response(buffers.a,{headers:{'content-length':String(buffers.a.length)}})}});file=d.output;return d;};
+  deps.execute=async o=>{
+   runs++;
+   const artifactId='sha256:'+hash(buffers.a),scheduleRunId='failure-'+runs,key=o.config.automationIdentity;
+   const row=envelope('plan',{kind:'scheduled-result',automationIdentity:key,artifactId,scheduleRunId,completed:false,stage:'load',failure:'Required memory telemetry failed',reportIds:[],memorySafety:{kind:'llama.cpp-cuda',breach:{code:'telemetry_unavailable',phase:'loading'},cleanup:{attempted:true,confirmed:!(unknownCleanup&&runs===1)}}});store.add(row);
+   return {results:[{status:'failed',resultId:row.id}]};
+  };
+  const t={value:Date.now()},now=()=>t.value;
+  const a=await runAutomation({home,store,deps,now});assert.equal(a.results[0].status,'failed');assert.ok(fs.existsSync(file));
+  t.value+=3600000;
+  const b=await runAutomation({home,store,deps,now,force:true});assert.equal(b.results[0].status,'failed');assert.ok(fs.existsSync(file));assert.equal(runs,2);assert.equal(transfers,1);
+  const blocked=await runAutomation({home,store,deps,now,force:true});assert.ok(fs.existsSync(file));assert.equal(runs,2);
+  if(retention==='delete-after-test')assert.equal(blocked.retentionActions[0].reason,'pending-retry-or-deferral');
+  t.value+=3600000;
+  const done=await runAutomation({home,store,deps,now,force:true});
+  assert.equal(runs,2);assert.equal(transfers,1);
+  const decisions=store.list({kind:'plan',payloadKind:'owned-retention-decision'});
+  if(enable&&retention==='delete-after-test'&&!unknownCleanup){
+   assert.ok(!fs.existsSync(file));const proof=done.retentionActions[0];assert.equal(proof.status,'deleted');assert.equal(proof.guardedCompleted,0);assert.equal(proof.failureEvidence.length,2);
+   assert.equal(decisions.length,1);assert.equal(decisions[0].payload.noScore,true);assert.equal(decisions[0].payload.status,'verified-terminal-pending-unlink');
+   assert.ok(decisions[0].payload.failureEvidence.every(e=>e.category==='telemetry_unavailable'&&e.cleanupConfirmed));
+   assert.equal(getAutomationStatus({home,store}).best,null);
+  }else{
+   assert.ok(fs.existsSync(file));assert.equal(decisions.length,0);
+   if(retention==='delete-after-test'&&!enable&&!unknownCleanup)assert.equal(done.retentionActions[0].reason,'no-completed-guarded-benchmark');
+   if(retention==='delete-after-test'&&unknownCleanup)assert.equal(done.retentionActions[0].reason,'failed-runtime-cleanup-unconfirmed');
+  }
+ });
+}
+test('explicit all-terminal-failure deletion archives exact categorical proof before reclaim, no score',()=>allFailedGroup());
+test('default policy retains all-failed model',()=>allFailedGroup({enable:false}));
+test('all-failed deletion never removes model with unknown cleanup',()=>allFailedGroup({unknownCleanup:true}));
+test('explicit all-failure cleanup is inactive under keep-best',()=>allFailedGroup({retention:'keep-best'}));
+
+test('exact owned reuse still requires full publisher SHA even if prior ownership metadata seems to match a changed file',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:2,retention:'keep-all'}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
+ let output,transfers=0;
+ deps.download=async o=>{const d=await downloadHfGguf({...o,fetchImpl:async()=>{transfers++;return new Response(buffers.a,{headers:{'content-length':String(buffers.a.length)}})}});output=d.output;return d;};
+ const first=await runAutomation({home,store,deps});assert.equal(first.status,'completed');
+ const changed=Buffer.from(buffers.a);changed[changed.length-1]^=1;writeFileSync(output,changed);
+ // Simulate a misleading prior metadata cache that agrees with changed inode
+ // timestamps; the content digest must still be independently revalidated.
+ const stateFile=join(home,'automation-state.json'),state=JSON.parse(fs.readFileSync(stateFile,'utf8'));
+ state.owned[hash(buffers.a)].mtimeMs=fs.statSync(output).mtimeMs;writeFileSync(stateFile,JSON.stringify(state));
+ const second=await runAutomation({home,store,deps,force:true});assert.equal(second.status,'partial-or-blocked');
+ assert.match(second.results[0].reason,/checksum mismatch/);assert.equal(counters().executions,1);assert.equal(transfers,1);assert.deepEqual(fs.readFileSync(output),changed);
+}));

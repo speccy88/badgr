@@ -1,4 +1,4 @@
-import {inspectResumableHeader,revalidateResumableHeaderSource,inspectResumablePrefixBytes} from './resumable-header.js';
+import {inspectResumableHeader,revalidateResumableHeaderSource,inspectResumablePrefixBytes,inspectOwnedGgufHeader,revalidateOwnedGgufHeaderSource} from './resumable-header.js';
 import {pendingAcquisitions,prioritizeAcquisitions,acquisitionCheck,acquisitionSummary} from './acquisition-policy.js';
 import {prepareAdaptivePolicy,applyAdaptivePolicy} from './adaptive-policy.js';
 import {rankResearchCandidates} from './ai-research.js';
@@ -24,7 +24,7 @@ import {RESEARCH_MODES,RESEARCH_KNOBS,baseLaunchConfig,planConfigurations,select
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,promotionMode:'off',promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2,stabilizationSeconds:10,stabilizationWaitSeconds:60};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,promotionMode:'off',promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2,stabilizationSeconds:10,stabilizationWaitSeconds:60,deleteTerminalFailures:false};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -33,7 +33,7 @@ function read(file,otherwise,max=64*1024*1024){
 }
 function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
- for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch','aiJudge'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
+ for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch','aiJudge','deleteTerminalFailures'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
  for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,6,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true],['aiDailyCallLimit',0,10000,true],['aiJudgeCases',1,2,true],['policyDailyCallLimit',0,10000,true],['maxPendingDownloads',1,8,true],['stabilizationSeconds',1,30,true],['stabilizationWaitSeconds',2,180,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
  if(!['off','ngram-cache','ngram-dynamic'].includes(p.ssdMode)||typeof p.ssdCachePath!=='string'||p.ssdCachePath.length>4096||(p.ssdCachePath&&!path.isAbsolute(p.ssdCachePath)))throw Error('Invalid SSD cache settings');
  if(p.ssdMode==='ngram-cache'&&!p.ssdCachePath)throw Error('SSD cache requires an explicitly selected existing local cache file');
@@ -182,13 +182,19 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
    const partial=entry?await resumePrefixBytes({variant:v,bytes:v.weightBytes,sha256:sha},managed):0;
    let owned=false;
    if(own&&!own.deletedAt)owned=await exactOwnedArtifact(v,own,managed);
-   if(partial||owned){const resource=owned?resourceBackoff.get(sha):null;const retryAt=resource?.retryAt??entry?.retryAt??null;acquired={reservationKey:reservationKey(v),resumeBytes:partial,owned,retryAt,resourceBackoff:!!(resource&&Date.parse(resource.retryAt)>nowMs),backoff:!!(retryAt&&Date.parse(retryAt)>nowMs),now:nowMs,manual:manualModelId===v.id,force:manualForce===true};}
+   if(partial||owned){const resource=owned?resourceBackoff.get(sha):null;const retryAt=resource?.retryAt??(owned?null:entry?.retryAt)??null;acquired={reservationKey:reservationKey(v),resumeBytes:partial,owned,retryAt,resourceBackoff:!!(resource&&Date.parse(resource.retryAt)>nowMs),backoff:!!(retryAt&&Date.parse(retryAt)>nowMs),now:nowMs,manual:manualModelId===v.id,force:manualForce===true};}
   }
   // When a rotated Hub Range probe did not provide complete metadata,
   // recover only the bounded header of this exact managed partial. The prefix
   // itself is still unverified; the later full checksum/preflight gates remain.
-  let prefixHeader=null;
-  if(settings.fitPolicy==='maximum-capacity'&&acquired?.resumeBytes>=4&&(v.shape?.metadataComplete!==true||v.shape?.metadataSource==='gguf-resumable-prefix')){
+  let prefixHeader=null,ownedHeader=null;
+  if(settings.fitPolicy==='maximum-capacity'&&acquired?.owned&&(v.shape?.metadataComplete!==true||['gguf-resumable-prefix','gguf-owned-header'].includes(v.shape?.metadataSource))){
+   ownedHeader=await inspectOwnedGgufHeader(v,managed,own);
+   if(ownedHeader.status==='complete'){
+    admissionVariant={...v,shape:ownedHeader.shape};
+    acquired.ownedHeader={status:'complete',bytesRead:ownedHeader.bytesRead,previousPublisherShaVerified:true,publisherRevalidationRequired:true,identity:ownedHeader.identity};
+   }else acquired.ownedHeader={status:ownedHeader.status,reason:ownedHeader.reason};
+  }else if(settings.fitPolicy==='maximum-capacity'&&acquired?.resumeBytes>=4&&(v.shape?.metadataComplete!==true||v.shape?.metadataSource==='gguf-resumable-prefix')){
    prefixHeader=await inspectResumableHeader(v,managed);
    if(prefixHeader.status==='complete'){
     admissionVariant={...v,shape:prefixHeader.shape};
@@ -196,6 +202,12 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
    }else acquired.prefixHeader={status:prefixHeader.status,reason:prefixHeader.reason,bytesRead:prefixHeader.bytesRead??null,publisherShaVerified:false,provisional:true};
   }
   const view=candidateView(admissionVariant,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker,research,acquired);
+  if(ownedHeader&&ownedHeader.status!=='complete'){
+   view.eligible=false;view.reason='Exact owned GGUF header not complete: '+ownedHeader.reason;
+  }
+  if(['gguf-resumable-prefix','gguf-owned-header'].includes(v.shape?.metadataSource)&&!acquired?.owned&&!acquired?.resumeBytes){
+   view.eligible=false;view.reason='Provisional GGUF metadata source no longer present';
+  }
   if(prefixHeader&&prefixHeader.status!=='complete'){
    view.eligible=false;view.reason='Exact resumable GGUF header not provisionally complete: '+prefixHeader.reason;
   }
@@ -241,7 +253,7 @@ async function sandboxChoice(p){
 /** An explicit manual retry may bypass failed-attempt backoff only if its exact
  * immutable artifact has a regular, recognizable resumable prefix. No completed ID is retried. */
 async function exactOwnedArtifact(v,own,managed){
- if(!own||own.deletedAt)return false;
+ if(!own||own.deletedAt||v.source!=='huggingface'||v.gated===true||v.private===true||v.files?.length!==1||own.sha256!==v.files[0]?.sha256||own.size!==v.weightBytes)return false;
  try{
   const expected=await downloadHfGguf({repo:v.repo,revision:v.revision,filename:v.files[0].path,sizeBytes:v.weightBytes,sha256:v.files[0].sha256,destinationRoot:managed,maxDownloadBytes:v.weightBytes,minDiskBytes:0,resume:true,dryRun:true});
   const st=await fsp.lstat(own.file);
@@ -357,12 +369,15 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       // Manual cycles may clean only their own selected exact artifact.
       const c=previewed.candidates.find(x=>!x.installed&&x.sha256===sha&&(!manual||x.id===modelId));
       if(!c)continue;
-      const report=assessTerminalResearchGroup({configurations:configFor(c),planVerified:c.configurationPlanVerified===true,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,now:now()});
+      const report=assessTerminalResearchGroup({configurations:configFor(c),planVerified:c.configurationPlanVerified===true,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,now:now(),allowTerminalFailures:p.deleteTerminalFailures===true,ownedDescriptor:entry.sourceVariant});
       if(!report.terminal){retentionReports.set(sha,{sha256:sha,status:'retained',reason:report.reason});continue;}
       try{
+       // Persist the exact archive-backed categorical decision first. This
+       // record is an intent, not a claim that the file was actually deleted.
+       const decisionId=add(store,'plan',{kind:'owned-retention-decision',status:'verified-terminal-pending-unlink',artifactId:'sha256:'+sha,reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,noScore:report.guardedCompleted===0,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence});
        if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){
-        entry.deletedAt=nowISO(now);entry.retentionReason=report.reason;entry.retentionArchiveIds=report.archiveIds;removed++;
-        retentionReports.set(sha,{sha256:sha,status:'deleted',reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,configurations:report.configurations,archiveIds:report.archiveIds});
+        entry.deletedAt=nowISO(now);entry.retentionReason=report.reason;entry.retentionArchiveIds=report.archiveIds;entry.retentionDecisionId=decisionId;removed++;
+        retentionReports.set(sha,{sha256:sha,status:'deleted',reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,decisionId});
         save();
        }
       }catch(e){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'owned-identity-or-delete-unconfirmed'});failed=true;}
@@ -471,12 +486,17 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        result.reason='Verified resumable prefix no longer available';base.results.push(result);continue;
       }
       if(acquisitions>=p.maxCandidates){result.reason='Cycle acquisition budget exhausted';base.results.push(result);continue;}
-      if(c.variant.shape?.metadataSource==='gguf-resumable-prefix'&&!await revalidateResumableHeaderSource(c.variant,managed,c.acquired?.prefixHeader?.identity)){
+      const ownedEntry=s.owned[c.sha256],ownedNow=c.acquired?.owned===true&&await exactOwnedArtifact(c.variant,ownedEntry,managed);
+      if(c.variant.shape?.metadataSource==='gguf-resumable-prefix'&&!ownedNow&&!await revalidateResumableHeaderSource(c.variant,managed,c.acquired?.prefixHeader?.identity)){
        result.reason='Provisional resumable header source changed; rediscover before transfer';base.results.push(result);continue;
       }
-      const livePrefix=await resumePrefixBytes(c,managed)||0;
+      if(c.variant.shape?.metadataSource==='gguf-owned-header'&&(!ownedNow||!await revalidateOwnedGgufHeaderSource(c.variant,managed,ownedEntry,c.acquired?.ownedHeader?.identity))){
+       result.reason='Exact owned header source changed; rediscover before acquisition';base.results.push(result);continue;
+      }
+      // A prior complete exact owned artifact supersedes its removed .resume.
+      // If ownership vanished, never silently use stale provisional metadata.
+      const livePrefix=ownedNow?0:await resumePrefixBytes(c,managed)||0;
       const diskFree=await managedFreeBytes(home,deps,previewed.hardware.disk?.freeBytes);
-      const ownedNow=c.acquired?.owned===true&&await exactOwnedArtifact(c.variant,s.owned[c.sha256],managed);
       const disk=acquisitionCheck({candidate:c,freeBytes:diskFree,pending:pendingTransfers,maxPendingDownloads:p.maxPendingDownloads,prefixBytes:livePrefix,owned:ownedNow});
       result.acquisition=disk;
       if(!disk.allowed){result.reason=disk.reason;base.results.push(result);continue;}
@@ -485,7 +505,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       // Persist exact immutable acquisition descriptor before network I/O,
       // so a process interruption cannot strand an unknown partial.
       s.attempts[key]={...existing,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,sha256:c.sha256,status:'acquiring',attempt:(existing?.attempt??0)+1,pendingVariant:c.variant,startedAt:nowISO(now),retryAt:new Date(now()+Math.max(.25,Math.min(p.intervalHours,2))*HOUR).toISOString()};save();
-      acquisitions++;const d=await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:Math.floor(p.maxDownloadGiB*GIB),maxTransferBytes:available,minDiskBytes:disk.diskReserveBytes,resume:true,enabled:true,dryRun:false,signal:deadline});
+      acquisitions++;const d=ownedNow?{output:ownedEntry.file,reused:true,downloadedBytes:0,resumedBytes:0}:await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:Math.floor(p.maxDownloadGiB*GIB),maxTransferBytes:available,minDiskBytes:disk.diskReserveBytes,resume:true,enabled:true,dryRun:false,signal:deadline});
       pendingTransfers.delete(reservationKey(c.variant));
       downloaded+=d.downloadedBytes;result.downloadedBytes=d.downloadedBytes;result.resumedBytes=d.resumedBytes??0;
       // Canonicalize the acquired regular file, not an arbitrary returned path.
@@ -495,6 +515,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       const canonical=await fsp.lstat(file);
       if(!canonical.isFile()||canonical.isSymbolicLink()||canonical.ino!==fp.ino||canonical.dev!==fp.dev||canonical.size!==fp.size||canonical.mtimeMs!==fp.mtimeMs)throw Error('Acquired artifact changed during canonicalization');
       if(fp.sha256!==c.sha256)throw Error('Downloaded checksum mismatch');
+      if(ownedNow&&(file!==ownedEntry.file||fp.ino!==ownedEntry.ino||fp.dev!==ownedEntry.dev||fp.size!==ownedEntry.size||fp.mtimeMs!==ownedEntry.mtimeMs||fp.sha256!==ownedEntry.sha256))throw Error('Owned artifact identity or full publisher checksum changed');
+      if(c.acquired?.ownedHeader)result.ownedHeader={source:'exact-owned-gguf',bytesRead:c.acquired.ownedHeader.bytesRead,publisherShaVerified:true};
       if(!d.reused){s.owned[fp.sha256]={file,...fp,createdAt:nowISO(now),sourceVariant:c.variant};save();}
      }
      if(fp.size!==c.bytes||c.sha256&&fp.sha256!==c.sha256)throw Error('Catalog file size or SHA changed');

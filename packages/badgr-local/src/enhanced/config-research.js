@@ -129,15 +129,40 @@ export function selectConfiguration({configurations,baseScope,artifactSha,settin
 /** Terminality is not the same as having no due selection. In particular,
  * future backoff, prelaunch deferral, and the bounded global-swap retry remain
  * pending. A terminal failure needs archived owned-child cleanup evidence. */
-export function assessTerminalResearchGroup({configurations,planVerified,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,now=Date.now()}={}){
- const rows=[],proofs=[];
- const output=(terminal,reason)=>({terminal,reason,configurations:rows,guardedCompleted:proofs.length,archiveIds:proofs});
- if(!planVerified||!Array.isArray(configurations)||!configurations.length||!HASH.test(artifactSha??'')||settings?.researchMode!=='balanced'||!store?.findCompletedAutomation||!store?.findLatestScheduledAutomation)return output(false,'configuration-plan-or-archive-unverified');
+export function assessTerminalResearchGroup({configurations,planVerified,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,now=Date.now(),allowTerminalFailures=false,ownedDescriptor=null}={}){
+ const rows=[],proofs=[],failureEvidence=[];
+ const output=(terminal,reason)=>({terminal,reason,configurations:rows,guardedCompleted:proofs.length,archiveIds:[...proofs,...failureEvidence.map(x=>x.archiveId)],failureEvidence});
+ if(!planVerified||!Array.isArray(configurations)||!configurations.length||!HASH.test(artifactSha??'')||settings?.researchMode!=='balanced'||!store?.findCompletedAutomation||!store?.findLatestScheduledAutomation||!store?.listScheduledAutomation)return output(false,'configuration-plan-or-archive-unverified');
  const sameArtifact=Object.values(attempts).filter(a=>a.sha256===artifactSha);
  if(sameArtifact.some(a=>['running','acquiring'].includes(a.status)))return output(false,'owned-artifact-job-active');
  function validArchive(row,key,completed){
   const p=row?.payload;
   return !!(p&&p.automationIdentity===key&&p.artifactId==='sha256:'+artifactSha&&p.completed===completed&&p.memorySafety?.cleanup?.attempted===true&&p.memorySafety.cleanup.confirmed===true);
+ }
+ function exactDescriptor(a,b){
+  return !!(a&&b&&a.source==='huggingface'&&b.source==='huggingface'&&a.repo===b.repo&&a.revision===b.revision&&a.weightBytes===b.weightBytes&&a.files?.length===1&&b.files?.length===1&&a.files[0].path===b.files[0].path&&a.files[0].sha256===artifactSha&&b.files[0].sha256===artifactSha);
+ }
+ function supersededTransfer(key,a){
+  // A previously interrupted transfer is not a failed runtime. The exact
+  // complete owned descriptor supersedes it; deletion will still rehash
+  // the owned file and require exact inode identity before unlink.
+  return a.status==='failed'&&a.sha256===artifactSha&&a.partialPreserved===true&&exactDescriptor(a.pendingVariant,ownedDescriptor)&&store.listScheduledAutomation(key).length===0;
+ }
+ const categories=new Set(['telemetry_unavailable','telemetry_stale','host_swap_pressure','host_swap','host_reserve','gpu_reserve','memory_ceiling','host_memory_ceiling','gpu_residency_unverified','host_memory_pressure','process_disappeared','process_identity_changed','ownership_unverified','ssd_telemetry_unavailable','ssd_cache_ceiling','ssd_identity_unverified']);
+ const stages=new Set(['artifact-verification','memory-stabilization','memory-prelaunch','load','performance','quick','standard-heldout','inference-only']);
+ function actualFailedLifecycles(key,cfgId){
+  const all=store.listScheduledAutomation(key);if(all.length>100)return false;
+  for(const row of all){
+   const p=row.payload;
+   if(p.automationIdentity!==key||p.artifactId!=='sha256:'+artifactSha)return false;
+   if(p.completed===true)continue;
+   // Explicit passive deferral proves no child was launched. Do not demand a
+   // fictitious kill confirmation for an operation that never created one.
+   if(p.resourceDeferral?.runtimeStarted===false&&Array.isArray(p.reportIds)&&p.reportIds.length===0&&(!p.memorySafety||p.memorySafety.processSamples===0&&!p.memorySafety.killRequested))continue;
+   if(!validArchive(row,key,false))return false;
+   if(!failureEvidence.some(x=>x.archiveId===row.id))failureEvidence.push({archiveId:row.id,configurationId:cfgId,category:categories.has(p.memorySafety.breach?.code)?p.memorySafety.breach.code:'runtime-failure',stage:stages.has(p.stage)?p.stage:'unknown',cleanupConfirmed:true,completed:false});
+  }
+  return true;
  }
  function guardedScore(row){
   const p=row.payload,m=p.memorySafety;if(m.breach!==null||!Array.isArray(p.reportIds)||!p.reportIds.length)return false;
@@ -150,7 +175,8 @@ export function assessTerminalResearchGroup({configurations,planVerified,baseSco
  }
  // Any pending retry in this workload remains outstanding even when a user
  // reduces the number of planned native configurations.
- for(const a of sameArtifact.filter(a=>a.scope===baseScope||a.workloadScope===baseScope)){
+ for(const [key,a] of Object.entries(attempts).filter(([,a])=>a.sha256===artifactSha&&(a.scope===baseScope||a.workloadScope===baseScope))){
+  if(supersededTransfer(key,a))continue;
   if(a.status==='failed'&&(a.partialPreserved===true||a.resourceDeferred===true||a.retryAt&&(!Number.isFinite(Date.parse(a.retryAt))||Date.parse(a.retryAt)>now)))return output(false,'pending-retry-or-deferral');
  }
  for(const cfg of configurations){
@@ -161,7 +187,7 @@ export function assessTerminalResearchGroup({configurations,planVerified,baseSco
    if(legacyBaselineMatch(legacy,cfg,store,settings,runtime)){key=legacyKey;entry=legacy;completed=store.findCompletedAutomation(key);}
   }
   if(completed){
-   if(!validArchive(completed,key,true)||!guardedScore(completed))return output(false,'completed-guarded-score-unverified');
+   if(!validArchive(completed,key,true)||!guardedScore(completed)||!actualFailedLifecycles(key,cfg.id))return output(false,'completed-guarded-score-unverified');
    proofs.push(completed.id);rows.push({id:cfg.id,status:'guarded-completed',archiveId:completed.id});continue;
   }
   if(!entry){
@@ -174,18 +200,21 @@ export function assessTerminalResearchGroup({configurations,planVerified,baseSco
   if(entry.status!=='failed')return output(false,'configuration-state-unverified');
   if(globalSwapOnlyRetry(entry,store,key,artifactSha))return output(false,'bounded-global-swap-retry-pending');
   const failed=store.findLatestScheduledAutomation(key);
-  if(!validArchive(failed,key,false))return output(false,'failed-runtime-cleanup-unconfirmed');
+  if(!validArchive(failed,key,false)||!actualFailedLifecycles(key,cfg.id))return output(false,'failed-runtime-cleanup-unconfirmed');
   rows.push({id:cfg.id,status:'terminal-failure',archiveId:failed.id});
  }
  // Prior exact-scope failed work outside the current plan must also be
  // demonstrably terminal, otherwise a reduced max-config setting could erase
  // a model whose interrupted job still needs review.
  for(const [key,a] of Object.entries(attempts)){
-  if(a.sha256!==artifactSha||a.status!=='failed'||!(a.scope===baseScope||a.workloadScope===baseScope))continue;
+  if(a.sha256!==artifactSha||a.status!=='failed'||!(a.scope===baseScope||a.workloadScope===baseScope)||supersededTransfer(key,a))continue;
   if(globalSwapOnlyRetry(a,store,key,artifactSha))return output(false,'bounded-global-swap-retry-pending');
-  if(!validArchive(store.findLatestScheduledAutomation(key),key,false))return output(false,'failed-runtime-cleanup-unconfirmed');
+  if(!validArchive(store.findLatestScheduledAutomation(key),key,false)||!actualFailedLifecycles(key,a.configuration?.id??'prior-exact-configuration'))return output(false,'failed-runtime-cleanup-unconfirmed');
  }
- if(!proofs.length)return output(false,'no-completed-guarded-benchmark');
+ if(!proofs.length){
+  if(allowTerminalFailures===true&&settings.retention==='delete-after-test'&&failureEvidence.length>0)return output(true,'all-supported-configurations-terminal-no-score');
+  return output(false,'no-completed-guarded-benchmark');
+ }
  return output(true,'all-supported-configurations-terminal');
 }
 /** Same quick workload/hardware/context scope; compare quality first, speed second.

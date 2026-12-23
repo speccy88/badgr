@@ -11,7 +11,7 @@ const fields=['architecture','layers','hiddenSize','attentionHeads','kvHeads','k
 const same=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs&&a.ctimeMs===b.ctimeMs;
 const safeFile=(st,uid,max)=>st.isFile()&&!st.isSymbolicLink()&&st.uid===uid&&st.nlink===1&&st.size>=4&&st.size<=max;
 function result(status,reason,other={}){return {status,reason,publisherShaVerified:false,provisional:true,...other};}
-async function locate(variant,managed){
+async function locate(variant,managed,owned=null){
  if(typeof process.getuid!=='function'||!constants.O_NOFOLLOW)throw Error('No secure no-follow prefix inspection on this platform');
  const uid=process.getuid(),f=variant.files?.[0],sha=f?.sha256;
  if(variant.source!=='huggingface'||variant.gated===true||variant.private===true||variant.format!=='gguf'||variant.complete!==true||variant.files?.length!==1||!positive(variant.weightBytes)||f.sizeBytes!==variant.weightBytes||!(/^[a-f0-9]{64}$/i.test(sha??'')))throw Error('Not an exact public immutable single-file GGUF descriptor');
@@ -19,7 +19,7 @@ async function locate(variant,managed){
  if(!managedStat.isDirectory()||managedStat.isSymbolicLink()||managedStat.uid!==uid||(managedStat.mode&0o022)!==0)throw Error('Managed root is not an owned real directory');
  const root=await fs.realpath(managed);
  const plan=await downloadHfGguf({repo:variant.repo,revision:variant.revision,filename:f.path,sizeBytes:variant.weightBytes,sha256:sha,destinationRoot:managed,maxDownloadBytes:variant.weightBytes,minDiskBytes:0,resume:true,dryRun:true});
- const directory=path.dirname(plan.output),target=path.join(directory,'.resume-'+sha.toLowerCase()),relative=path.relative(root,directory);
+ const directory=path.dirname(plan.output),target=owned?plan.output:path.join(directory,'.resume-'+sha.toLowerCase()),relative=path.relative(root,directory);
  if(!relative||relative.startsWith('..')||path.isAbsolute(relative))throw Error('Prefix outside managed root');
  let current=root;
  for(const child of relative.split(path.sep)){
@@ -30,6 +30,7 @@ async function locate(variant,managed){
  try{await fs.lstat(path.join(directory,'.download.lock'));throw Error('Partial acquisition is active or locked');}catch(e){if(e.code!=='ENOENT')throw e;}
  const stat=await fs.lstat(target);
  if(!safeFile(stat,uid,variant.weightBytes)||await fs.realpath(target)!==target)throw Error('Prefix is not a single-link owned canonical regular file');
+ if(owned&&(owned.deletedAt||owned.file!==target||owned.sha256!==sha.toLowerCase()||owned.size!==variant.weightBytes||stat.size!==owned.size||stat.ino!==owned.ino||stat.dev!==owned.dev||stat.mtimeMs!==owned.mtimeMs))throw Error('Full artifact does not match exact recorded ownership');
  return {target,stat,uid};
 }
 function identity(st){return {dev:st.dev,ino:st.ino,size:st.size,mtimeMs:st.mtimeMs,ctimeMs:st.ctimeMs};}
@@ -53,11 +54,11 @@ export async function revalidateResumableHeaderSource(variant,managed,observed){
  try{const found=await locate(variant,managed);return !!observed&&same(found.stat,observed);}
  catch{return false;}
 }
-export async function inspectResumableHeader(variant,managed,{maxBytes=MAX}={}){
+async function inspectHeader(variant,managed,{maxBytes=MAX,owned=null}={}){
  if(!Number.isSafeInteger(maxBytes)||maxBytes<24||maxBytes>MAX)throw Error('Invalid prefix header read budget');
  let handle;
  try{
-  const found=await locate(variant,managed);
+  const found=await locate(variant,managed,owned);
   handle=await fs.open(found.target,constants.O_RDONLY|constants.O_NOFOLLOW);
   const opened=await handle.stat();
   if(!safeFile(opened,found.uid,variant.weightBytes)||!same(opened,found.stat))return result('blocked','prefix-identity-changed');
@@ -74,7 +75,7 @@ export async function inspectResumableHeader(variant,managed,{maxBytes=MAX}={}){
    if(parsed.complete)break;
    if(!/outside bounded header/.test(parsed.warning??''))return result('blocked','invalid-gguf-header',{bytesRead});
   }
-  const after=await handle.stat(),pathAfter=await locate(variant,managed);
+  const after=await handle.stat(),pathAfter=await locate(variant,managed,owned);
   if(!same(after,opened)||!same(pathAfter.stat,opened))return result('blocked','prefix-identity-changed');
   if(!parsed?.complete)return result('incomplete','bounded-header-incomplete',{bytesRead,prefixBytes:opened.size});
   if(parsed.tensors<1||Number(parsed.kv['split.count']??1)!==1)return result('blocked','not-single-file-gguf',{bytesRead});
@@ -82,7 +83,14 @@ export async function inspectResumableHeader(variant,managed,{maxBytes=MAX}={}){
   if(typeof shape.architecture!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(shape.architecture)||!positive(shape.layers)||!positive(shape.contextLength)||!positive(shape.vocabSize))return result('incomplete','required-header-shape-unavailable',{bytesRead});
   const conflicts=fields.filter(k=>variant.shape?.[k]!=null&&shape[k]!=null&&JSON.stringify(variant.shape[k])!==JSON.stringify(shape[k]));
   if(conflicts.length)return result('blocked','pinned-header-shape-conflict',{bytesRead,conflicts});
-  return result('complete',null,{bytesRead,prefixBytes:opened.size,identity:identity(opened),shape:{...shape,metadataSource:'gguf-resumable-prefix',metadataComplete:true,metadataTrust:'provisional-unverified-prefix'}});
+  return result('complete',null,{bytesRead,prefixBytes:opened.size,identity:identity(opened),shape:{...shape,metadataSource:owned?'gguf-owned-header':'gguf-resumable-prefix',metadataComplete:true,metadataTrust:owned?'prior-owned-inode-fit-only-publisher-revalidation-required':'provisional-unverified-prefix'}});
  }catch{return result('blocked','prefix-not-owned-canonical-regular-file');}
  finally{await handle?.close().catch(()=>{});}
+}
+
+export function inspectResumableHeader(variant,managed,options={}){return inspectHeader(variant,managed,options);}
+export function inspectOwnedGgufHeader(variant,managed,entry,options={}){return inspectHeader(variant,managed,{...options,owned:entry});}
+export async function revalidateOwnedGgufHeaderSource(variant,managed,entry,observed){
+ try{const found=await locate(variant,managed,entry);return !!observed&&same(found.stat,observed);}
+ catch{return false;}
 }
