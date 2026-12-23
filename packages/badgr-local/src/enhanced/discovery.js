@@ -158,11 +158,16 @@ export async function discoverHuggingFace(opts={}){
  for(const repo of repositories){if(REPO.test(repo))byId.set(repo,{id:repo});}
  for(const format of formats){
   if(!['gguf','mlx','safetensors'].includes(format))continue;
-  const p=new URLSearchParams({filter:format,sort,direction:'-1',limit:String(boundedInt(pageSize,100,1000))});if(query)p.set('search',query);
-  try{const result=await paginate(HUB+'/api/models?'+p,opts,boundedInt(maxPages,3,100));
-   pagination.push({format,pages:result.pages,complete:result.complete,next:result.next});
-   for(const m of result.rows){const repo=m.id??m.modelId;if(REPO.test(repo??'')&&!m.private&&(!since||!m.lastModified||Date.parse(m.lastModified)>=Date.parse(since)))byId.set(repo,m);}
-  }catch(e){errors.push({provider:'huggingface',format,error:e.message});}
+  const orders=sort==='auto'?['lastModified','downloads']:[sort],lists=[];
+  for(const order of orders){
+   const p=new URLSearchParams({filter:format,sort:order,direction:'-1',limit:String(boundedInt(pageSize,100,1000))});if(query)p.set('search',query);
+   try{const result=await paginate(HUB+'/api/models?'+p,opts,boundedInt(maxPages,3,100));
+    pagination.push({format,sort:order,pages:result.pages,complete:result.complete,next:result.next});lists.push(result.rows);
+   }catch(e){errors.push({provider:'huggingface',format,sort:order,error:e.message});}
+  }
+  // Round-robin preserves fresh releases and well-used repositories within the same cap.
+  const max=Math.max(0,...lists.map(x=>x.length));
+  for(let i=0;i<max;i++)for(const list of lists){const m=list[i];if(!m)continue;const repo=m.id??m.modelId;if(REPO.test(repo??'')&&!m.private&&(!since||!m.lastModified||Date.parse(m.lastModified)>=Date.parse(since)))byId.set(repo,m);}
  }
  const ids=[...byId.keys()].slice(0,boundedInt(maxRepos,25,1000));
  const repos=[];

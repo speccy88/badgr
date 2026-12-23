@@ -55,7 +55,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
      radio.type='radio';radio.name='candidate';radio.value=c.id;radio.disabled=demo||!c.eligible;
      if(c.eligible&&selected===c.id){radio.checked=true;has=true;}
      radio.addEventListener('change',()=>{selected=c.id;toggle();});
-     const details=node('span'); details.append(node('strong',c.model??c.id),node('small',[c.quantization,c.bytes?((c.bytes/2**30).toFixed(2)+' GiB'):null,c.installed?'Installed':c.source,c.eligible?'Eligible':c.reason??'Not eligible'].filter(Boolean).join(' · ')));
+     const details=node('span'); details.append(node('strong',c.model??c.id),node('small',[c.quantization,c.bytes?((c.bytes/2**30).toFixed(2)+' GiB'):null,c.installed?'Installed':c.source,c.eligible?'Eligible':c.reason??'Not eligible',c.selection?.estimatedParameters?((c.selection.estimatedParameters/1e9).toFixed(2)+'B parameters ('+c.selection.parameterSource+')'):null].filter(Boolean).join(' · ')));
      label.append(radio,details);list.append(label);
    }
    if(!has)selected=null;

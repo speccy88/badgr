@@ -52,6 +52,18 @@ function rootsFor(p,home){
 }
 function add(store,kind,payload){const row=envelope(kind,redact(payload));store.add(row);return row.id;}
 const artifactKey=(scope,sha)=>stableHash({scope,sha:sha.toLowerCase()});
+// Capacity is a transparent screening heuristic for *unmeasured* candidates,
+ // not a prediction of task accuracy or a replacement for benchmark results.
+export function selectionEvidence(v){
+ const q=String(v.quantization??'').toUpperCase();
+ const bits=q==='F32'?32:q==='F16'||q==='BF16'?16:Number(/(?:^|[_-])(?:I?Q|Q)([1-8])(?:_|$)/.exec(q)?.[1]??/^Q([1-8])/.exec(q)?.[1])||null;
+ const declared=v.totalParameters??v.shape?.totalParameters;
+ const params=Number.isFinite(declared)&&declared>0?declared:(bits&&Number.isFinite(v.weightBytes)?v.weightBytes*8/(bits+.35):null);
+ const precision=bits?Math.min(1.12,bits/4):.65;
+ const capacity=params?Math.log1p(params/1e9)*precision:0;
+ const popularity=Math.log10(1+Math.max(0,v.downloads??0));
+ return {policy:'capacity-and-precision-v1',estimatedParameters:params,parameterSource:declared>0?'declared metadata':params?'estimated from artifact bytes/quantization':'unavailable',quantizationBits:bits,capacityScore:capacity,popularityHint:popularity,warning:'Screening heuristic only; actual quality or speed is not known until tested'};
+}
 function candidateView(v,h,r,p,scope,state){
  const f=v.files?.[0],installed=v.installed===true&&v.source==='local',bytes=v.weightBytes;
  const sha=HASH.test(f?.sha256??'')?f.sha256.toLowerCase():null;
@@ -60,13 +72,16 @@ function candidateView(v,h,r,p,scope,state){
  if(v.format!=='gguf'||v.complete!==true||v.files?.length!==1||!f?.path?.endsWith('.gguf'))reason='Requires a complete single-file GGUF';
  else if(!Number.isSafeInteger(bytes)||bytes>Math.floor(p.maxModelGiB*GIB)||bytes<4)reason='Outside model size budget';
  else if(!r)reason='No supported installed llama-server runtime detected';
+ else if(v.pipeline&&!['text-generation','text2text-generation','conversational'].includes(v.pipeline))reason='Not a declared text-generation language model';
  else if(!['fully-gpu-resident','fully-unified-memory-resident','cpu-only'].includes(estimate?.placement)||estimate.status==='unsupported-context'||estimate.status==='unsupported-runtime')reason='Insufficient verified memory/architecture information or fit';
+ else if(r==='llama.cpp-cuda'&&(!h.gpus?.some(g=>g.vendor==='nvidia'&&Number.isFinite(g.freeBytes)&&g.freeBytes>=bytes*1.2+GIB+768*2**20)))reason='Outside guarded GPU headroom';
+ else if(r!=='llama.cpp-cuda'&&(!Number.isFinite(h.memory?.availableBytes)||h.memory.availableBytes<bytes*1.2+3*GIB))reason='Outside guarded RAM headroom';
  else if(!installed&&(v.source!=='huggingface'||v.gated===true||!REV.test(v.revision??'')||!sha))reason='Public immutable revision and publisher SHA-256 required';
  else if(!installed&&!p.allowDownloads)reason='Automatic downloads disabled; enable bounded verified downloads';
  else if(!installed&&bytes>p.maxDownloadGiB*GIB)reason='Outside download budget';
  const known=sha&&!installed?state.attempts[artifactKey(scope,sha)]:null;
  if(!reason&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
- return {id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,eligible:!reason,reason:reason||null,variant:v};
+ return {selection:selectionEvidence(v),id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,eligible:!reason,reason:reason||null,variant:v};
 }
 async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home)}){
  const detect=deps.detect??detectHardware,discover=deps.discover??discoverModels;
@@ -75,11 +90,11 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
  let catalogId=row?.id??null;
  if(refresh){
   if(signal?.aborted)throw Error('Discovery cancelled');
-  const data=await discover({huggingFace:!settings.localOnly,query:settings.query,sort:'lastModified',formats:['gguf'],maxPages:settings.discoveryPages,pageSize:40,maxRepos:settings.discoveryRepos,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
+  const data=await discover({huggingFace:!settings.localOnly,query:settings.query,sort:'auto',formats:['gguf'],maxPages:settings.discoveryPages,pageSize:40,maxRepos:settings.discoveryRepos,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
   if(persist){add(store,'hardware',h);catalogId=add(store,'catalog',{...data,automationCatalog:true});}else catalogId=null;row={id:catalogId,payload:data};
  }
  const candidates=(row?.payload.variants??[]).slice(0,1500).map(v=>candidateView(v,h,runtime,settings,scope,state));
- candidates.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||Number(b.installed)-Number(a.installed)||String(b.variant.modifiedAt??b.variant.updatedAt??b.variant.lastModified??'').localeCompare(String(a.variant.modifiedAt??a.variant.updatedAt??a.variant.lastModified??''))||(a.bytes??Infinity)-(b.bytes??Infinity)||a.id.localeCompare(b.id));
+ candidates.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||b.selection.capacityScore-a.selection.capacityScore||b.selection.popularityHint-a.selection.popularityHint||Number(b.installed)-Number(a.installed)||String(b.variant.modifiedAt??b.variant.updatedAt??b.variant.lastModified??'').localeCompare(String(a.variant.modifiedAt??a.variant.updatedAt??a.variant.lastModified??''))||a.id.localeCompare(b.id));
  return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
 }
 export async function previewAutomation({home,store,refresh=false,signal,deps={}}){
@@ -183,7 +198,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    for(const c of selected){
     if(deadline.aborted||dispatched>=p.maxCandidates)break;
     let key=null,fp,file;
-    const result={id:c.id,model:c.model,status:'skipped'};
+    const result={id:c.id,model:c.model,selection:c.selection,status:'skipped'};
     try{
      if(c.installed){
       file=await fsp.realpath(c.variant.files[0].path);if(!rootsFor(p,home).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');
