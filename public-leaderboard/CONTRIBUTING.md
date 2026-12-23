@@ -62,3 +62,46 @@ Protocol SHA256 includes exact Badgr source commit, suite and case-set hash, ver
 The static site builds into `public-leaderboard/dist/`, using only the approved static files and contributions. No cloud API, tracking, public database, model downloads or paid service is needed. GitHub Pages should use **GitHub Actions** as its deployment source. The workflow validates PRs without deployment permissions; a validated push to main or manual main dispatch publishes a Pages artifact. The repository owner must enable Pages and confirm the actual deployment URL.
 
 All source remains Apache-2.0.
+
+### Comparing observations across runner versions
+
+The explorer has two distinct filters. **Exact protocol** includes the tested
+Badgr commit and is required for ranking generation throughput or agent quality.
+**Similar recorded workload (informational)** groups by kind and all public
+protocol fields, ignoring the commit only to make side-by-side inspection easier.
+It does not imply the evaluator or prompt construction is identical. The original
+contributions, digests, and tested runner revisions are unchanged. Selecting a
+similar workload clears the exact protocol selection and disables score ranking.
+
+#### Why a future protocol v2 needs independent evidence
+
+A commit can change selection logic without changing benchmark behavior, but
+`automation.js` and `scheduled-workflow.js` also construct benchmark settings and
+launch arguments. The current agent case digest tracks ordered IDs, versions,
+seeds and fixture hashes, not the complete request/evaluator dependency closure.
+The performance case digest likewise tracks case IDs, repetitions and seeds.
+Excluding the orchestration files or accepting contributor-written evaluator hashes
+would therefore permit false equivalence.
+
+A defensible future protocol could isolate a versioned evaluator and canonical
+request builder (including exact prompts, fixtures, scoring, tool schemas and
+adapters, sampling/seed handling, timeout/retry policy, and runtime request
+normalization). The runner would archive an effective workload manifest and the
+evaluator fingerprint at execution, while recording the actual runner commit.
+A trusted release job could recompute the evaluator fingerprint from the complete
+reviewed source tree, dependency lockfiles and pinned fixtures at an immutable
+commit reachable from a trusted release ref. Changes outside that proven closure
+would preserve identity; any dependency or effective workload change would not.
+Unknown source revisions or missing manifests must remain separate. No existing
+v1 archive should be relabeled based on a retrospective guess.
+
+For that future independent verification, keep untrusted PR contribution data
+separate from trusted verification code. The existing PR workflow has read-only
+permissions and no deployment token, but checkout/tests still execute the PR's
+code. A v2 trust verifier should use trusted base/release code only, inspect
+allowlisted immutable Git blobs as data (no checkout/execution of submitted code,
+no arbitrary URLs or download of external executable files), bound size/count,
+and perform schema validation before computing equivalence. Use protected main
+branches/review, and fail closed for unknown or unavailable source commits. A
+verified hash guarantees source/workload identity, not honesty or accuracy of the
+contributor's hardware measurements.
