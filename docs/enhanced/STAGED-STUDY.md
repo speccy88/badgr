@@ -42,8 +42,8 @@ then at most one staged study cell may run if at least 60 seconds remains.
 A long ordinary cycle can intentionally defer study progress; configure
 sufficient cycle time. Every cell has the smaller of the remaining cycle
 time, ordinary job ceiling (if present), and study time ceiling. The active
-stage expires after the configured lifetime or a maximum of 14 reserved
-cells (up to four context trials and nine L9 cells plus confirmation).
+stage expires after the configured lifetime or a maximum of 15 reserved
+cells (up to four context trials and nine L9 cells plus prediction/default paired confirmation).
 Actual quality scope, runtime version, executable, fit/memory policy and
 context ceiling bind the queue; incompatible operator changes cancel an idle
 item rather than reusing old metrics.
@@ -60,7 +60,7 @@ their evidence; no fabricated benchmark or confidence interval is generated.
 
 When context evidence is verified, choose its corresponding tested launch
 context for a fixed-workload sampling L9 and separate independent predicted
-main-effect confirmation. The ordinary ranking is never overwritten by
+main-effect confirmation and same-seeds default control (unless identical settings). The prediction is only recommended if paired evidence supports improvement, otherwise default sampling stays recommended. The ordinary ranking is never overwritten by
 context or sampling outcomes. Detailed measured study rows are stored in
 the private archive, with a bounded queue status history and archive IDs.
 The selected attempt records its exact promotion identity to avoid

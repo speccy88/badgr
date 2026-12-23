@@ -170,7 +170,7 @@ test('sampling study executes two seeded matched quick workloads through owned r
   assert.equal(r.results[0].status,'completed');assert.equal(owned.child,null);assert.ok(requests.length>=8);assert.ok(requests.every(x=>x.temperature===.7&&x.top_p===.8&&x.top_k===40));
   assert.ok(new Set(requests.map(x=>x.seed)).size>1);
   const study=f.store.list({kind:'plan'}).find(r=>r.payload.kind==='scheduled-study').payload;
-  assert.equal(study.matched,true);assert.equal(study.repetitions,2);assert.equal(study.report.summary.measured,8);assert.equal(f.store.list({kind:'agent'}).length,0);
+  assert.equal(study.matched,true);assert.equal(study.repetitions,2);assert.equal(study.report.summary.measured,8);assert.equal(study.report.pairedCases.length,8);assert.equal(new Set(study.report.pairedCases.map(x=>x.repeatSeed+':'+x.caseId)).size,8);assert.equal(f.store.list({kind:'agent'}).length,0);
  }finally{await owned?.unload();await clean(f);}
 });
 test('context study uses loaded owned backend, guard signal, explicit finite duration, and does not claim completion without verified token evidence',{skip:process.platform==='win32'},async()=>{

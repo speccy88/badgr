@@ -15,8 +15,8 @@ Use the existing automation settings screen or CLI settings mechanism:
   Choose starting context tokens, maximum context tokens (default 16384,
   hard cap 32768 in automation), and up to 12 configuration trials.
 * Research mode: balanced; Research strategy: Taguchi sampling L9.
-  Agent benchmark mode is required, and maximum configurations must be 10
-  or greater (9 array rows + independent confirmation). Use the same fixed
+  Agent benchmark mode is required, and maximum configurations must be 11
+  or greater (9 array rows + independent confirmation and paired default control). Use the same fixed
   context and all existing memory, runtime, duration, download and sandbox
   limits.
 * To return to ordinary native launch-configuration research, select
@@ -25,7 +25,7 @@ Use the existing automation settings screen or CLI settings mechanism:
 CLI setting flags: `--research-mode balanced --research-knobs context
 --context-tokens 4096 --max-context-tokens 16384 --max-research-configs 4`,
 or `--research-mode balanced --research-knobs taguchi --benchmark-mode agent
---max-research-configs 10`. Use the existing automation configure command
+--max-research-configs 11`. Use the existing automation configure command
 with the private application home; no manual JSON editing is required.
 
 ## Context capacity
@@ -80,11 +80,11 @@ level of each factor**, based on mean strict success first and mean correct
 tasks per minute as a tie-break. This predicts the best compromise
 combination under the additive main-effect design, potentially outside
 the nine observed cells. Confirm the predicted combination on independent
-seeds 223344 and 557799 (one extra cell, not another sweep). Archive the
+seeds 223344 and 557799. Run one paired default (.2/.95/20) control on identical seeds, unless prediction already equals default. Maximum two extra cells, not another sweep. Archive the
 observed best cell, factor means, predicted combination, and independent
 confirmation with Wilson quality uncertainty. Compare confirmation to the
 observed best descriptively: seeds differ, interactions are not resolved,
-and the global continuous optimum is not established.
+and the global continuous optimum is not established. Recommend the prediction only with credible paired improvement (two-sided exact sign test, quality first or matched successful-task latency, and no useful-throughput regression); otherwise retain defaults. Record paired success wins/losses/ties, successful latency comparisons and uncertainty; no improvement claim for missing or mismatched control evidence.
 
 Study records include exact protocol, sampling, context, configuration,
 seed, memory ceiling and independent cleanup proof. They are not normal

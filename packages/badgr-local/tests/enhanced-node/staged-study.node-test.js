@@ -37,7 +37,7 @@ test('context to predicted Taguchi only with verified evidence; context and samp
  for(let i=0;i<10;i++){
   assert.ok(cell);reserveStageCell(q,cell,'sampling-'+i);settleStageCell(q,{status:'completed',cleanupVerified:true,lifecycleId:'s'+i,metrics:{studyMatched:true,matched:true,repetitions:2,strictSuccessRate:.75,correctTasksPerMinute:2,studyReport:{summary:{measured:8,attempted:8,wilson95:{lower:.3,upper:.9}}}}});cell=next(q);
  }
- assert.equal(cell,null);assert.equal(q.active,null);assert.equal(q.history.at(-1).reason,'completed-confirmation');assert.equal(q.history.at(-1).samplingRecommendation.confirmation.length,1);
+ assert.equal(cell,null);assert.equal(q.active,null);assert.equal(q.history.at(-1).reason,'completed-paired-confirmation');assert.equal(q.history.at(-1).samplingRecommendation.confirmation.length,1);
 });
 test('unsupported or partial context is terminal without sampling or fabricated threshold',()=>{
  const q=stagedQueue();enqueue(q);reserveStageCell(q,next(q),'unsupported');settleStageCell(q,{status:'failed',cleanupVerified:true,reason:'unsupported-tokenizer'});assert.equal(q.active,null);assert.equal(q.history.at(-1).reason,'unsupported-tokenizer');assert.equal(q.history.at(-1).samplingRecommendation,undefined);

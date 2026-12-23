@@ -113,7 +113,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
      else{await load();}
    }catch(e){try{await load();}catch{}error(e);}finally{busyRequest=false;toggle();}
  }
- byId('auto-research-knobs').addEventListener('change',()=>{if(byId('auto-research-knobs').value==='taguchi'&&Number(byId('auto-max-research-configs').value)<10)byId('auto-max-research-configs').value='10';});
+ byId('auto-research-knobs').addEventListener('change',()=>{if(byId('auto-research-knobs').value==='taguchi'&&Number(byId('auto-max-research-configs').value)<11)byId('auto-max-research-configs').value='11';});
  byId('auto-settings').addEventListener('submit',e=>{e.preventDefault();void action('settings',readSettings());});
  byId('auto-scan').addEventListener('click',()=>void action('discover',{}));
  byId('auto-run').addEventListener('click',()=>void action('run',{force:true}));

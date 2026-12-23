@@ -60,7 +60,7 @@ function studySettings(value,contextTokens){
  const c=value.contextStudy;
  if(value.kind==='context'){
    if(value.workload!=='long-context-retrieval-v1'||!c||c.protocol!=='long-context-retrieval-v1'||c.targetContextTokens!==contextTokens||c.promptTargetFraction!==.7||c.cases!==2||value.seeds.length!==1||value.seeds[0]!==42)throw Error('Invalid bounded context study');
- }else if(c!==null||!['sampling-quick-repeat-v1','sampling-confirmation-v1'].includes(value.workload)||JSON.stringify(value.seeds)!==JSON.stringify(value.workload==='sampling-confirmation-v1'?[223344,557799]:[42,100045]))throw Error('Invalid matched sampling repeat study');
+ }else if(c!==null||!['sampling-quick-repeat-v1','sampling-confirmation-v1','sampling-control-v1'].includes(value.workload)||JSON.stringify(value.seeds)!==JSON.stringify(value.workload!=='sampling-quick-repeat-v1'?[223344,557799]:[42,100045]))throw Error('Invalid matched sampling repeat study');
  return {kind:value.kind,identity:value.identity,workload:value.workload,seeds:[...value.seeds],contextStudy:c};
 }
 function settings(config){
@@ -333,17 +333,18 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    }
    if(s.study?.kind==='sampling'){
     stage='sampling-taguchi';
-    const all=[];
+    const all=[],pairedCases=[];
     for(const seed of s.study.seeds){
      if(watchdog.signal.aborted)throw Error('Sampling cancelled');
      const cases=buildCases('quick',seed);
      const trial=await suite({level:'quick',cases,adapter,sandbox:p.sandbox,budget,signal:watchdog.signal});
      if(trial.results.length!==cases.length||trial.summary?.infrastructureFailures||trial.summary?.disabled||trial.summary?.cancelled||watchdog.signal.aborted)throw Error('Sampling repeated workload incomplete');
      all.push(...trial.results);
+     for(const x of trial.results)pairedCases.push({repeatSeed:seed,caseId:x.id,strictSuccess:x.strictSuccess===true,elapsedSeconds:x.elapsedSeconds});
     }
     const summary=summarize(all);
     completed=summary.measured===all.length&&all.length===8&&!watchdog.signal.aborted;
-    reportIds.push(record('plan',{kind:'scheduled-study',runId,studyIdentity:s.study.identity,workload:s.study.workload,repetitions:s.study.seeds.length,matched:completed,strictSuccessRate:summary.strictSuccessRate,correctTasksPerMinute:summary.correctTasksPerMinute,report:{profileConfig,summary}}));
+    reportIds.push(record('plan',{kind:'scheduled-study',runId,studyIdentity:s.study.identity,workload:s.study.workload,repetitions:s.study.seeds.length,matched:completed,strictSuccessRate:summary.strictSuccessRate,correctTasksPerMinute:summary.correctTasksPerMinute,report:{profileConfig,summary,pairedCases}}));
     return {completed};
    }
    stage='performance';

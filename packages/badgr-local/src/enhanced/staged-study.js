@@ -30,12 +30,13 @@ export function enqueuePromotion(queue,{choices,scope,identity,settings,store,no
  const eligible=choices.filter(c=>c.ownedVerified===true&&!seen.has(c.attempt?.sha256)).flatMap(c=>{const proof=promotionEvidence({...c,scope,settings,store});return proof?[{...c,proof}]:[];});
  eligible.sort((a,b)=>b.proof.strictSuccessRate-a.proof.strictSuccessRate||b.proof.correctTasksPerMinute-a.proof.correctTasksPerMinute||a.key.localeCompare(b.key));
  const c=eligible[0];if(!c)return null;
- queue.active={schema:1,sha256:c.attempt.sha256,baselineKey:c.key,baselineConfiguration:c.attempt.configuration?.launchConfig??{},identity,scope,promotion:c.proof,stage:'context',createdAt:now,expiresAt:now+settings.stagedStudyHours*3600000,jobs:0,maxJobs:14,results:[],pending:null};
+ queue.active={schema:1,sha256:c.attempt.sha256,baselineKey:c.key,baselineConfiguration:c.attempt.configuration?.launchConfig??{},identity,scope,promotion:c.proof,stage:'context',createdAt:now,expiresAt:now+settings.stagedStudyHours*3600000,jobs:0,maxJobs:15,results:[],pending:null};
  return queue.active;
 }
 export function finishPromotion(queue,reason,{now=Date.now(),cleanupVerified=true}={}){
  const item=queue.active;if(!item)return;
  if(!cleanupVerified){item.stage='blocked-cleanup';item.reason=reason;return;}
+ if(item.stage==='sampling'&&!item.samplingRecommendation)item.samplingRecommendation=taguchiSummary(item.results);
  queue.history.push({...item,results:item.results.map(r=>({configuration:r.configuration,status:r.status,archiveIds:r.archiveIds,strictSuccessRate:r.strictSuccessRate,correctTasksPerMinute:r.correctTasksPerMinute})),stage:'terminal',finishedAt:now,reason,pending:null});
  queue.history=queue.history.slice(-maxHistory);queue.active=null;
 }
@@ -44,11 +45,11 @@ export function nextStageCell(queue,{identity,model,hardware,runtime,settings,no
  const a=queue.active;if(!a)return null;
  if(a.stage==='blocked-cleanup'||a.pending)return null;
  if(a.identity!==identity){finishPromotion(queue,'runtime-or-policy-changed',{now});return null;}
- if(now>=a.expiresAt||a.jobs>=a.maxJobs){finishPromotion(queue,'study-budget-exhausted',{now});return null;}
+ if(now>=a.expiresAt ){finishPromotion(queue,'study-budget-exhausted',{now});return null;}
  const common={model,hardware,runtime,baseLaunchConfig:a.baselineConfiguration,baseScope:a.baselineKey,prior:a.results};
  if(a.stage==='context'){
    const plan=planContextSampling({...common,kind:'context',settings:{...settings,maxStudyTrials:4}}).filter(c=>c.eligible);
-   if(plan.length)return plan[0];
+   if(plan.length){if(a.jobs>=a.maxJobs){finishPromotion(queue,'study-budget-exhausted',{now});return null;}return plan[0];}
    const result=contextCapacity(a.results);
    const reliable=result.measurements.filter(r=>r.validatedThreshold?.actualPromptTokenRange?.min>0).sort((a,b)=>b.validatedThreshold.actualPromptTokenRange.min-a.validatedThreshold.actualPromptTokenRange.min||a.contextTokens-b.contextTokens)[0];
    if(!reliable){finishPromotion(queue,'no-verified-reliable-context',{now});return null;}
@@ -56,10 +57,10 @@ export function nextStageCell(queue,{identity,model,hardware,runtime,settings,no
    a.stage='sampling';
  }
  if(a.stage==='sampling'){
-   const plan=planContextSampling({...common,kind:'sampling',settings:{...settings,contextTokens:a.contextRecommendation.launchContextTokens,maxStudyTrials:10}}).filter(c=>c.eligible);
-   if(plan.length)return plan[0];
+   const plan=planContextSampling({...common,kind:'sampling',settings:{...settings,contextTokens:a.contextRecommendation.launchContextTokens,maxStudyTrials:11}}).filter(c=>c.eligible);
+   if(plan.length){if(a.jobs>=a.maxJobs){finishPromotion(queue,'study-budget-exhausted',{now});return null;}return plan[0];}
    a.samplingRecommendation=taguchiSummary(a.results);
-   finishPromotion(queue,a.samplingRecommendation.confirmation.length?'completed-confirmation':'incomplete-sampling-design',{now});return null;
+   finishPromotion(queue,['supported','inconclusive-or-poorer','same-settings'].includes(a.samplingRecommendation.pairedRecommendation?.status)?'completed-paired-confirmation':'incomplete-sampling-design',{now});return null;
  }
  return null;
 }

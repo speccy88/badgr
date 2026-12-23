@@ -50,7 +50,7 @@ function check(p){
  if(p.minModelGiB>p.maxModelGiB)throw Error('Minimum model size exceeds maximum');
  if(!['agent','inference'].includes(p.benchmarkMode)||!['manual','automatic'].includes(p.mode)||!RETENTION.includes(p.retention)||!RUNTIMES.includes(p.runtime))throw Error('Invalid mode, retention or runtime');
  for(const k of ['binary','sandboxImage','query'])if(typeof p[k]!=='string'||p[k].length>(k==='query'?160:4096)||(!p[k]&&k!=='query'))throw Error('Invalid '+k);
- if(p.researchMode==='balanced'&&p.researchKnobs==='taguchi'&&p.maxResearchConfigs<10)throw Error('Taguchi L9 requires --max-research-configs 10 or greater');
+ if(p.researchMode==='balanced'&&p.researchKnobs==='taguchi'&&p.maxResearchConfigs<11)throw Error('Taguchi L9 requires --max-research-configs 11 or greater');
  if(p.researchMode==='balanced'&&p.researchKnobs==='taguchi'&&p.benchmarkMode!=='agent')throw Error('Taguchi study requires agent benchmark mode');
  if(p.researchMode==='balanced'&&p.researchKnobs==='context'&&p.maxContextTokens<p.contextTokens)throw Error('Context study cap must not be below baseline context');
  if(p.stagedStudy&&!stagedEnabled(p))throw Error('Staged study requires ordinary balanced agent research');
