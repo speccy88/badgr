@@ -60,11 +60,17 @@ export async function openStore(dir = defaultEnhancedHome()) {
       insert.run(e.id,e.kind,e.at,e.schema,JSON.stringify(e.payload),digest);
       return true;
     }
-    function list({kind = null,limit = 1000} = {}) {
+    function list({kind = null,limit = 1000,offset = 0,runsOnly=false,payloadKind=null} = {}) {
       if (kind != null && !kinds.has(kind)) throw new Error('Unknown record kind');
       if (!Number.isInteger(limit) || limit < 1 || limit > 10000) throw new Error('Limit must be between 1 and 10000');
-      const sql = 'SELECT id,kind,at,schema,payload FROM records ' + (kind ? 'WHERE kind=? ' : '') + 'ORDER BY at DESC,id LIMIT ?';
-      return db.prepare(sql).all(...(kind ? [kind,limit] : [limit])).map(r=>({...r,payload:JSON.parse(r.payload)}));
+      if (!Number.isSafeInteger(offset)||offset<0)throw new Error('Offset must be a non-negative safe integer');
+      if(typeof runsOnly!=='boolean'||(payloadKind!==null&&(typeof payloadKind!=='string'||!payloadKind||payloadKind.length>128)))throw Error('Invalid row filter');
+      const filters=[],args=[];
+      if(kind){filters.push('kind=?');args.push(kind);}
+      if(runsOnly)filters.push("kind IN ('performance','agent','tuning') AND COALESCE(json_extract(payload,'$.kind'),'')<>'trial'");
+      if(payloadKind){filters.push("json_extract(payload,'$.kind')=?");args.push(payloadKind);}
+      const sql='SELECT id,kind,at,schema,payload FROM records '+(filters.length?'WHERE '+filters.join(' AND ')+' ':'')+'ORDER BY at DESC,id LIMIT ? OFFSET ?';
+      return db.prepare(sql).all(...args,limit,offset).map(r=>({...r,payload:JSON.parse(r.payload)}));
     }
     function countSummary() {
       const grouped=db.prepare("SELECT kind, COUNT(*) AS records, SUM(CASE WHEN json_extract(payload,'$.kind')='trial' THEN 1 ELSE 0 END) AS trials FROM records GROUP BY kind").all();
@@ -77,7 +83,7 @@ export async function openStore(dir = defaultEnhancedHome()) {
       try { const n=records.reduce((count,row)=>count+Number(add(row)),0); db.exec('COMMIT'); return n; }
       catch(e) { db.exec('ROLLBACK'); throw e; }
     }
-    return {file,add,list,countSummary,ingest,close:()=>db.close()};
+    return {file,add,list,countSummary,ingest,findCompletedAutomation:identity=>{const r=db.prepare("SELECT id,kind,at,schema,payload FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='scheduled-result' AND json_extract(payload,'$.automationIdentity')=? AND json_extract(payload,'$.completed')=1 ORDER BY at DESC,id LIMIT 1").get(identity);return r?{...r,payload:JSON.parse(r.payload)}:null;},get:id=>{const r=get.get(safeId(id));if(!r)return null;const {digest,...row}=r;return {...row,payload:JSON.parse(r.payload)};},close:()=>db.close()};
   } catch(e) { db.close(); throw e; }
 }
 /** Exclusive local lock; recovery requires explicit command and only releases demonstrably dead PIDs. */

@@ -53,7 +53,7 @@ async function getJSON(url,opts){
  let err;
  for(let i=0;i<=maxRetries;i++){
    try{
-    const r=await fetchImpl(url,{headers:{accept:'application/json','user-agent':'badgr-enhanced-discovery'},redirect:'error',signal:AbortSignal.timeout(20000)});
+    const r=await fetchImpl(url,{headers:{accept:'application/json','user-agent':'badgr-enhanced-discovery'},redirect:'error',signal:AbortSignal.any([AbortSignal.timeout(20000),...(opts.signal?[opts.signal]:[])])});
     if(r.url&&new URL(r.url).origin!==HUB)throw new Error('remote redirect outside HF Hub');
     if(r.status===429||r.status===503){err=new Error('Hugging Face HTTP '+r.status);if(i<maxRetries){const s=Number(r.headers?.get('retry-after'));await wait(Math.min(30000,Math.max(500,(s||2**i)*1000)));continue;}throw err;}
     if(!r.ok)throw new Error('Hugging Face HTTP '+r.status);
@@ -93,7 +93,7 @@ export async function fetchRemoteGgufHeader(repo,revision,file,opts={}){
  for(let i=0;i<5;i++){
   const parsed=new URL(url);
   if(parsed.protocol!=='https:'||parsed.username||parsed.password||!(parsed.hostname==='huggingface.co'||parsed.hostname.endsWith('.huggingface.co')||parsed.hostname.endsWith('.hf.co')||parsed.hostname.endsWith('.xethub.hf.co')))throw new Error('untrusted artifact redirect');
-  const r=await fetchImpl(url,{headers:{Range:'bytes=0-'+(limit-1)},redirect:'manual',signal:AbortSignal.timeout(20000)});
+  const r=await fetchImpl(url,{headers:{Range:'bytes=0-'+(limit-1)},redirect:'manual',signal:AbortSignal.any([AbortSignal.timeout(20000),...(opts.signal?[opts.signal]:[])])});
   if(r.status>=300&&r.status<400){const to=r.headers.get('location');await r.body?.cancel().catch(()=>{});if(!to)throw new Error('missing artifact location');url=new URL(to,url).href;continue;}
   const range=/^bytes 0-(\d+)\/(\d+|\*)$/.exec(r.headers.get('content-range')??'');
   if(r.status!==206||!range||Number(range[1])+1>limit){await r.body?.cancel().catch(()=>{});throw new Error('server did not honor bounded Range request');}
@@ -132,12 +132,12 @@ export async function discoverHfRepo(repo,opts={}){
  }
  const shape=shapeFromHub(info,config);if(config?._metadataSource)shape.metadataSource=config._metadataSource;
  const variants=groupWeightFiles(files,{repo,config:config??info.config,tags:info.tags,treeComplete});
- const enriched=[];
+ const enriched=[];let headerProbes=0;
  // GGUF headers, optional and explicitly bounded. Never downloads an entire model.
  for(const v of variants){
   let vshape=shape;
-  if(opts.enrichGgufHeaders===true&&v.format==='gguf'&&revision&&v.complete&&!info.gated&&!info.private&&v.files[0]?.path){
-   try{const header=await fetchRemoteGgufHeader(repo,revision,v.files[0].path,opts);vshape={...shape,...Object.fromEntries(Object.entries(fromGguf(header)).filter(([,val])=>val!==null&&val!==undefined))};}catch{/* repository metadata survives unavailable header */}
+  if(opts.enrichGgufHeaders===true&&headerProbes<(opts.maxHeaderProbes??Infinity)&&v.format==='gguf'&&revision&&v.complete&&!info.gated&&!info.private&&v.files[0]?.path){
+   headerProbes++;try{const header=await fetchRemoteGgufHeader(repo,revision,v.files[0].path,opts);vshape={...shape,...Object.fromEntries(Object.entries(fromGguf(header)).filter(([,val])=>val!==null&&val!==undefined))};}catch{/* repository metadata survives unavailable header */}
   }
   enriched.push({...v,shape:vshape});
  }

@@ -14,6 +14,11 @@ import {benchmarkBackend} from './tune.js';
 import {runSuite,buildCases,PodmanSandbox,redact,ModelProtocolError,InfrastructureError} from './agent.js';
 
 const exec=promisify(execFile),GIB=2**30;
+const INFERENCE_PROMPTS=[
+ {id:'long-neutral-narrative',messages:[{role:'user',content:'Write a detailed fictional travel narrative of at least 600 words. Begin directly with the story and continue until the length limit.'}]},
+ {id:'long-explanation',messages:[{role:'user',content:'Explain in at least 600 words how a public library organizes its collection and helps its readers. Begin directly and continue until the length limit.'}]},
+ {id:'long-description',messages:[{role:'user',content:'Describe a fictional botanical garden in at least 600 words, with concrete sensory detail. Begin directly and continue until the length limit.'}]}
+];
 const MANAGED=new Set(['llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal']);
 const isHash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/i.test(x);
 const integer=(v,d,min,max,k)=>{const n=v??d;if(!Number.isInteger(n)||n<min||n>max)throw Error('Invalid '+k);return n};
@@ -174,9 +179,10 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  if(dryRun&&config.plan&&(!config.candidates||config.candidates.length===0))return runScheduled({plan:config.plan,profile:config.profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
  if(!Array.isArray(config.candidates)||!config.candidates.length||config.candidates.length>100)throw Error('Supply 1–100 explicit local GGUF candidates');
  const s=settings(config),candidates=config.candidates.map(candidate),{plan,byKey}=normalizedPlan(config.plan,candidates);
- const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:'badgr.synthetic.v1',settings:s,sandboxImage:config.sandboxImage??null};
+ const mode=config.benchmarkMode??'agent';if(!['agent','inference'].includes(mode))throw Error('Invalid benchmark mode');
+ const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1',settings:s,sandboxImage:config.sandboxImage??null};
  if(dryRun)return runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
- if(config.enabled!==true||!store?.add||!config.sandboxImage||typeof config.sandboxImage!=='string')throw Error('Real workflow requires enabled=true, private store, and an explicitly selected local sandbox image');
+ if(config.enabled!==true||!store?.add||(mode==='agent'&&(!config.sandboxImage||typeof config.sandboxImage!=='string')))throw Error('Real workflow requires enabled=true, private store, and an explicitly selected local sandbox image');
  if(config.allowDownloads===true)throw Error('Scheduled automatic download is not implemented; acquire and verify artifacts separately');
  const prepared=new Map(),guardStops=[];
  const guard=async({id,signal})=>{
@@ -186,7 +192,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const result=await preflight(c,info,config,s,home);
    if(!result?.allowed){guardStops.push({id,reason:result?.reason??'Resource preflight denied'});return {allowed:false}}
    if(signal?.aborted)return {allowed:false};
-   const sandbox=sandboxFactory(config.sandboxImage);await sandbox.verify();
+   const sandbox=mode==='agent'?sandboxFactory(config.sandboxImage):null;if(sandbox)await sandbox.verify();
    prepared.set(id,{info,hardware:result.hardware??null,sandbox});return {allowed:true};
   }catch(e){guardStops.push({id,reason:e.message});return {allowed:false}}
  };
@@ -195,7 +201,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   if(!c||!p)return {completed:false};
   const reportIds=[],runId=randomUUID();
   const m=monitor(c,s,signal,thermal);let backend,completed=false,stage='artifact-verification',failure=null;
-  const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,scheduleRunId:runId,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
+  const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
    await verifyArtifact(p.info,c,m.signal);
    const refreshed=await preflight(c,p.info,config,s,home);
@@ -212,10 +218,18 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const budget={context:s.contextTokens,maxTokens:s.maxTokens,timeoutMs:s.taskTimeoutMs,requestTimeoutMs:s.requestTimeoutMs};
    const profileConfig={runtimeKind:c.backend.kind,launchConfig,budget,seed:s.seed};
    stage='performance';
-   const perfResult=await perf(backend,{load:false,unload:false,repetitions:1,warmups:0,maxTokens:Math.min(s.maxTokens,128),timeoutMs:s.requestTimeoutMs,seed:s.seed,signal:m.signal,requestSettings:{temperature:.2,top_p:.95,top_k:20,thinking:false},
+   const maxOutput=Math.min(s.maxTokens,128);
+   const perfResult=await perf(backend,{...(mode==='inference'?{prompts:INFERENCE_PROMPTS}:{}),load:false,unload:false,repetitions:1,warmups:mode==='inference'?1:0,maxTokens:maxOutput,timeoutMs:s.requestTimeoutMs,seed:s.seed,signal:m.signal,requestSettings:{temperature:.2,top_p:.95,top_k:20,thinking:false},
      onTrial:trial=>record('performance',{kind:'trial',runId,backend:c.backend.kind,trial})});
-   reportIds.push(record('performance',{...perfResult,kind:'run',runId,backend:c.backend.kind,profileConfig}));
+   const comparable=mode==='inference'&&perfResult.trials?.length===INFERENCE_PROMPTS.length&&perfResult.trials.every(t=>t.status==='ok'&&t.usage?.outputTokens===maxOutput&&Number.isFinite(t.metrics?.generationTokensPerSecond));
+   reportIds.push(record('performance',{...perfResult,kind:'run',runId,backend:c.backend.kind,profileConfig,...(mode==='inference'?{benchmarkVersion:'automation-inference-v1',comparable,matchedGenerationLength:maxOutput,qualityEvaluated:false}:{} )}));
    if(m.signal.aborted||perfResult.loadFailure||perfResult.cleanupFailure||perfResult.summary?.infrastructureFailures)return {completed:false};
+   if(mode==='inference'){
+    stage='inference-only';
+    completed=perfResult.summary?.completed===INFERENCE_PROMPTS.length&&!m.signal.aborted;
+    if(!completed)failure='Inference-only workload incomplete';
+    return {completed};
+   }
    const quickCases=buildCases('quick',s.seed);
    const runAgent=async(level,cases)=>{
     const agentRunId=randomUUID();

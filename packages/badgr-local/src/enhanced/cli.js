@@ -6,6 +6,14 @@ import {createDashboard,csvRecords,htmlReport,markdownReport,svgReport} from './
 import {planCandidates,scheduleGuide} from './workflow.js';
 
 const HELP=`Usage: badgr enhance <command> [options]
+  automation-config [flags]     Inspect or save preferences (no JSON required)
+  automation-status             Current cadence, best result and archive summaries
+  automation-discover           Refresh compatible local/Hub candidates (metadata only)
+  automation-preview            Review the last discovered catalog
+  automation-run [--force] [--model ID] [--dry-run]  Run only new eligible models
+  automation-summary            Machine-readable cycle archive and best result
+  automation-watch              Foreground cadence loop; Ctrl+C to stop
+  tui                           Interactive terminal benchmark menu
   hardware                      Detect/save hardware (or --config manual profile)
   discover --config FILE        Discover local files; Hub discovery must be opted in
   download-model --config FILE [--dry-run]  Explicit immutable HF GGUF download
@@ -39,8 +47,19 @@ Options:
   --dry-run        Required for plan and schedule
   --help           Show this message
 
+Automation preferences (automation-config):
+  --enabled true|false --interval-hours N --mode automatic|manual
+  --retention keep-all|delete-after-test|keep-best --runtime auto|llama.cpp-cpu|llama.cpp-cuda|llama.cpp-metal
+  --binary PATH --model-root PATH (repeatable; absolute)
+  --max-model-gib N --max-download-gib N --max-candidates N --max-run-minutes N
+  --benchmark-mode agent|inference
+  --query TEXT --context-tokens N --sandbox-image auto|IMAGE
+  --discovery-repos N --discovery-pages N (bounded per refresh)
+  --allow-downloads true|false --local-only true|false --allow-missing-temperature true|false
+  Run automation-run from a cron job or agent; no OS task is installed.
+
 Use Node.js 22.13+ for enhanced SQLite. Original 'badgr benchmark' stays unchanged.`;
-const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'}};
+const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(['enabled','interval-hours','mode','retention','runtime','binary','max-model-gib','max-download-gib','max-candidates','max-run-minutes','query','context-tokens','sandbox-image','allow-downloads','local-only','allow-missing-temperature','discovery-repos','discovery-pages','benchmark-mode'].map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true}};
 function configFile(f,maxBytes=4*1024*1024){
  if(!f)return {};
  const stat=fs.statSync(f);if(!stat.isFile()||stat.size>maxBytes)throw new Error('JSON file exceeds size limit');
@@ -83,6 +102,32 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   const persist=(kind,data,meta={})=>{const record=envelope(kind,safePayload({...data,...meta}));store.add(record);print(record);return record;};
   const profile=async()=>{const {detectHardware}=await import('./hardware.js');return detectHardware({diskPath:dir});};
   switch(command){
+  case 'tui':case 'automation-menu':{const {runAutomationTerminalUI}=await import('./terminal-ui.js');return await runAutomationTerminalUI({home:dir,store,signal:abort.signal});}
+  case 'automation-config':{
+    const {readAutomationSettings,configureAutomation}=await import('./automation.js');
+    const map={'enabled':'enabled','interval-hours':'intervalHours','mode':'mode','retention':'retention','runtime':'runtime','binary':'binary','model-root':'modelRoots','max-model-gib':'maxModelGiB','max-download-gib':'maxDownloadGiB','max-candidates':'maxCandidates','max-run-minutes':'maxRunMinutes','query':'query','context-tokens':'contextTokens','sandbox-image':'sandboxImage','allow-downloads':'allowDownloads','local-only':'localOnly','allow-missing-temperature':'allowMissingTemperature','discovery-repos':'discoveryRepos','discovery-pages':'discoveryPages','benchmark-mode':'benchmarkMode'};
+    const updates={};
+    for(const [flag,key] of Object.entries(map)){if(o[flag]===undefined)continue;
+      const raw=o[flag];
+      if(['enabled','allowDownloads','localOnly','allowMissingTemperature'].includes(key)){if(!['true','false'].includes(raw))throw Error('--'+flag+' requires true or false');updates[key]=raw==='true';}
+      else if(['intervalHours','maxModelGiB','maxDownloadGiB','maxCandidates','maxRunMinutes','contextTokens','discoveryRepos','discoveryPages'].includes(key)){if(!raw.trim())throw Error('Invalid --'+flag);updates[key]=Number(raw);}
+      else updates[key]=raw;
+    }
+    print(Object.keys(updates).length?configureAutomation({home:dir,updates}):readAutomationSettings(dir));break;
+  }
+  case 'automation-status':case 'automation-summary':{
+    const {getAutomationStatus}=await import('./automation.js');print(getAutomationStatus({home:dir,store}));break;
+  }
+  case 'automation-discover':case 'automation-preview':{
+    const {previewAutomation}=await import('./automation.js');print(await previewAutomation({home:dir,store,refresh:command==='automation-discover',signal:abort.signal}));break;
+  }
+  case 'automation-watch':{
+    const {watchAutomation}=await import('./automation.js');await watchAutomation({home:dir,store,signal:abort.signal,onCycle:print});break;
+  }
+  case 'automation-run':{
+    const {runAutomation}=await import('./automation.js');const result=await runAutomation({home:dir,store,force:o.force===true,modelId:o.model,dryRun:o['dry-run']===true,signal:abort.signal});print(result);
+    if(result.status==='partial-or-blocked')return abort.signal.aborted?130:1;break;
+  }
   case 'hardware':{
     if(o.config){const manual={...c,source:'manual',profileVersion:1};if(!manual.memory||!Number.isFinite(manual.memory.totalBytes)||manual.memory.totalBytes<1)throw new Error('Manual hardware must include memory.totalBytes');persist('hardware',manual);}
     else persist('hardware',await profile());break;

@@ -1,0 +1,50 @@
+# Local automation without hand-edited configuration files
+
+The automation workbench is optional, disabled initially, and stores preferences and private archives under the normal enhanced home. Use the dashboard, terminal menu, or equivalent flags; no JSON file needs to be edited. The low-level commands remain available for reproducible expert configurations.
+
+```sh
+node packages/badgr-local/bin/badgr-local.js enhance tui
+node packages/badgr-local/bin/badgr-local.js enhance automation-status
+node packages/badgr-local/bin/badgr-local.js enhance automation-config --enabled true --interval-hours 24 --benchmark-mode inference --retention keep-all
+node packages/badgr-local/bin/badgr-local.js enhance automation-discover
+node packages/badgr-local/bin/badgr-local.js enhance automation-run --dry-run
+node packages/badgr-local/bin/badgr-local.js enhance automation-run
+node packages/badgr-local/bin/badgr-local.js enhance automation-summary
+```
+
+Use `--home DIR` consistently for an isolated lab. Automatic runs require explicit enabled settings; disable with `automation-config --enabled false`. To select a model manually, copy the exact candidate ID from `automation-preview` and pass `automation-run --model ID` (the dashboard and terminal menu do this for you). Manual selection can run when automatic mode is disabled, but uses the same fit, download, duplicate and resource guards. `--force` bypasses cadence only, never a completed identity. Preview performs bounded metadata discovery and hardware inspection, without creating a new catalog, downloading, launching or deleting; explicit discover archives a catalog.
+
+## Cadence and discovery
+
+A foreground `automation-watch` process checks the persistent cadence every 30 seconds; stop it with Ctrl+C. Alternatively invoke `automation-run` regularly, e.g. an operator-managed cron job using the **absolute** Node and checkout entry-point paths:
+
+```cron
+*/15 * * * * /absolute/path/node /absolute/path/badgr/packages/badgr-local/bin/badgr-local.js enhance automation-run >> /private/path/badgr-automation.log 2>&1
+```
+
+Badgr never installs this job itself. The interval preference, disabled state, local exclusive lock and exponential failure backoff govern each invocation. Stale locks require explicit recovery. The JSON summary is intended for an agent to read and report; there is no external messaging or automatic notification built into this CLI.
+
+The runtime is automatically chosen from detected llama.cpp CUDA, Metal and CPU availability, or selected explicitly. Currently the automated acquisition pipeline uses complete single-file GGUF only. Local roots include common model folders and the private managed cache; add an existing absolute directory with `--model-root PATH` (repeatable). Daily online discovery scans newest-updated Hub GGUF repositories using bounded metadata calls, not an exhaustive global model inventory. `--discovery-repos N` (1–100, default 12) and `--discovery-pages N` (1–10, default one page of 40) tune coverage; incomplete results are reported. Each repo uses at most two bounded 1 MiB header probes for additional architecture metadata. Set `--local-only true` to avoid network discovery. Architecture, declared context and available memory must meet conservative fit checks; actual launch is still the proof.
+
+Downloading new weights is explicit opt-in: `--allow-downloads true --max-model-gib 8 --max-download-gib 8 --max-candidates 1` (GiB limits). Only public immutable GGUF revisions with publisher SHA-256 are eligible. The acquisition path verifies exact bytes and SHA, checks disk reserve, refuses overwrites and uses a private managed directory. Unknown checksum, split formats, arbitrary remote code and non-GGUF downloads are not accepted. No image downloads or runtime installation happen automatically.
+
+## Two distinct benchmark modes
+
+- **agent** (default): controlled local inference plus four versioned quick agent cases. Requires verified rootless Podman/cgroup v2 isolation and an existing trusted Python image. Automatic image selection looks for installed Python 3.11–3.13 tags; choose an explicit image if needed. No host code execution fallback. Best means highest strict success rate, then useful tasks per minute in the same scope.
+- **inference**: for hosts without supported executable isolation, run three fixed long-generation prompts with one warmup and up to 128 output tokens. No agent tasks, quality scoring or executable tools. Generation speed is observed, not inferred; only full matched 128-token output across all three timed trials with observed native generation timings qualifies for speed ranking. Early-EOS or unavailable timing results remain archived but do not become a winner. These two modes are never ranked together.
+
+Both modes use the guarded owned llama-server process, bounded runtime, thermal/AC/host/GPU checks and cleanup. The guard currently covers a single NVIDIA GPU, Apple Metal unified memory and CPU. Unknown CPU/Metal temperature blocks unattended execution unless the operator explicitly sets `--allow-missing-temperature true`; nothing changes that choice silently. The app does not displace an external model server or bypass GPU occupancy checks.
+
+## Deduplication, retention and history
+
+Full artifact SHA-256 plus machine, runtime version, context, benchmark mode and profile define an attempt's identity. Known completed archive evidence is reused; local files are hashed before execution, and a downloaded artifact is compared using the immutable publisher digest before acquisition. Changed artifacts or genuinely changed benchmark scopes can be measured separately. Completed identities are not replayed by a force run, even after owned model removal. Incomplete attempts use bounded backoff; raw lifecycle/attempt reports remain in SQLite.
+
+- **keep-all** retains managed weights.
+- **delete-after-test** deletes only a file newly acquired and owned by this automation system, after complete benchmark execution and cleanup. Never removes pre-existing or user-managed files.
+- **keep-best** retains the best comparable model in the active scope and deletes eligible owned completed non-best artifacts. A non-comparable inference run cannot become best. If no comparable result exists, keep files. Changing retention is not retroactive garbage collection; previously deleted models aren't silently reacquired.
+
+Deletion verifies the managed directory, actual path, file type, inode, size, mtime and checksum against recorded ownership. If those checks fail, preserve the file and report a warning. This is weight retention, not result retention: benchmark results, settings, run identities and cycle archives are append-only and unaffected by deleting managed model weights. Status summarizes the most recent 30 cycles; the private database retains all linked records. The read-only results table can paginate archival run records. Review any exported machine details before sharing.
+
+## Verification and limitations
+
+Automation's isolated tests exercise discovery, settings, CLI, clock/cadence, complete and incomplete work, archive/dedup, managed artifact retention, and an actual owned local protocol fixture. They are not evidence of real model throughput. The guarded scheduled workflow separately exercises managed runtime protocol and CPU/CUDA/Metal support. Real automatic download, complete scheduling with user-specific GPU and model combinations, and extended unattended operation require testing on compatible machines. MLX/Ollama endpoints and legacy direct benchmarks remain supported separately; a fully automated acquisition/retention pipeline for those formats is not yet implemented.

@@ -1,0 +1,105 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createHash} from 'node:crypto';
+import {openStore,envelope} from '../../src/enhanced/store.js';
+import {configureAutomation,getAutomationStatus,previewAutomation,runAutomation,watchAutomation} from '../../src/enhanced/automation.js';
+import {enhancedCli} from '../../src/enhanced/cli.js';
+const hw={platform:'linux',architecture:'x64',cpu:{model:'Synthetic CPU'},memory:{totalBytes:16*2**30,availableBytes:12*2**30},gpus:[],runtimes:{'llama.cpp-cpu':{available:true,version:'fixture-v1',cpu:true}},disk:{freeBytes:100*2**30}};
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const model=(name,buffer,file=null)=>({id:name,repo:'fixture/'+name,revision:'a'.repeat(40),source:file?'local':'huggingface',installed:!!file,format:'gguf',complete:true,weightBytes:buffer.length,files:[{path:file??name+'.gguf',sizeBytes:buffer.length,sha256:file?null:hash(buffer)}],quantization:'Q4_K_M',shape:{architecture:'llama',layers:4,hiddenSize:256,attentionHeads:4,kvHeads:2,keyHeadDim:64,valueHeadDim:64,contextLength:8192}});
+const buffers={a:Buffer.from('GGUF fixture A'),b:Buffer.from('GGUF fixture B')};
+async function exchange(fn){
+ const home=mkdtempSync(join(tmpdir(),'badgr-automation-test-'));let store;
+ try{store=await openStore(home);await fn(home,store);}finally{store?.close();rmSync(home,{recursive:true,force:true});}
+}
+function fixtureDeps(store,variants){
+ let executions=0,downloads=0,probes=0;
+ const deps={detect:async()=>hw,discover:async()=>({variants,errors:[],incomplete:false}),sandboxChoice:async()=> 'fixture-image',verifySandbox:async()=>{probes++},
+  download:async({destinationRoot,filename,sha256})=>{downloads++;const file=join(destinationRoot,filename),b=buffers[filename[0]];assert.equal(hash(b),sha256);writeFileSync(file,b,{flag:'wx'});return{output:file,downloadedBytes:b.length,reused:false};},
+  execute:async({config})=>{
+   executions++;const c=config.candidates[0],id=c.id,rate=id==='b'?1:.75;
+   const agent=envelope('agent',{kind:'run',level:'quick',model:c.modelName,artifactId:'sha256:'+c.sha256,summary:{measured:4,attempted:4,strictSuccessRate:rate,correctTasksPerMinute:2}});
+   store.add(agent);
+   const result=envelope('plan',{kind:'scheduled-result',automationIdentity:config.automationIdentity,completed:true,reportIds:[agent.id]});store.add(result);
+   return {results:[{status:'completed',resultId:result.id}]};
+  }};
+ return {deps,counters:()=>({executions,downloads,probes})};
+}
+test('autonomous managed downloads are archived, deleted only after successful tests and never downloaded again',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',maxCandidates:2}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a),model('b',buffers.b)]);
+ const r=await runAutomation({home,store,deps});assert.equal(r.status,'completed');assert.equal(r.results.length,2);assert.ok(r.archiveId);
+ assert.equal(r.best.model,'fixture/b');assert.equal(getAutomationStatus({home,store}).completed,2);
+ assert.equal(getAutomationStatus({home,store}).ownedArtifacts,0);assert.equal(fs.existsSync(join(home,'managed-models','a.gguf')),false);
+ assert.deepEqual(counters(),{executions:2,downloads:2,probes:1});
+ assert.equal((await runAutomation({home,store,deps})).status,'not-due');
+ await runAutomation({home,store,deps,force:true});
+ assert.deepEqual(counters(),{executions:2,downloads:2,probes:1});
+ assert.ok(getAutomationStatus({home,store}).archives.length>=2);
+}));
+test('keep-best retains the strongest completed owned artifact while preserving installed models',()=>exchange(async(home,store)=>{
+ const root=join(home,'existing');mkdirSync(root);const local=join(root,'a.gguf');writeFileSync(local,buffers.a);
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-best',maxCandidates:2,modelRoots:[root]}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a,local),model('b',buffers.b)]);
+ const r=await runAutomation({home,store,deps});
+ assert.equal(r.status,'completed');assert.equal(r.best.model,'fixture/b');
+ assert.ok(fs.existsSync(local));assert.ok(fs.existsSync(join(home,'managed-models','b.gguf')));
+ await runAutomation({home,store,deps,force:true});assert.equal(counters().executions,2);
+ assert.equal(counters().downloads,1);
+ assert.ok(fs.existsSync(local));
+}));
+test('disabled, no-candidates, preview, cadence and matching historical results remain safe',()=>exchange(async(home,store)=>{
+ const root=join(home,'existing');mkdirSync(root);const local=join(root,'a.gguf');writeFileSync(local,buffers.a);
+ configureAutomation({home,updates:{modelRoots:[root],localOnly:true}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a,local)]);
+ assert.equal((await runAutomation({home,store,deps})).status,'disabled');
+ assert.equal((await runAutomation({home,store,deps,dryRun:true})).status,'preview');assert.equal(store.countSummary().catalogSnapshots,0);
+ const catalog=await previewAutomation({home,store,refresh:true,deps});assert.equal(catalog.candidates[0].eligible,true);
+ // Same artifact, benchmark profile, model test scope, hardware and runtime version.
+ const old=envelope('agent',{kind:'run',level:'quick',model:'fixture/a',artifactId:'sha256:'+hash(buffers.a),runtimeKind:'llama.cpp-cpu',hardware:hw,profileConfig:{budget:{context:4096},seed:42},summary:{measured:4,attempted:4,strictSuccessRate:1,correctTasksPerMinute:2}});
+ store.add(old);
+ const r=await runAutomation({home,store,deps,modelId:'a'});assert.equal(r.results[0].status,'skipped');assert.equal(counters().executions,0);assert.ok(fs.existsSync(local));
+ configureAutomation({home,updates:{enabled:true}});
+ const empty=fixtureDeps(store,[]);
+ const nothing=await runAutomation({home,store,deps:empty.deps,force:true});
+ assert.equal(nothing.status,'completed');assert.equal(empty.counters().probes,0);
+}));
+test('flag-only CLI settings and status, no user JSON, and watch only runs when enabled and due',()=>exchange(async(home,store)=>{
+ let output,err;
+ assert.equal(await enhancedCli(['automation-config','--home',home,'--enabled','true','--interval-hours','12','--retention','keep-best','--local-only','true'],{say:s=>output=JSON.parse(s),err:s=>err=s}),0,err);
+ assert.equal(output.intervalHours,12);assert.equal(output.retention,'keep-best');
+ assert.equal(await enhancedCli(['automation-status','--home',home],{say:s=>output=JSON.parse(s)}),0);assert.equal(output.settings.localOnly,true);
+ let called=0;const c=new AbortController();await watchAutomation({home,store,signal:c.signal,run:async()=>{called++;c.abort();return {status:'completed'};}});assert.equal(called,1);
+ configureAutomation({home,updates:{enabled:false}});
+ const d=new AbortController();await watchAutomation({home,store,signal:d.signal,run:async()=>{throw Error('must not run')},wait:async()=>d.abort()});
+}));
+
+test('inference-only preference uses a separate identity and ranks comparable generation measurements only',()=>exchange(async(home,store)=>{
+ const root=join(home,'existing');mkdirSync(root);const local=join(root,'a.gguf');writeFileSync(local,buffers.a);
+ configureAutomation({home,updates:{enabled:true,modelRoots:[root],benchmarkMode:'inference'}});
+ const {deps}=fixtureDeps(store,[model('a',buffers.a,local)]);
+ deps.sandboxChoice=()=>{throw Error('must not choose sandbox')};
+ deps.verifySandbox=()=>{throw Error('must not verify sandbox')};
+ deps.execute=async({config})=>{
+  assert.equal(config.benchmarkMode,'inference');
+  const perf=envelope('performance',{kind:'run',comparable:true,summary:{completed:3,generationTokensPerSecond:{median:42}}});store.add(perf);
+  const result=envelope('plan',{kind:'scheduled-result',benchmarkMode:'inference',automationIdentity:config.automationIdentity,completed:true,reportIds:[perf.id]});store.add(result);
+  return {results:[{status:'completed',resultId:result.id}]};
+ };
+ const r=await runAutomation({home,store,deps});assert.equal(r.status,'completed');assert.equal(r.best.generationTokensPerSecond,42);assert.equal(r.best.strictSuccessRate,null);assert.equal(r.best.qualityEvaluated,false);
+ configureAutomation({home,updates:{benchmarkMode:'agent'}});
+ const agent=fixtureDeps(store,[model('a',buffers.a,local)]);const ar=await runAutomation({home,store,deps:agent.deps,force:true});
+ assert.equal(ar.status,'completed');assert.equal(ar.best.benchmarkMode,'agent');assert.equal(getAutomationStatus({home,store}).completed,2);
+}));
+
+test('store paginates archived run records beyond a page and excludes trial rows',()=>exchange(async(home,store)=>{
+ const rows=Array.from({length:31},(_,i)=>envelope('performance',{kind:i%2===0?'run':'trial',model:'fixture'},{id:'page-'+String(i).padStart(2,'0'),at:new Date(Date.UTC(2026,0,1,0,i)).toISOString()}));
+ store.ingest(rows);
+ const first=store.list({runsOnly:true,limit:10,offset:0}),second=store.list({runsOnly:true,limit:10,offset:10});
+ assert.equal(first.length,10);assert.equal(second.length,6);assert.ok([...first,...second].every(r=>r.payload.kind==='run'));assert.equal(new Set([...first,...second].map(r=>r.id)).size,16);
+ assert.deepEqual(store.get(first[0].id),first[0]);assert.throws(()=>store.list({offset:-1}),/Offset/);
+}));

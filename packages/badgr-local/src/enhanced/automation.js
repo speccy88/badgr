@@ -1,0 +1,261 @@
+// Local-first autonomous benchmark orchestration. Apache-2.0.
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {acquireLock,atomicPrivateJson,envelope,stableHash} from './store.js';
+import {detectHardware} from './hardware.js';
+import {discoverModels} from './discovery.js';
+import {estimateCompatibility} from './compatibility.js';
+import {downloadHfGguf} from './hf-download.js';
+import {runScheduledWorkflow} from './scheduled-workflow.js';
+import {PodmanSandbox,redact} from './agent.js';
+const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
+const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
+const RETENTION=['keep-all','delete-after-test','keep-best'];
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',runtime:'auto',binary:'llama-server',modelRoots:[],maxModelGiB:8,maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1};
+const stateFile=home=>path.join(home,'automation-state.json');
+const configFile=home=>path.join(home,'automation-settings.json');
+const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
+function read(file,otherwise,max=64*1024*1024){
+ try{const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||st.size>max)throw Error('Invalid private automation file');return JSON.parse(fs.readFileSync(file,'utf8'));}catch(e){if(e.code==='ENOENT')return otherwise;throw e;}
+}
+function check(p){
+ if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
+ for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
+ for(const [k,min,max,int] of [['intervalHours',.25,720,false],['maxModelGiB',.125,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ if(!['agent','inference'].includes(p.benchmarkMode)||!['manual','automatic'].includes(p.mode)||!RETENTION.includes(p.retention)||!RUNTIMES.includes(p.runtime))throw Error('Invalid mode, retention or runtime');
+ for(const k of ['binary','sandboxImage','query'])if(typeof p[k]!=='string'||p[k].length>(k==='query'?160:4096)||(!p[k]&&k!=='query'))throw Error('Invalid '+k);
+ if(!Array.isArray(p.modelRoots)||p.modelRoots.length>20||p.modelRoots.some(x=>typeof x!=='string'||!path.isAbsolute(x)))throw Error('Model roots must be absolute paths');
+ return p;
+}
+export function readAutomationSettings(home){return check({...defaults,...read(configFile(home),{})});}
+function stateAt(home){const s=read(stateFile(home),emptyState());if(s.schema!==1||!s.attempts||!s.owned||typeof s.failures!=='number')throw Error('Unsupported automation state');return s;}
+export function configureAutomation({home,updates={}}){
+ const release=acquireLock(home);
+ try{const p=check({...readAutomationSettings(home),...updates});atomicPrivateJson(configFile(home),p);return p;}finally{release();}
+}
+const nowISO=now=>new Date(now()).toISOString();
+const hardwareIdentity=h=>({platform:h.platform,architecture:h.architecture,cpu:h.cpu?.model,ram:h.memory?.totalBytes,unified:h.memory?.unified,gpus:(h.gpus??[]).map(g=>({name:g.name,vendor:g.vendor,totalBytes:g.totalBytes}))});
+function scopeFor(h,r,p){return stableHash({schema:'automation-quick-v1',benchmarkMode:p.benchmarkMode??'agent',hardware:hardwareIdentity(h),runtime:r,version:h.runtimes?.[r]?.version??null,contextTokens:p.contextTokens,seed:42});}
+function runtimeFor(h,p){
+ const eligible=RUNTIMES.slice(1).filter(r=>h.runtimes?.[r]?.available===true);
+ if(p.runtime!=='auto')return eligible.includes(p.runtime)?p.runtime:null;
+ return ['llama.cpp-cuda','llama.cpp-metal','llama.cpp-cpu'].find(r=>eligible.includes(r))??null;
+}
+function rootsFor(p,home){
+ const recommended=[...p.modelRoots,path.join(os.homedir(),'models'),path.join(os.homedir(),'.cache','huggingface','hub'),path.join(os.homedir(),'.badgr-local','models'),path.join(home,'managed-models')];
+ return [...new Set(recommended.flatMap(x=>{try{const r=fs.realpathSync(x);return fs.statSync(r).isDirectory()?[r]:[];}catch{return []}}))];
+}
+function add(store,kind,payload){const row=envelope(kind,redact(payload));store.add(row);return row.id;}
+const artifactKey=(scope,sha)=>stableHash({scope,sha:sha.toLowerCase()});
+function candidateView(v,h,r,p,scope,state){
+ const f=v.files?.[0],installed=v.installed===true&&v.source==='local',bytes=v.weightBytes;
+ const sha=HASH.test(f?.sha256??'')?f.sha256.toLowerCase():null;
+ let reason='';
+ const estimate=r?estimateCompatibility(v,h,{runtime:r,contextTokens:p.contextTokens}):null;
+ if(v.format!=='gguf'||v.complete!==true||v.files?.length!==1||!f?.path?.endsWith('.gguf'))reason='Requires a complete single-file GGUF';
+ else if(!Number.isSafeInteger(bytes)||bytes>Math.floor(p.maxModelGiB*GIB)||bytes<4)reason='Outside model size budget';
+ else if(!r)reason='No supported installed llama-server runtime detected';
+ else if(!['fully-gpu-resident','fully-unified-memory-resident','cpu-only'].includes(estimate?.placement)||estimate.status==='unsupported-context'||estimate.status==='unsupported-runtime')reason='Insufficient verified memory/architecture information or fit';
+ else if(!installed&&(v.source!=='huggingface'||v.gated===true||!REV.test(v.revision??'')||!sha))reason='Public immutable revision and publisher SHA-256 required';
+ else if(!installed&&!p.allowDownloads)reason='Automatic downloads disabled; enable bounded verified downloads';
+ else if(!installed&&bytes>p.maxDownloadGiB*GIB)reason='Outside download budget';
+ const known=sha?state.attempts[artifactKey(scope,sha)]:null;
+ if(!reason&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
+ return {id:v.id,model:v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,eligible:!reason,reason:reason||null,variant:v};
+}
+async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home)}){
+ const detect=deps.detect??detectHardware,discover=deps.discover??discoverModels;
+ const h=await detect({diskPath:home,llamaBinary:settings.binary}),runtime=runtimeFor(h,settings),scope=scopeFor(h,runtime,settings);
+ let row=store.list({kind:'catalog',limit:100}).find(x=>x.payload.automationCatalog===true);
+ let catalogId=row?.id??null;
+ if(refresh){
+  if(signal?.aborted)throw Error('Discovery cancelled');
+  const data=await discover({huggingFace:!settings.localOnly,query:settings.query,sort:'lastModified',formats:['gguf'],maxPages:settings.discoveryPages,pageSize:40,maxRepos:settings.discoveryRepos,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
+  if(persist){add(store,'hardware',h);catalogId=add(store,'catalog',{...data,automationCatalog:true});}else catalogId=null;row={id:catalogId,payload:data};
+ }
+ const candidates=(row?.payload.variants??[]).slice(0,1500).map(v=>candidateView(v,h,runtime,settings,scope,state));
+ candidates.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||Number(b.installed)-Number(a.installed)||String(b.variant.modifiedAt??b.variant.updatedAt??b.variant.lastModified??'').localeCompare(String(a.variant.modifiedAt??a.variant.updatedAt??a.variant.lastModified??''))||(a.bytes??Infinity)-(b.bytes??Infinity)||a.id.localeCompare(b.id));
+ return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
+}
+export async function previewAutomation({home,store,refresh=false,signal,deps={}}){
+ if(!refresh)return preview({home,store,refresh,signal,deps});
+ const release=acquireLock(home);
+ try{return await preview({home,store,refresh,signal,deps});}finally{release();}
+}
+function lockStatus(home){
+ try{
+  const row=read(path.join(home,'run.lock'),null,4096);
+  if(!row)return {locked:false,owner:'none'};
+  if(row.host!==os.hostname()||!Number.isInteger(row.pid)||row.pid<1)return {locked:true,owner:'unknown'};
+  try{process.kill(row.pid,0);return {locked:true,owner:'running-local',pid:row.pid,at:row.at??null};}
+  catch(e){return {locked:true,owner:e.code==='ESRCH'?'stale-local':'unknown',pid:row.pid,at:row.at??null};}
+ }catch{return {locked:true,owner:'unknown'};}
+}
+export function getAutomationStatus({home,store,now=Date.now}){
+ const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
+ const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
+  const p=r.payload;
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
+ })??[];
+ return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,archives};
+}
+async function sandboxChoice(p){
+ if(p.sandboxImage!=='auto')return p.sandboxImage;
+ try{
+  const {stdout}=await exec('podman',['images','--format','json'],{timeout:5000,maxBuffer:2*1024*1024});
+  const rows=JSON.parse(stdout);for(const image of rows)for(const tag of image.Names??image.RepoTags??[])if(/^(?:docker\.io\/library\/)?python:3\.(?:11|12|13)(?:-slim(?:-[a-z]+)?)?$/.test(tag))return tag;
+ }catch{}
+ return null;
+}
+async function fingerprint(file,signal){
+ const st=await fsp.lstat(file);if(!st.isFile()||st.isSymbolicLink())throw Error('Model is not a regular local file');
+ const hash=createHash('sha256');let n=0;
+ for await(const b of fs.createReadStream(file,{signal,highWaterMark:1024*1024})){hash.update(b);n+=b.length;if(n>st.size)throw Error('Model changed during hash');}
+ const after=await fsp.lstat(file);
+ if(n!==st.size||after.size!==st.size||after.mtimeMs!==st.mtimeMs||after.ino!==st.ino||after.dev!==st.dev)throw Error('Model changed during hash');
+ return {sha256:hash.digest('hex'),size:st.size,ino:st.ino,dev:st.dev,mtimeMs:st.mtimeMs};
+}
+const within=(root,file)=>{const rel=path.relative(root,file);return rel&&rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel);};
+async function deleteOwned(entry,managed,signal){
+ if(entry.deletedAt)return false;
+ const root=await fsp.realpath(managed),actual=await fsp.realpath(entry.file);
+ if(actual!==entry.file||!within(root,actual))throw Error('Owned artifact path no longer safe');
+ const fp=await fingerprint(actual,signal);
+ if(fp.sha256!==entry.sha256||fp.ino!==entry.ino||fp.dev!==entry.dev||fp.size!==entry.size||fp.mtimeMs!==entry.mtimeMs)throw Error('Owned artifact changed; refusing deletion');
+ const st=await fsp.lstat(actual);if(st.isSymbolicLink()||st.ino!==fp.ino||st.dev!==fp.dev||st.mtimeMs!==fp.mtimeMs)throw Error('Owned artifact changed before deletion');
+ await fsp.unlink(actual);return true;
+}
+function resultSummary(store,result){
+ const row=result?.resultId?store.get(result.resultId):null;
+ const ids=row?.payload.reportIds??[];
+ const agent=ids.map(id=>store.get(id)).find(r=>r?.kind==='agent'&&r.payload.level==='quick'&&r.payload.kind==='run');
+ const perf=ids.map(id=>store.get(id)).find(r=>r?.kind==='performance'&&r.payload.kind==='run');
+ const summary=agent?.payload.summary,mode=row?.payload.benchmarkMode??'agent';
+ return {benchmarkMode:mode,generationTokensPerSecond:perf?.payload.summary?.generationTokensPerSecond?.median??null,comparable:mode==='inference'?perf?.payload.comparable===true:null,qualityEvaluated:mode==='agent',archiveIds:[...(row?[row.id]:[]),...ids],strictSuccessRate:summary?.strictSuccessRate??null,correctTasksPerMinute:summary?.correctTasksPerMinute??null,measured:mode==='inference'?perf?.payload.summary?.completed??null:summary?.measured??null};
+}
+function bestFor(s,scope){
+ const candidates=Object.values(s.attempts).filter(a=>a.status==='completed'&&a.scope===scope);
+ return candidates.filter(a=>a.benchmarkMode==='inference'?a.comparable===true&&Number.isFinite(a.generationTokensPerSecond):Number.isFinite(a.strictSuccessRate)&&Number.isFinite(a.correctTasksPerMinute))
+  .sort((a,b)=>a.benchmarkMode==='inference'?b.generationTokensPerSecond-a.generationTokensPerSecond||a.id.localeCompare(b.id):b.strictSuccessRate-a.strictSuccessRate||b.correctTasksPerMinute-a.correctTasksPerMinute||a.id.localeCompare(b.id))[0]??null;
+}
+function previousComparable(store,scope,sha,runtime,context){
+ let offset=0;while(true){const rows=store.list({kind:'agent',runsOnly:true,limit:1000,offset});const found=rows.find(r=>{
+  const p=r.payload;
+  if(p.kind!=='run'||p.level!=='quick'||p.artifactId!=='sha256:'+sha||p.summary?.measured!==4||p.summary?.attempted!==4||p.summary?.infrastructureFailures||p.summary?.disabled||p.summary?.cancelled||!Number.isFinite(p.summary?.strictSuccessRate)||!Number.isFinite(p.summary?.correctTasksPerMinute)||p.runtimeKind!==runtime||!p.hardware?.runtimes?.[runtime]?.version)return false;
+  const cfg=p.profileConfig;
+  return cfg?.budget?.context===context&&cfg.seed===42&&scopeFor(p.hardware,runtime,{contextTokens:context})===scope;
+ });if(found)return found;if(rows.length<1000)return null;offset+=1000;}
+}
+function archiveCompletion(store,key){return store.findCompletedAutomation(key);}
+export async function runAutomation({home,store,force=false,modelId,dryRun=false,signal,now=Date.now,deps={}}){
+ const release=acquireLock(home);
+ try{
+  const p=readAutomationSettings(home),s=stateAt(home),manual=typeof modelId==='string'&&modelId.length>0;
+  const base={schema:1,settings:p,startedAt:nowISO(now),results:[],catalogId:null,best:s.best,nextDueAt:s.nextDueAt};
+  if(!dryRun&&!manual&&(!p.enabled||p.mode!=='automatic'))return {...base,status:'disabled',reason:'Enable automatic mode in preferences, or select one model manually.'};
+  if(!dryRun&&!manual&&!force&&s.nextDueAt&&Date.parse(s.nextDueAt)>now())return {...base,status:'not-due'};
+  const deadline=AbortSignal.any([AbortSignal.timeout(p.maxRunMinutes*60000),...(signal?[signal]:[])]);
+  const started=now(),save=()=>atomicPrivateJson(stateFile(home),s);
+  if(!dryRun){s.lastStartedAt=base.startedAt;s.nextDueAt=new Date(started+Math.min(p.intervalHours,1)*HOUR).toISOString();save();}
+  let failed=false,previewed=null,downloaded=0,dispatched=0,acquisitions=0;
+  try{
+   previewed=await preview({home,store,refresh:!manual||!store.list({kind:'catalog',limit:100}).some(r=>r.payload.automationCatalog===true),signal:deadline,persist:!dryRun,deps,settings:p,state:s});
+   base.catalogId=previewed.catalogId;
+   if(dryRun)return {...base,status:'preview',runtime:previewed.runtime,candidates:previewed.candidates,errors:previewed.errors};
+   const candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
+   if(manual&&!candidates.length)throw Error('Model is not in the current discovered catalog; refresh discovery');
+   if(!previewed.runtime&&candidates.length)throw Error('No installed supported llama-server runtime detected');
+   if(previewed.errors.length)failed=true;
+   const selected=candidates.filter(c=>c.eligible);
+   if(!selected.length){base.reason=manual?candidates[0]?.reason:'No new compatible candidates';}
+   const needsSandbox=selected.length&&p.benchmarkMode==='agent';
+   const image=needsSandbox?await (deps.sandboxChoice??sandboxChoice)(p):null;
+   if(needsSandbox&&!image)throw Error('No approved local Python sandbox image found. Install rootless Podman/cgroup v2 and preload a trusted Python image; no images are pulled automatically.');
+   if(needsSandbox)await (deps.verifySandbox??(async image=>new PodmanSandbox({image}).verify()))(image);
+   const managed=path.join(home,'managed-models');
+   await fsp.mkdir(managed,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e});
+   if((await fsp.lstat(managed)).isSymbolicLink())throw Error('Managed artifact directory cannot be a symlink');
+   for(const c of selected){
+    if(deadline.aborted||dispatched>=p.maxCandidates)break;
+    let key=null,fp,file;
+    const result={id:c.id,model:c.model,status:'skipped'};
+    try{
+     if(c.installed){
+      file=await fsp.realpath(c.variant.files[0].path);if(!rootsFor(p,home).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');
+      fp=await fingerprint(file,deadline);
+     }else{
+      key=artifactKey(previewed.scope,c.sha256);
+      const existing=s.attempts[key];
+      const archived=archiveCompletion(store,key),historical=previousComparable(store,previewed.scope,c.sha256,previewed.runtime,p.contextTokens);
+      if(existing?.status==='completed'||archived||historical){
+       if(existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:c.sha256,status:'completed',...(archived?resultSummary(store,{resultId:archived.id}):{archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute})};
+       result.reason='Already tested';base.results.push(result);save();continue;
+      }
+      if(existing?.retryAt&&Date.parse(existing.retryAt)>now()){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
+      if(acquisitions>=p.maxCandidates){result.reason='Cycle acquisition budget exhausted';base.results.push(result);continue;}
+      if(downloaded+c.bytes>p.maxDownloadGiB*GIB){result.reason='Cycle download budget exhausted';base.results.push(result);continue;}
+      const available=Math.floor(p.maxDownloadGiB*GIB-downloaded);
+      acquisitions++;const d=await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:available,enabled:true,dryRun:false,signal:deadline});
+      downloaded+=d.downloadedBytes;file=d.output;fp=await fingerprint(file,deadline);
+      if(fp.sha256!==c.sha256)throw Error('Downloaded checksum mismatch');
+      if(!d.reused){s.owned[fp.sha256]={file,...fp,createdAt:nowISO(now)};save();}
+     }
+     if(fp.size!==c.bytes||c.sha256&&fp.sha256!==c.sha256)throw Error('Catalog file size or SHA changed');
+     key=artifactKey(previewed.scope,fp.sha256);
+     const existing=s.attempts[key],archived=archiveCompletion(store,key),historical=previousComparable(store,previewed.scope,fp.sha256,previewed.runtime,p.contextTokens);
+     if(existing?.status==='completed'||archived||historical){
+      if(archived&&existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:fp.sha256,status:'completed',...resultSummary(store,{resultId:archived.id})};
+      if(historical&&!archived&&existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:fp.sha256,status:'completed',archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute};
+      result.reason='Already tested';base.results.push(result);save();continue;
+     }
+     if(existing?.retryAt&&Date.parse(existing.retryAt)>now()){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
+     const attempt=(existing?.attempt??0)+1;
+     s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
+     dispatched++;
+     const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started));
+     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,config:{gpuLayers:previewed.runtime==='llama.cpp-cpu'?0:99}}}],benchmark:{contextTokens:p.contextTokens},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:remaining,maxModelBytes:Math.floor(p.maxModelGiB*GIB)}};
+     const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
+     const run=w.results?.find(x=>x.status==='completed');
+     if(!run)throw Error(w.guardStops?.[0]?.reason??w.stopped??'Benchmark incomplete');
+     const metrics=resultSummary(store,run);
+     if(!metrics.archiveIds.length||(p.benchmarkMode==='agent'?(!Number.isFinite(metrics.strictSuccessRate)||metrics.measured!==4):metrics.measured!==3))throw Error('Missing complete benchmark archive');
+     Object.assign(result,{status:'completed',sha256:fp.sha256,...metrics});
+     s.attempts[key]={...s.attempts[key],...result,scope:previewed.scope,finishedAt:nowISO(now),retryAt:null};
+     s.best=bestFor(s,previewed.scope);save();
+     if(p.retention==='delete-after-test'||p.retention==='keep-best'&&s.best){
+      const remove=p.retention==='delete-after-test'?[fp.sha256]:Object.keys(s.owned).filter(sha=>sha!==s.best?.sha256&&Object.values(s.attempts).some(a=>a.sha256===sha&&a.scope===previewed.scope&&a.status==='completed'));
+      for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt)continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
+     }
+    }catch(e){failed=true;result.status='failed';result.reason=e.message;
+     if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:previewed.scope,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,finishedAt:nowISO(now),retryAt:new Date(now()+Math.min(p.intervalHours,2**Math.min(attempt,5))*HOUR).toISOString()};save();}}
+    }
+    base.results.push(result);
+   }
+   if(deadline.aborted)failed=true;
+  }catch(e){failed=true;base.reason=e.message;}
+  if(previewed)s.best=bestFor(s,previewed.scope);
+  s.failures=failed?Math.min(10,s.failures+1):0;s.lastFinishedAt=nowISO(now);s.nextDueAt=new Date(now()+(failed?Math.min(p.intervalHours,2**Math.min(s.failures,6)):p.intervalHours)*HOUR).toISOString();
+  const result={...base,status:failed?'partial-or-blocked':'completed',runtime:previewed?.runtime??null,benchmarkMode:p.benchmarkMode,finishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,downloadedBytes:downloaded,best:s.best,discoveryErrors:previewed?.errors??[],catalogIncomplete:previewed?.incomplete??false};
+  const cycleId=add(store,'plan',{kind:'automation-cycle',...result});s.lastCycleId=cycleId;save();
+  return {...result,archiveId:cycleId};
+ }finally{release();}
+}
+
+/** Foreground, opt-in cadence loop. No daemon or OS scheduler is installed. */
+export async function watchAutomation({home,store,signal,onCycle=()=>{},pollMs=30000,run=runAutomation,wait}={}){
+ if(!Number.isInteger(pollMs)||pollMs<1000||pollMs>60000)throw Error('Invalid automation poll interval');
+ const sleep=wait??(()=>new Promise(resolve=>{const timer=setTimeout(done,pollMs);function done(){clearTimeout(timer);signal?.removeEventListener('abort',done);resolve();}signal?.addEventListener('abort',done,{once:true});if(signal?.aborted)done();}));
+ while(!signal?.aborted){
+  try{const status=getAutomationStatus({home,store});
+   if(status.settings.enabled&&status.settings.mode==='automatic'&&status.due&&!status.lock.locked){
+    const result=await run({home,store,signal});if(result.status!=='not-due'&&result.status!=='disabled')await onCycle(result);
+   }
+  }catch(e){await onCycle({schema:1,status:'blocked',reason:e.message});}
+  if(!signal?.aborted)await sleep();
+ }
+}

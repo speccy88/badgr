@@ -86,3 +86,15 @@ test('dry-run preserves plan-only compatibility',async()=>{
   assert.equal(output.dryRun,true);assert.equal(output.executed,0);assert.equal(output.decisions[0].action,'skip');
  }finally{await clean(f)}
 });
+
+test('inference-only workflow owns process and archives observed speed without calling agent sandbox or scoring quality',{skip:process.platform==='win32'},async()=>{
+ const f=await fixture();let owned;
+ try{
+  const config={...f.config,benchmarkMode:'inference',sandboxImage:undefined};
+  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,backendFactory:opts=>(owned=createBackend(opts)),sandboxFactory:()=>{throw Error('must not create sandbox')},suite:()=>{throw Error('must not run agent suite')}});
+  assert.equal(r.results[0].status,'completed');assert.equal(owned.child,null);
+  const row=f.store.list({kind:'performance'}).find(r=>r.payload.kind==='run');
+  assert.equal(row.payload.benchmarkMode,'inference');assert.equal(row.payload.qualityEvaluated,false);assert.equal(row.payload.summary.completed,3);assert.equal(row.payload.comparable,false);
+  assert.equal(f.store.list({kind:'agent'}).length,0);
+ }finally{await owned?.unload();await clean(f);}
+});
