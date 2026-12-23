@@ -178,7 +178,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   if(v.source==='huggingface'&&(entry||own)&&settings.allowDownloads&&!settings.localOnly){
    const partial=entry?await resumePrefixBytes({variant:v,bytes:v.weightBytes,sha256:sha},managed):0;
    let owned=false;
-   if(own&&!own.deletedAt)try{const expected=await downloadHfGguf({repo:v.repo,revision:v.revision,filename:v.files[0].path,sizeBytes:v.weightBytes,sha256:sha,destinationRoot:managed,maxDownloadBytes:v.weightBytes,minDiskBytes:0,resume:true,dryRun:true});const st=await fsp.lstat(own.file);owned=st.isFile()&&!st.isSymbolicLink()&&st.ino===own.ino&&st.dev===own.dev&&st.size===own.size&&st.mtimeMs===own.mtimeMs&&await fsp.realpath(own.file)===expected.output&&within(await fsp.realpath(managed),expected.output);}catch{}
+   if(own&&!own.deletedAt)owned=await exactOwnedArtifact(v,own,managed);
    if(partial||owned)acquired={reservationKey:reservationKey(v),resumeBytes:partial,owned,retryAt:entry?.retryAt??null,backoff:!!(entry?.retryAt&&Date.parse(entry.retryAt)>nowMs),now:nowMs,manual:manualModelId===v.id,force:manualForce===true};
   }
   const view=candidateView(v,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker,research,acquired);
@@ -223,6 +223,14 @@ async function sandboxChoice(p){
 }
 /** An explicit manual retry may bypass failed-attempt backoff only if its exact
  * immutable artifact has a regular, recognizable resumable prefix. No completed ID is retried. */
+async function exactOwnedArtifact(v,own,managed){
+ if(!own||own.deletedAt)return false;
+ try{
+  const expected=await downloadHfGguf({repo:v.repo,revision:v.revision,filename:v.files[0].path,sizeBytes:v.weightBytes,sha256:v.files[0].sha256,destinationRoot:managed,maxDownloadBytes:v.weightBytes,minDiskBytes:0,resume:true,dryRun:true});
+  const st=await fsp.lstat(own.file);
+  return st.isFile()&&!st.isSymbolicLink()&&st.ino===own.ino&&st.dev===own.dev&&st.size===own.size&&st.mtimeMs===own.mtimeMs&&await fsp.realpath(own.file)===expected.output&&within(await fsp.realpath(managed),expected.output);
+ }catch{return false;}
+}
 async function resumePrefixBytes(candidate,managed){
  try{
   const p=await downloadHfGguf({repo:candidate.variant.repo,revision:candidate.variant.revision,filename:candidate.variant.files[0].path,sizeBytes:candidate.bytes,sha256:candidate.sha256,destinationRoot:managed,maxDownloadBytes:candidate.bytes,minDiskBytes:0,resume:true,dryRun:true});
@@ -413,7 +421,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       if(acquisitions>=p.maxCandidates){result.reason='Cycle acquisition budget exhausted';base.results.push(result);continue;}
       const livePrefix=await resumePrefixBytes(c,managed)||0;
       const diskFree=await managedFreeBytes(home,deps,previewed.hardware.disk?.freeBytes);
-      const disk=acquisitionCheck({candidate:c,freeBytes:diskFree,pending:pendingTransfers,maxPendingDownloads:p.maxPendingDownloads,prefixBytes:livePrefix});
+      const ownedNow=c.acquired?.owned===true&&await exactOwnedArtifact(c.variant,s.owned[c.sha256],managed);
+      const disk=acquisitionCheck({candidate:c,freeBytes:diskFree,pending:pendingTransfers,maxPendingDownloads:p.maxPendingDownloads,prefixBytes:livePrefix,owned:ownedNow});
       result.acquisition=disk;
       if(!disk.allowed){result.reason=disk.reason;base.results.push(result);continue;}
       const available=Math.max(0,Math.floor(p.maxDownloadGiB*GIB-downloaded));
