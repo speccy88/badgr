@@ -43,13 +43,12 @@ export async function prepareSsdOptimization(options,capabilities,{execImpl=exec
  if(options.staticSha256!==undefined&&(!staticMode||typeof options.staticSha256!=='string'||!(/^[a-f0-9]{64}$/i.test(options.staticSha256))))throw Error('Invalid expected static n-gram SHA-256');
  if(options.staticCachePath!==undefined&&typeof options.staticCachePath!=='string')throw Error('Invalid static cache file');
  const support=capabilities?.optimizations?.ngramCache;
+ if(!staticMode&&/(?:^|\s)8680(?:\s|$)|15f786e/i.test(String(capabilities?.version??'')))throw Error('Installed llama.cpp build 8680 (15f786e65) does not implement dynamic n-gram persistence; select static lookup or no optimization');
  if(staticMode?!support?.static:!support?.dynamic)throw Error('Installed engine does not advertise requested ngram-cache flags');
  if(!staticMode){
   // Pinned llama.cpp 15f786e65 (build 8680) aborts on an absent lookup file and
   // explicitly disables both save flags. A valid empty file cannot manufacture
   // missing persistence support. Static-only lookup has an independent path.
-  const version=String(capabilities?.version??'');
-  if(/(?:^|\s)8680(?:\s|$)|15f786e/i.test(version))throw Error('Installed llama.cpp build 8680 (15f786e65) does not implement dynamic n-gram persistence; select static lookup or no optimization');
   if(process.platform==='win32')throw Error('Dynamic n-gram cache requires a verified POSIX per-file byte cap; unsupported on Windows');
   try{const r=await execImpl('python3',['-I','-S','-c','import resource; assert hasattr(resource, "RLIMIT_FSIZE"); print("bounded-file")'],{timeout:5000,maxBuffer:4096});if(!String(r.stdout??'').includes('bounded-file'))throw Error('Cap probe did not return expected evidence');}
   catch{throw Error('Dynamic n-gram cache requires installed python3 with resource.RLIMIT_FSIZE; no automatic installation');}

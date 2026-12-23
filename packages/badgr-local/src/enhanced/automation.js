@@ -68,7 +68,7 @@ export function selectionEvidence(v){
  const popularity=Math.log10(1+Math.max(0,v.downloads??0));
  return {policy:'capacity-and-precision-v1',estimatedParameters:params,parameterSource:declared>0?'declared metadata':params?'estimated from artifact bytes/quantization':'unavailable',quantizationBits:bits,capacityScore:capacity,popularityHint:popularity,warning:'Screening heuristic only; actual quality or speed is not known until tested'};
 }
-function candidateView(v,h,r,p,scope,state,ssdBytes=0){
+function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null){
  const f=v.files?.[0],installed=v.installed===true&&v.source==='local',bytes=v.weightBytes;
  const sha=HASH.test(f?.sha256??'')?f.sha256.toLowerCase():null;
  let reason='';
@@ -81,6 +81,7 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0){
  else if(!installed&&Number.isFinite(declared)&&declared>0&&bytes/declared<.10)reason='Artifact is too small for declared model parameter count';
  else if(!Number.isSafeInteger(bytes)||bytes>Math.floor(p.maxModelGiB*GIB)||bytes<Math.max(4,p.minModelGiB*GIB))reason='Outside model size budget';
  else if(!r)reason='No supported installed llama-server runtime detected';
+ else if(ssdBlocker)reason=ssdBlocker;
  else if(v.pipeline&&!['text-generation','text2text-generation','conversational'].includes(v.pipeline))reason='Not a declared text-generation language model';
  else if(p.ssdMode!=='off'&&((r==='llama.cpp-cuda'&&h.memory?.availableBytes<fit.hostReserveBytes+ssdBytes)||(r!=='llama.cpp-cuda'&&fit.requiredBytes+ssdBytes>fit.usableBytes)))reason='Insufficient headroom for opted-in n-gram cache';
  else if(!fit.allowed)reason=fit.reason??'Insufficient verified memory/architecture information or fit';
@@ -100,6 +101,18 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   ssdCache=await fingerprint(settings.ssdCachePath,signal);
  }
  const h=await detect({diskPath:home,llamaBinary:settings.binary}),runtime=runtimeFor(h,settings),scope=scopeFor(h,runtime,settings,ssdCache?.sha256);
+ let ssdBlocker=null;
+ if(settings.ssdMode!=='off'&&runtime){
+  try{
+   const probe=deps.engineCapabilities??(async()=>{
+    const {inspectExecutable}=await import('./runtime.js');
+    const {installedEngineCapabilities,engineRegistry}=await import('./engine-profile.js');
+    return installedEngineCapabilities({id:'llama.cpp',...engineRegistry().registered['llama.cpp'],version:h.runtimes?.[runtime]?.version??null},await inspectExecutable(settings.binary)).optimizations.ngramCache;
+   });
+   const cap=await probe();
+   if(settings.ssdMode==='ngram-cache'?!cap?.static:!cap?.dynamic)ssdBlocker=cap?.dynamicBlocker??'Selected engine does not support the requested n-gram optimization';
+  }catch{ssdBlocker='Selected engine optimization capability could not be verified';}
+ }
  let row=store.list({kind:'catalog',limit:100}).find(x=>x.payload.automationCatalog===true);
  let catalogId=row?.id??null;
  if(refresh){
@@ -107,7 +120,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   const data=await discover({huggingFace:!settings.localOnly,query:settings.query,sort:'auto',pipelineTag:'text-generation',formats:['gguf'],maxPages:settings.discoveryPages,pageSize:40,maxRepos:settings.discoveryRepos,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
   if(persist){add(store,'hardware',h);catalogId=add(store,'catalog',{...data,automationCatalog:true});}else catalogId=null;row={id:catalogId,payload:data};
  }
- const candidates=(row?.payload.variants??[]).slice(0,1500).map(v=>candidateView(v,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0));
+ const candidates=(row?.payload.variants??[]).slice(0,1500).map(v=>candidateView(v,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker));
  candidates.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||b.selection.capacityScore-a.selection.capacityScore||b.selection.popularityHint-a.selection.popularityHint||Number(b.installed)-Number(a.installed)||String(b.variant.modifiedAt??b.variant.updatedAt??b.variant.lastModified??'').localeCompare(String(a.variant.modifiedAt??a.variant.updatedAt??a.variant.lastModified??''))||a.id.localeCompare(b.id));
  return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
 }

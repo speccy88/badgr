@@ -193,6 +193,7 @@ test('memory and SSD budgets are operator preferences; SSD is opt-in, fingerprin
  assert.throws(()=>configureAutomation({home,updates:{maxMemoryGiB:0}}),/Invalid maxMemoryGiB/);
  assert.throws(()=>configureAutomation({home,updates:{ssdMode:'ngram-cache'}}),/explicitly selected/);
  const {deps}=fixtureDeps(store,[model('a',buffers.a,local)]);
+ deps.engineCapabilities=async()=>({static:true,dynamic:true});
  const plain=await previewAutomation({home,store,refresh:true,deps});
  configureAutomation({home,updates:{ssdMode:'ngram-cache',ssdCachePath:cache,maxSsdGiB:.01}});
  const optim=await previewAutomation({home,store,refresh:true,deps});

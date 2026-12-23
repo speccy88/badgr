@@ -31,11 +31,12 @@ export function validateEngineProfile(kind,profile,optimization,{managed=false}=
  return {engine:{id,...descriptors[id],variantLabel:profile?.variantLabel??null},optimization:opt};
 }
 function hasFlag(help,flag){return new RegExp('(?:^|[\\s,])'+flag.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?=[\\s,=]|$)','m').test(help);}
+export const legacyDynamicUnsupported=version=>/(?:^|\s)8680(?:\s|$)|15f786e/i.test(String(version??''));
 export function installedEngineCapabilities(engine,help=''){
  const llama=engine.id==='llama.cpp';
  // The enum must be explicitly advertised, not inferred from a flag name or another engine.
  const spec=llama&&hasFlag(help,'--spec-type')&&help.split('\n').some((line,i,lines)=>line.includes('--spec-type')&&/\bngram-cache\b/i.test(lines.slice(i,i+8).join(' ')));
- return {...engine,optimizations:{ngramCache:{static:!!(spec&&hasFlag(help,'--lookup-cache-static')),dynamic:!!(spec&&hasFlag(help,'--lookup-cache-dynamic')),mode:'SSD-sourced/persisted lookup cache; in-memory decoding, not GPU-memory expansion'},diskPromptCache:{advertised:llama&&hasFlag(help,'--cache-disk')&&hasFlag(help,'--cache-disk-max-size'),enabled:false,reason:'Server may transiently exceed its configured disk limit; not enabled by strict byte-cap policy'},weightSpill:{enabled:false,reason:'Discrete VRAM spill prohibited'}}};
+ return {...engine,optimizations:{ngramCache:{static:!!(spec&&hasFlag(help,'--lookup-cache-static')),dynamic:!!(spec&&hasFlag(help,'--lookup-cache-dynamic'))&&!legacyDynamicUnsupported(engine.version),dynamicAdvertised:!!(spec&&hasFlag(help,'--lookup-cache-dynamic')),dynamicBlocker:legacyDynamicUnsupported(engine.version)?'Build 8680 does not implement dynamic lookup persistence':null,mode:'SSD-sourced/persisted lookup cache; in-memory decoding, not GPU-memory expansion'},diskPromptCache:{advertised:llama&&hasFlag(help,'--cache-disk')&&hasFlag(help,'--cache-disk-max-size'),enabled:false,reason:'Server may transiently exceed its configured disk limit; not enabled by strict byte-cap policy'},weightSpill:{enabled:false,reason:'Discrete VRAM spill prohibited'}}};
 }
 export function engineRegistry(){return {registered:descriptors,roadmap};}
 export function strictCudaDeviceArgs(help,deviceList,config){

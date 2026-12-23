@@ -96,7 +96,7 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
    const {engineRegistry,installedEngineCapabilities}=await import('./engine-profile.js');
    const {inspectExecutable}=await import('./runtime.js');
    const registry=engineRegistry(),binary=o.binary??'llama-server';let installed=null,error=null;
-   try{installed=installedEngineCapabilities({id:'llama.cpp',...registry.registered['llama.cpp']},await inspectExecutable(binary));}catch(e){error=e.message;}
+   try{const {detectHardware}=await import('./hardware.js');const hardware=await detectHardware({llamaBinary:binary});installed=installedEngineCapabilities({id:'llama.cpp',...registry.registered['llama.cpp'],version:hardware.runtimes?.['llama.cpp']?.version??null},await inspectExecutable(binary));}catch(e){error=e.message;}
    print({registry,installed,probeError:error,notice:'Only compatible owned llama-server variants are supported by guarded automation; other adapters are not assumed safe.'});return 0;
   }
   if(command==='recover-lock'){print({removed:recoverLock(dir)});return 0;}
