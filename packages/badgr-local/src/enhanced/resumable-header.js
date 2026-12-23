@@ -9,7 +9,7 @@ import {inspectWindowsPrivatePaths,windowsAncestorRequests} from './windows-priv
 import {exactStat,hasExactWindowsIdentity,metadataIdentity,sameMetadata,sameFullMetadata,canonicalPathEqual,normalWindowsPath} from './file-identity.js';
 const MIB=2**20,MAX=64*MIB;
 const positive=x=>Number.isSafeInteger(x)&&x>0;
-const fields=['architecture','layers','hiddenSize','attentionHeads','kvHeads','keyHeadDim','valueHeadDim','contextLength','vocabSize','slidingWindow','slidingWindowPattern','experts','activeExperts'];
+const fields=['architecture','layers','hiddenSize','attentionHeads','kvHeads','keyHeadDim','valueHeadDim','keyHeadDimSwa','valueHeadDimSwa','contextLength','vocabSize','slidingWindow','slidingWindowPattern','experts','activeExperts'];
 const same=sameFullMetadata;
 const win=process.platform==='win32';
 const canonicalEqual=canonicalPathEqual;
@@ -70,6 +70,29 @@ export async function revalidateResumableHeaderSource(variant,managed,observed){
  try{const found=await locate(variant,managed);return !!observed&&same(found.stat,observed);}
  catch{return false;}
 }
+// Compare exact shape semantics, not storage representation. Older catalogue
+// entries from Gemma4 HF config stored head_dim (SWA) under the unsuffixed
+// names. Only reinterpret that legacy pair when the exact header explicitly
+// supplies both matching SWA lengths. A header-derived pin is never rewritten.
+export function comparePinnedShape(pin={},header={}){
+ const oldGemma4=pin.metadataSource==='model-config'&&/^gemma4(?:_text)?$/.test(pin.architecture??'')&&header.architecture==='gemma4'&&!pin.headDimensionSemantics&&pin.keyHeadDimSwa==null&&pin.valueHeadDimSwa==null;
+ const legacy=oldGemma4&&positive(pin.keyHeadDim)&&positive(pin.valueHeadDim)&&pin.keyHeadDim===header.keyHeadDimSwa&&pin.valueHeadDim===header.valueHeadDimSwa;
+ const normalized=legacy?{...pin,keyHeadDim:null,valueHeadDim:null,keyHeadDimSwa:pin.keyHeadDim,valueHeadDimSwa:pin.valueHeadDim}:pin;
+ const equal=(a,b,key)=>{
+  if(key==='architecture'&&/^gemma4(?:_text)?$/.test(a)&&/^gemma4(?:_text)?$/.test(b))return true;
+  if(key==='slidingWindowPattern'&&Array.isArray(a)&&Array.isArray(b))return a.length===b.length&&a.every((x,i)=>[0,1,false,true].includes(x)&&[0,1,false,true].includes(b[i])&&Number(x)===Number(b[i]));
+  if(key==='kvHeads'||key==='attentionHeads'||key==='keyHeadDim'||key==='valueHeadDim'){
+   if(Array.isArray(a)&&!Array.isArray(b))return a.length===header.layers&&a.every(x=>x===b);
+   if(Array.isArray(b)&&!Array.isArray(a))return b.length===header.layers&&b.every(x=>x===a);
+  }
+  return JSON.stringify(a)===JSON.stringify(b);
+ };
+ const conflicts=fields.filter(k=>normalized[k]!=null&&(header[k]!=null?!equal(normalized[k],header[k],k):['keyHeadDimSwa','valueHeadDimSwa'].includes(k)));
+ // Explicit full/SWA layer types are also a shape pin when both are known.
+ if(Array.isArray(normalized.layerTypes)&&Array.isArray(header.slidingWindowPattern)&&normalized.layerTypes.length===header.layers&&normalized.layerTypes.every(t=>t==='full'||t==='sliding')&&!equal(normalized.layerTypes.map(t=>t==='sliding'),header.slidingWindowPattern,'slidingWindowPattern')&&!conflicts.includes('slidingWindowPattern'))conflicts.push('slidingWindowPattern');
+ return conflicts;
+}
+
 async function inspectHeader(variant,managed,{maxBytes=MAX,owned=null}={}){
  if(!Number.isSafeInteger(maxBytes)||maxBytes<24||maxBytes>MAX)throw Error('Invalid prefix header read budget');
  let handle;
@@ -97,7 +120,7 @@ async function inspectHeader(variant,managed,{maxBytes=MAX,owned=null}={}){
   if(parsed.tensors<1||Number(parsed.kv['split.count']??1)!==1)return result('blocked','not-single-file-gguf',{bytesRead});
   const shape=fromGguf(parsed);
   if(typeof shape.architecture!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(shape.architecture)||!positive(shape.layers)||!positive(shape.contextLength)||!positive(shape.vocabSize))return result('incomplete','required-header-shape-unavailable',{bytesRead});
-  const conflicts=fields.filter(k=>variant.shape?.[k]!=null&&shape[k]!=null&&JSON.stringify(variant.shape[k])!==JSON.stringify(shape[k]));
+  const conflicts=comparePinnedShape(variant.shape,shape);
   if(conflicts.length)return result('blocked','pinned-header-shape-conflict',{bytesRead,conflicts});
   return result('complete',null,{bytesRead,prefixBytes:opened.size,identity:identity(opened),shape:{...shape,metadataSource:owned?'gguf-owned-header':'gguf-resumable-prefix',metadataComplete:true,metadataTrust:owned?'prior-owned-inode-fit-only-publisher-revalidation-required':'provisional-unverified-prefix'}});
  }catch(e){return result('blocked',e?.prefixBlockReason??'prefix-not-owned-canonical-regular-file');}

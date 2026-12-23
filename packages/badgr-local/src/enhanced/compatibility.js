@@ -15,6 +15,10 @@ export function kvEstimate(model,{contextTokens=8192,concurrency=1,cacheType='f1
   if(!Number.isInteger(s.layers)||s.layers<1||s.layers>4096)return {bytes:null,reason:'layer count unavailable'};
   let total=0,full=0,sliding=0,recurrent=0;
   const perK=bits[cacheTypeK],perV=bits[cacheTypeV]; const sw=s.slidingWindow;
+  const mixed=s.keyHeadDimSwa!=null||s.valueHeadDimSwa!=null;
+  const pattern=Array.isArray(s.slidingWindowPattern)&&s.slidingWindowPattern.length===s.layers&&s.slidingWindowPattern.every(x=>x===0||x===1||typeof x==='boolean')?s.slidingWindowPattern:null;
+  const typed=Array.isArray(s.layerTypes)&&s.layerTypes.length===s.layers?s.layerTypes:null;
+  if(mixed&&(!number(s.keyHeadDimSwa)||!number(s.valueHeadDimSwa)))return {bytes:null,reason:'incomplete separate SWA key/value dimensions'};
   for(let l=0;l<s.layers;l++){
     const type=s.layerTypes?.[l]??'full';
     let heads=finiteArray(s.kvHeads,l),kh=finiteArray(s.keyHeadDim,l),vh=finiteArray(s.valueHeadDim,l);
@@ -25,11 +29,19 @@ export function kvEstimate(model,{contextTokens=8192,concurrency=1,cacheType='f1
       total+=s.recurrentStateBytesPerLayer;recurrent++;continue;
     }
     if(type==='unknown')return {bytes:null,reason:'unrecognized attention/SSM layer'};
+    const explicitSliding=type==='sliding'||pattern?.[l]===1||pattern?.[l]===true;
+    if(mixed){
+      // Without a trustworthy layer map use the larger dimension for every
+      // token/layer. Never shrink context because SWA fields merely exist.
+      if(!number(kh)||!number(vh))return {bytes:null,reason:'global attention dimensions unavailable'};
+      if(pattern||typed){
+        if(explicitSliding){kh=s.keyHeadDimSwa;vh=s.valueHeadDimSwa;}
+      }else{kh=Math.max(kh,s.keyHeadDimSwa);vh=Math.max(vh,s.valueHeadDimSwa);}
+    }
     if(!number(heads))heads=ha; // upper bound for GQA when query-head count known
     if(!number(kh)&&number(s.hiddenSize)&&number(ha)&&s.hiddenSize%ha===0)kh=s.hiddenSize/ha;
     if(!number(vh))vh=kh;
     if(![heads,kh,vh].every(number))return {bytes:null,reason:'attention shape unavailable'};
-    const explicitSliding=type==='sliding'||(Array.isArray(s.slidingWindowPattern)&&s.slidingWindowPattern.length===s.layers&&s.slidingWindowPattern[l]===1);
     const tokens=respectSlidingWindow&&explicitSliding&&number(sw)?Math.min(contextTokens,sw):contextTokens;
     if(tokens<contextTokens)sliding++;else full++;
     // Cache quantization blocks must accommodate a whole head row.

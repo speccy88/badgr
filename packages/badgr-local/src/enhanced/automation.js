@@ -215,7 +215,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
    if(ownedHeader.status==='complete'){
     admissionVariant={...v,shape:ownedHeader.shape};
     acquired.ownedHeader={status:'complete',bytesRead:ownedHeader.bytesRead,previousPublisherShaVerified:true,publisherRevalidationRequired:true,identity:ownedHeader.identity};
-   }else acquired.ownedHeader={status:ownedHeader.status,reason:ownedHeader.reason};
+   }else acquired.ownedHeader={status:ownedHeader.status,reason:ownedHeader.reason,bytesRead:ownedHeader.bytesRead??null,conflicts:ownedHeader.conflicts??[]};
   }else if(settings.fitPolicy==='maximum-capacity'&&acquired?.resumeBytes>=4&&(v.shape?.metadataComplete!==true||v.shape?.metadataSource==='gguf-resumable-prefix')){
    prefixHeader=await inspectResumableHeader(v,managed);
    if(prefixHeader.status==='complete'){
@@ -382,6 +382,15 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    if(dryRun)return {...base,status:'preview',runtime:previewed.runtime,candidates:previewed.candidates,errors:previewed.errors};
    let candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
    if(manual&&!candidates.length)throw Error('Model is not in the current discovered catalog; refresh discovery');
+   // A pinned metadata conflict is a static admission rejection, not a
+   // measured runtime failure. Record evidence in this private cycle; retain
+   // the owned bytes for reconciliation rather than deleting on a guess.
+   base.staticMetadataRejections=candidates.filter(c=>c.acquired?.owned&&c.acquired.ownedHeader?.reason==='pinned-header-shape-conflict').map(c=>({
+    schema:1,artifactId:'sha256:'+c.sha256,revision:c.variant.revision,model:c.model,category:'static-metadata-conflict',
+    measured:false,runtimeStarted:false,retention:'retained-unreconciled-metadata',publisherRevalidationRequired:true,
+    bytesRead:c.acquired.ownedHeader.bytesRead,conflicts:c.acquired.ownedHeader.conflicts
+   }));
+
    if(!previewed.runtime&&candidates.length)throw Error('No installed supported llama-server runtime detected');
    if(previewed.errors.length)failed=true;
    const research=p.researchMode==='balanced',study=research&&['context','taguchi'].includes(p.researchKnobs);
