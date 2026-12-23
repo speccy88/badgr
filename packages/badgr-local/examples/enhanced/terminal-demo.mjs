@@ -2,7 +2,7 @@
 import {runTerminalUI,automationPreferenceFields} from '../../src/enhanced/terminal-ui.js';
 import {buildBenchmarkMatrix} from '../../src/enhanced/matrix.js';
 const G=2**30;
-const preferences={mode:'automatic',enabled:false,intervalHours:24,retention:'keep-best',runtime:'auto',maxModelGiB:8,maxCandidates:3,query:'',localOnly:false,allowDownloads:false,binary:'llama-server',modelRoots:[],sandboxImage:'auto',maxDownloadGiB:8,maxRunMinutes:60,contextTokens:4096,allowMissingTemperature:false,benchmarkMode:'agent',discoveryRepos:12,discoveryPages:1};
+const preferences={mode:'automatic',fitPolicy:'safe-fit',minModelGiB:0,enabled:false,intervalHours:24,retention:'keep-best',runtime:'auto',maxModelGiB:8,maxCandidates:3,query:'',localOnly:false,allowDownloads:false,binary:'llama-server',modelRoots:[],sandboxImage:'auto',maxDownloadGiB:8,maxRunMinutes:60,contextTokens:4096,allowMissingTemperature:false,benchmarkMode:'agent',discoveryRepos:12,discoveryPages:1};
 const candidates=[
  {id:'demo-1',label:'Demo Qwen-shaped 4B · Q4_K_M',installed:true,eligible:true,bytes:2.7*G,fit:{status:'fully-gpu-resident'}},
  {id:'demo-2',label:'Demo compact 3B · Q4_K_M',installed:true,eligible:true,bytes:2.1*G,fit:{status:'fully-gpu-resident'}},

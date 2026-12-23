@@ -486,6 +486,7 @@ export const automationPreferenceFields=Object.freeze([
  {key:'intervalHours',label:'Discovery interval (hours)',type:'number',min:.25,max:720},
  {key:'benchmarkMode',label:'Benchmark workload',type:'enum',choices:['agent','inference'],help:'Agent quality and inference, or inference speed only.'},
  {key:'retention',label:'Keep downloaded model weights',type:'enum',choices:['keep-all','delete-after-test','keep-best'],help:'Only verified downloads owned by Badgr can be removed. Original models and results remain.'},
+ {key:'fitPolicy',label:'Hardware fit strategy',type:'enum',choices:['safe-fit','maximum-capacity'],help:'safe-fit = conservative; maximum-capacity = absolute best capacity within physical guards and explicit size limits.'},
  {key:'runtime',label:'Inference runtime',type:'enum',choices:['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal']},
  {key:'minModelGiB',label:'Minimum model size (GiB)',type:'number',min:0,max:128},
  {key:'maxModelGiB',label:'Max model size (GiB)',type:'number',min:.125,max:128},

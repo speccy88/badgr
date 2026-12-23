@@ -49,7 +49,7 @@ Options:
 
 Automation preferences (automation-config):
   --enabled true|false --interval-hours N --mode automatic|manual
-  --retention keep-all|delete-after-test|keep-best --runtime auto|llama.cpp-cpu|llama.cpp-cuda|llama.cpp-metal
+  --fit-policy safe-fit|maximum-capacity --retention keep-all|delete-after-test|keep-best --runtime auto|llama.cpp-cpu|llama.cpp-cuda|llama.cpp-metal
   --binary PATH --model-root PATH (repeatable; absolute)
   --min-model-gib N --max-model-gib N --max-download-gib N --max-candidates N --max-run-minutes N
   --benchmark-mode agent|inference
@@ -59,7 +59,7 @@ Automation preferences (automation-config):
   Run automation-run from a cron job or agent; no OS task is installed.
 
 Use Node.js 22.13+ for enhanced SQLite. Original 'badgr benchmark' stays unchanged.`;
-const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(['enabled','interval-hours','mode','retention','runtime','binary','min-model-gib','max-model-gib','max-download-gib','max-candidates','max-run-minutes','query','context-tokens','sandbox-image','allow-downloads','local-only','allow-missing-temperature','discovery-repos','discovery-pages','benchmark-mode'].map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true}};
+const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(['enabled','interval-hours','mode','retention','fit-policy','runtime','binary','min-model-gib','max-model-gib','max-download-gib','max-candidates','max-run-minutes','query','context-tokens','sandbox-image','allow-downloads','local-only','allow-missing-temperature','discovery-repos','discovery-pages','benchmark-mode'].map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true}};
 function configFile(f,maxBytes=4*1024*1024){
  if(!f)return {};
  const stat=fs.statSync(f);if(!stat.isFile()||stat.size>maxBytes)throw new Error('JSON file exceeds size limit');
@@ -105,7 +105,7 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   case 'tui':case 'automation-menu':{const {runAutomationTerminalUI}=await import('./terminal-ui.js');return await runAutomationTerminalUI({home:dir,store,signal:abort.signal});}
   case 'automation-config':{
     const {readAutomationSettings,configureAutomation}=await import('./automation.js');
-    const map={'enabled':'enabled','interval-hours':'intervalHours','mode':'mode','retention':'retention','runtime':'runtime','binary':'binary','model-root':'modelRoots','min-model-gib':'minModelGiB','max-model-gib':'maxModelGiB','max-download-gib':'maxDownloadGiB','max-candidates':'maxCandidates','max-run-minutes':'maxRunMinutes','query':'query','context-tokens':'contextTokens','sandbox-image':'sandboxImage','allow-downloads':'allowDownloads','local-only':'localOnly','allow-missing-temperature':'allowMissingTemperature','discovery-repos':'discoveryRepos','discovery-pages':'discoveryPages','benchmark-mode':'benchmarkMode'};
+    const map={'enabled':'enabled','interval-hours':'intervalHours','mode':'mode','retention':'retention','fit-policy':'fitPolicy','runtime':'runtime','binary':'binary','model-root':'modelRoots','min-model-gib':'minModelGiB','max-model-gib':'maxModelGiB','max-download-gib':'maxDownloadGiB','max-candidates':'maxCandidates','max-run-minutes':'maxRunMinutes','query':'query','context-tokens':'contextTokens','sandbox-image':'sandboxImage','allow-downloads':'allowDownloads','local-only':'localOnly','allow-missing-temperature':'allowMissingTemperature','discovery-repos':'discoveryRepos','discovery-pages':'discoveryPages','benchmark-mode':'benchmarkMode'};
     const updates={};
     for(const [flag,key] of Object.entries(map)){if(o[flag]===undefined)continue;
       const raw=o[flag];

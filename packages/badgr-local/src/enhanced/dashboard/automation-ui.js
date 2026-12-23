@@ -6,7 +6,7 @@ const display=value=>value===undefined||value===null||value===''?'—':String(va
 const bool=value=>String(value===true);
 const fields={
  mode:'auto-mode',intervalHours:'auto-interval',retention:'auto-retention',runtime:'auto-runtime',
- benchmarkMode:'auto-benchmark-mode',discoveryRepos:'auto-discovery-repos',discoveryPages:'auto-discovery-pages',minModelGiB:'auto-min-size',maxModelGiB:'auto-max-size',maxCandidates:'auto-max-candidates',query:'auto-query',enabled:'auto-enabled',
+ benchmarkMode:'auto-benchmark-mode',fitPolicy:'auto-fit-policy',discoveryRepos:'auto-discovery-repos',discoveryPages:'auto-discovery-pages',minModelGiB:'auto-min-size',maxModelGiB:'auto-max-size',maxCandidates:'auto-max-candidates',query:'auto-query',enabled:'auto-enabled',
  binary:'auto-binary',modelRoots:'auto-root',sandboxImage:'auto-sandbox',localOnly:'auto-local-only',
  maxDownloadGiB:'auto-download-limit',maxRunMinutes:'auto-duration',contextTokens:'auto-context',allowDownloads:'auto-downloads',allowMissingTemperature:'auto-temperature'
 };
@@ -78,7 +78,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
    const state=data.automation??data;active=ownedActive||state.running===true||state.lock?.locked===true;
    const s=state.settings??{};
    const tiles=node('div',undefined,'auto-state');
-   const entries=[['Execution',active?(data.job?.watching?'Watching schedule':ownedActive?'Running':'External runner active'):(s.enabled?'Enabled':'Manual / disabled')],['Selection',s.mode==='manual'?'Manual':'Automatic'],['Next discovery',humanDate(state.nextDueAt)],['Archive',display(state.completed===undefined?undefined:state.completed+' completed')],['Retention',display(s.retention)],['Runtime',display(state.runtime??s.runtime)],['Workload',s.benchmarkMode==='inference'?'Inference speed only':'Agent quality and inference']];
+   const entries=[['Execution',active?(data.job?.watching?'Watching schedule':ownedActive?'Running':'External runner active'):(s.enabled?'Enabled':'Manual / disabled')],['Selection',s.mode==='manual'?'Manual':'Automatic'],['Next discovery',humanDate(state.nextDueAt)],['Archive',display(state.completed===undefined?undefined:state.completed+' completed')],['Retention',display(s.retention)],['Runtime',display(state.runtime??s.runtime)],['Fit strategy',s.fitPolicy==='maximum-capacity'?'Maximum capacity':'Safe fit'],['Workload',s.benchmarkMode==='inference'?'Inference speed only':'Agent quality and inference']];
    for(const [k,v] of entries){const tile=node('div',undefined,'hw-tile');tile.append(node('span',k),node('strong',v));tiles.append(tile);}
    status.replaceChildren(tiles);
    if(data.job?.error)status.append(node('p',data.job.error,'notice'));

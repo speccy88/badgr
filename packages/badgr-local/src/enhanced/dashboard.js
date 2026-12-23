@@ -57,7 +57,7 @@ export async function createDashboard({dir,port=8765,demo=false,automationApi}={
         const action=url.pathname.slice('/api/automation/'.length);
         if(demo){
           if(req.method!=='GET')return sendJson(reply,403,{error:'Automation is disabled in demonstration mode'});
-          if(action==='status')return sendJson(reply,200,{active:false,automation:{settings:{enabled:false,mode:'automatic',benchmarkMode:'agent',discoveryRepos:12,discoveryPages:1,intervalHours:24,retention:'keep-best',runtime:'auto',maxModelGiB:8,maxCandidates:3,allowDownloads:false,localOnly:false,binary:'llama-server',modelRoots:[],sandboxImage:'auto',maxDownloadGiB:8,maxRunMinutes:60,contextTokens:4096,allowMissingTemperature:false},runtime:'fictional CUDA',completed:3,archives:[{status:'fictional completed cycle',finishedAt:'2026-01-01T12:00:00Z',best:{model:'Example Balanced 8B'},results:[{model:'Example Balanced 8B',status:'fictional completed',correctTasksPerMinute:5.25}]}]}});
+          if(action==='status')return sendJson(reply,200,{active:false,automation:{settings:{enabled:false,mode:'automatic',fitPolicy:'safe-fit',benchmarkMode:'agent',discoveryRepos:12,discoveryPages:1,intervalHours:24,retention:'keep-best',runtime:'auto',maxModelGiB:8,maxCandidates:3,allowDownloads:false,localOnly:false,binary:'llama-server',modelRoots:[],sandboxImage:'auto',maxDownloadGiB:8,maxRunMinutes:60,contextTokens:4096,allowMissingTemperature:false},runtime:'fictional CUDA',completed:3,archives:[{status:'fictional completed cycle',finishedAt:'2026-01-01T12:00:00Z',best:{model:'Example Balanced 8B'},results:[{model:'Example Balanced 8B',status:'fictional completed',correctTasksPerMinute:5.25}]}]}});
           if(action==='preview')return sendJson(reply,200,{candidates:[{id:'fictional-1',model:'Example Tiny 2B',quantization:'Q4_K_M',bytes:1.2*2**30,installed:true,eligible:true},{id:'fictional-2',model:'Example New 7B',quantization:'Q4_K_M',bytes:4.4*2**30,source:'Fictional catalog',eligible:true},{id:'fictional-3',model:'Example Balanced 8B',quantization:'Q4_K_M',bytes:4.96*2**30,eligible:false,reason:'Example: already benchmarked'},{id:'fictional-4',model:'Example Large 70B',quantization:'Q4_K_M',bytes:42*2**30,eligible:false,reason:'Example: exceeds memory budget'}]});
           return sendJson(reply,403,{error:'Automation is disabled in demonstration mode'});
         }
@@ -76,7 +76,7 @@ export async function createDashboard({dir,port=8765,demo=false,automationApi}={
         }
         if(job.active||discovering)return sendJson(reply,409,{error:'Another automation operation is active'});
         if(action==='settings'){
-          const allowed=new Set(['mode','intervalHours','retention','runtime','minModelGiB','maxModelGiB','maxCandidates','query','enabled','binary','modelRoots','sandboxImage','maxDownloadGiB','maxRunMinutes','contextTokens','benchmarkMode','discoveryRepos','discoveryPages','localOnly','allowDownloads','allowMissingTemperature']);
+          const allowed=new Set(['mode','intervalHours','retention','runtime','minModelGiB','maxModelGiB','maxCandidates','query','enabled','binary','modelRoots','sandboxImage','maxDownloadGiB','maxRunMinutes','contextTokens','benchmarkMode','fitPolicy','discoveryRepos','discoveryPages','localOnly','allowDownloads','allowMissingTemperature']);
           if(Object.keys(data).some(k=>!allowed.has(k)))return sendJson(reply,400,{error:'Unsupported preference'});
           return sendJson(reply,200,await configureAutomation({home:dir,updates:data}));
         }
