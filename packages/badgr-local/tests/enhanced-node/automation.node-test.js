@@ -661,3 +661,16 @@ test('owned static pre-dispatch blocker survives crash intent; two committed hea
  t+=20000;await runAutomation({home,store,deps,now,force:true});assert.equal(counters().executions,1);
  assert.ok(fs.existsSync(plan.output));
 }));
+
+test('practical promotion scopes do not reuse prior quick archives or mix six/twelve case plans',()=>exchange(async(home,store)=>{
+ const {deps}=fixtureDeps(store,[]);
+ const old=(await previewAutomation({home,store,deps})).scope;
+ configureAutomation({home,updates:{promotionMode:'heldout',promotionCases:6}});
+ assert.equal((await previewAutomation({home,store,deps})).scope,old);
+ configureAutomation({home,updates:{promotionProtocol:'practical-heldout-v2'}});
+ const six=(await previewAutomation({home,store,deps})).scope;assert.notEqual(six,old);
+ configureAutomation({home,updates:{promotionCases:12}});
+ const twelve=(await previewAutomation({home,store,deps})).scope;assert.notEqual(twelve,six);
+ configureAutomation({home,updates:{promotionProtocol:'badgr.synthetic.v1'}});
+ assert.equal((await previewAutomation({home,store,deps})).scope,old);
+}));

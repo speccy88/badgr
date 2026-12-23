@@ -504,6 +504,7 @@ export const automationPreferenceFields=Object.freeze([
  {key:'researchKnobs',label:'Research strategy',type:'enum',choices:['all','cache','flash','batch']},
  {key:'maxResearchConfigs',label:'Configurations per artifact',type:'int',min:1,max:6},
  {key:'promotionMode',label:'Held-out promotion',type:'enum',choices:['off','heldout'],help:'Strong quick agent results may run distinct held-out cases; never mix workloads.'},
+ {key:'promotionProtocol',label:'Held-out benchmark protocol',type:'enum',choices:['badgr.synthetic.v1','practical-heldout-v2'],help:'Practical v2 requires 6 or 12 cases; set case cap first. Separate workload identity.'},
  {key:'promotionCases',label:'Maximum held-out cases',type:'int',min:1,max:48},
  {key:'promotionMinStrict',label:'Promotion minimum strict fraction',type:'number',min:0,max:1},
  {key:'promotionMinCorrectPerMinute',label:'Promotion minimum correct/min',type:'number',min:0,max:10000},

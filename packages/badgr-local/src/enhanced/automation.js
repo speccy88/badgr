@@ -1,4 +1,5 @@
-import {PRACTICAL_PROTOCOL} from './fixtures/practical-holdout.js';
+import {PRACTICAL_PROTOCOL,practicalCaseHash} from './fixtures/practical-holdout.js';
+import {practicalPlan} from './practical-quality.js';
 import {diagnosticExplorationHint} from './failure-patterns.js';
 import {selectCoverageReuse,reserveCoverageReuse,settleCoverageReuse} from './coverage-reuse-queue.js';
 import {verifyRunnerSource} from './coverage-finalization.js';
@@ -77,7 +78,7 @@ export function configureAutomation({home,updates={}}){
 }
 const nowISO=now=>new Date(now()).toISOString();
 const hardwareIdentity=h=>({platform:h.platform,architecture:h.architecture,cpu:h.cpu?.model,ram:h.memory?.totalBytes,unified:h.memory?.unified,gpus:(h.gpus??[]).map(g=>({name:g.name,vendor:g.vendor,totalBytes:g.totalBytes}))});
-function scopeFor(h,r,p,ssdSha=null){return stableHash({schema:'automation-quick-v1',benchmarkMode:p.benchmarkMode??'agent',hardware:hardwareIdentity(h),runtime:r,version:h.runtimes?.[r]?.version??null,contextTokens:p.contextTokens,seed:42,...(p.promotionMode==='heldout'&&p.promotionProtocol===PRACTICAL_PROTOCOL?{promotionProtocol:PRACTICAL_PROTOCOL,promotionCases:p.promotionCases}:{}),...(p.researchMode==='balanced'&&['context','taguchi'].includes(p.researchKnobs)?{study:p.researchKnobs,maxContextTokens:p.maxContextTokens}:{}),...(['ngram-cache','ngram-dynamic'].includes(p.ssdMode)?{optimization:p.ssdMode,staticCacheSha256:ssdSha,maxSsdGiB:p.maxSsdGiB}:{})});}
+function scopeFor(h,r,p,ssdSha=null){return stableHash({schema:'automation-quick-v1',benchmarkMode:p.benchmarkMode??'agent',hardware:hardwareIdentity(h),runtime:r,version:h.runtimes?.[r]?.version??null,contextTokens:p.contextTokens,seed:42,...(p.promotionMode==='heldout'&&p.promotionProtocol===PRACTICAL_PROTOCOL?{promotionProtocol:PRACTICAL_PROTOCOL,promotionCases:p.promotionCases,practicalCasesDigest:practicalCaseHash(practicalPlan(p.promotionCases))}:{}),...(p.researchMode==='balanced'&&['context','taguchi'].includes(p.researchKnobs)?{study:p.researchKnobs,maxContextTokens:p.maxContextTokens}:{}),...(['ngram-cache','ngram-dynamic'].includes(p.ssdMode)?{optimization:p.ssdMode,staticCacheSha256:ssdSha,maxSsdGiB:p.maxSsdGiB}:{})});}
 function runtimeFor(h,p){
  const eligible=RUNTIMES.slice(1).filter(r=>h.runtimes?.[r]?.available===true);
  if(p.runtime!=='auto')return eligible.includes(p.runtime)?p.runtime:null;
