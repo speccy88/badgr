@@ -76,7 +76,7 @@ export async function createDashboard({dir,port=8765,demo=false,automationApi}={
         }
         if(job.active||discovering)return sendJson(reply,409,{error:'Another automation operation is active'});
         if(action==='settings'){
-          const allowed=new Set(['mode','intervalHours','retention','runtime','minModelGiB','maxModelGiB','maxMemoryGiB','ssdMode','maxSsdGiB','ssdCachePath','maxCandidates','query','enabled','binary','modelRoots','sandboxImage','maxDownloadGiB','maxRunMinutes','contextTokens','benchmarkMode','fitPolicy','discoveryRepos','discoveryPages','localOnly','allowDownloads','allowMissingTemperature']);
+          const allowed=new Set(['mode','intervalHours','retention','runtime','minModelGiB','maxModelGiB','maxMemoryGiB','ssdMode','maxSsdGiB','ssdCachePath','maxCandidates','query','enabled','binary','modelRoots','sandboxImage','maxDownloadGiB','maxRunMinutes','contextTokens','benchmarkMode','fitPolicy','discoveryRepos','discoveryPages','localOnly','allowDownloads','allowMissingTemperature','researchMode','researchKnobs','maxResearchConfigs','promotionMode','promotionCases','promotionMinStrict','promotionMinCorrectPerMinute','maxJobMinutes']);
           if(Object.keys(data).some(k=>!allowed.has(k)))return sendJson(reply,400,{error:'Unsupported preference'});
           return sendJson(reply,200,await configureAutomation({home:dir,updates:data}));
         }

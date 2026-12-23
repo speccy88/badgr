@@ -1,0 +1,112 @@
+// Bounded native launch-configuration research. No raw command strings, installs, or offload.
+import {stableHash} from './store.js';
+import {evaluateFitPolicy} from './fit-policy.js';
+import {buildLaunchArgs,supportedLaunchKnobs} from './runtime.js';
+const GIB=2**30,HASH=/^[a-f0-9]{64}$/i;
+export const RESEARCH_MODES=Object.freeze(['off','balanced']);
+export const RESEARCH_KNOBS=Object.freeze(['all','cache','flash','batch']);
+export function baseLaunchConfig(runtime,settings){
+ return {gpuLayers:runtime==='llama.cpp-cpu'?0:settings.fitPolicy==='maximum-capacity'?10000:99};
+}
+function advertisedValue(help,flag,value){
+ // Match the installed flag's own help block, including wrapping, until the next option.
+ const lines=String(help??'').split(/\r?\n/);
+ const escape=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ const target=new RegExp('(?:^|[\\s,])'+escape(flag)+'(?=[\\s,=]|$)');
+ const token=new RegExp('(?:^|[^A-Za-z0-9_])'+escape(value)+'(?=$|[^A-Za-z0-9_])','i');
+ for(let i=0;i<lines.length;i++){
+  if(!target.test(lines[i]))continue;
+  const block=[lines[i]];
+  for(let j=i+1;j<Math.min(lines.length,i+12);j++){
+   if(/^\s*-{1,2}[A-Za-z]/.test(lines[j]))break;
+   block.push(lines[j]);
+  }
+  if(token.test(block.join(' ')))return true;
+ }
+ return false;
+}
+/** Exact backend argument identity. Engine + version + selected binary + native
+ * settings recorded separately; same workload scope remains available for matched comparison. */
+export function configurationScope(baseScope,{engineId='llama.cpp',binary,version,fitPolicy,configuration}={}){
+ return stableHash({schema:'configuration-research-v1',baseScope,engineId,binary:binary??null,version:version??null,fitPolicy:fitPolicy??null,launchConfig:configuration?.launchConfig??{}});
+}
+export function researchArtifactKey(scope,sha){if(!HASH.test(sha??''))throw Error('Immutable artifact SHA-256 required');return stableHash({scope,sha:sha.toLowerCase()});}
+export function planConfigurations({model,hardware,runtime,help='',settings,baseConfig=baseLaunchConfig(runtime,settings)}={}){
+ if(!settings||typeof settings!=='object')throw Error('Research settings required');
+ const mode=settings.researchMode??'off',knobs=settings.researchKnobs??'all',max=settings.maxResearchConfigs??4;
+ if(!RESEARCH_MODES.includes(mode)||!RESEARCH_KNOBS.includes(knobs)||!Number.isInteger(max)||max<1||max>6)throw Error('Invalid bounded configuration research settings');
+ const baseline={id:'baseline',label:'Baseline',baseline:true,launchConfig:{...baseConfig},changes:[]};
+ const plans=[baseline];
+ const knownVersion=typeof hardware?.runtimes?.[runtime]?.version==='string'&&hardware.runtimes[runtime].version.trim().length>0;
+ const available=new Set(supportedLaunchKnobs('llama.cpp',String(help??'')));
+ const add=(id,label,changes)=>{const launchConfig={...baseConfig,...changes};try{buildLaunchArgs('llama.cpp',help,launchConfig);}catch{return;}if(plans.some(p=>stableHash(p.launchConfig)===stableHash(launchConfig)))return;plans.push({id,label,baseline:false,launchConfig,changes:Object.keys(changes)});};
+ if(mode==='balanced'&&knownVersion&&help&&runtime?.startsWith('llama.cpp-')){
+  const flash=available.has('flashAttention')&&runtime!=='llama.cpp-cpu';
+  const canKV=q=>available.has('cacheTypeK')&&available.has('cacheTypeV')&&advertisedValue(help,'--cache-type-k',q)&&advertisedValue(help,'--cache-type-v',q);
+  if(knobs==='all'||knobs==='flash'){if(flash)add('flash-on','Flash attention enabled',{flashAttention:'on'});}
+  if(knobs==='all'||knobs==='cache'){
+   // Quantized V cache support varies; only consider explicitly advertised native
+   // cache types plus flash-attention on. Actual launch + watchdog decides.
+   if(flash&&canKV('q8_0'))add('kv-q8','Q8_0 K/V cache + flash attention',{cacheTypeK:'q8_0',cacheTypeV:'q8_0',flashAttention:'on'});
+   if(flash&&canKV('q4_0'))add('kv-q4','Q4_0 K/V cache + flash attention',{cacheTypeK:'q4_0',cacheTypeV:'q4_0',flashAttention:'on'});
+  }
+  if(knobs==='all'||knobs==='batch'){
+   if(available.has('batchSize')&&available.has('microbatchSize')){
+    add('batch-256-128','Batch 256 / microbatch 128',{batchSize:256,microbatchSize:128});
+    add('batch-512-256','Batch 512 / microbatch 256',{batchSize:512,microbatchSize:256});
+   }
+  }
+  // In balanced mode interleave optimizer families rather than spend all trials on KV.
+  if(knobs==='all')plans.sort((a,b)=>['baseline','kv-q8','batch-256-128','flash-on','kv-q4','batch-512-256'].indexOf(a.id)-['baseline','kv-q8','batch-256-128','flash-on','kv-q4','batch-512-256'].indexOf(b.id));
+ }
+ return plans.slice(0,mode==='off'?1:max).map(plan=>{
+  const c=plan.launchConfig;
+  const fit=evaluateFitPolicy(model,hardware,{runtime,contextTokens:settings.contextTokens,fitPolicy:settings.fitPolicy,maxMemoryBytes:Math.floor(settings.maxMemoryGiB*GIB),cacheTypeK:c.cacheTypeK??'f16',cacheTypeV:c.cacheTypeV??'f16',microbatch:c.microbatchSize??512});
+  return {...plan,fit,eligible:fit.allowed,reason:fit.allowed?null:fit.reason};
+ });
+}
+function legacyBaselineMatch(entry,configuration,store,settings,runtime){
+ if(!entry||entry.status!=='completed'||!configuration.baseline)return false;
+ // Old state keys predate explicit configuration identity. Reuse a verified
+ // baseline only if the linked archive actually records the same launch settings.
+ if(!store?.get||!entry.archiveIds?.length)return false;
+ const observed=entry.archiveIds.map(id=>store.get(id)).find(r=>['agent','performance'].includes(r?.kind)&&r.payload.kind==='run'&&r.payload.profileConfig?.launchConfig);
+ const actual=observed?.payload.profileConfig?.launchConfig;
+ if(!actual)return false;
+ const expected={...configuration.launchConfig,contextTokens:settings.contextTokens};
+ if(stableHash(actual)!==stableHash(expected))return false;
+ const actualKind=observed.payload.profileConfig.runtimeKind??observed.payload.runtimeKind;
+ return actualKind===runtime;
+}
+/** For an immutable artifact, completed attempts are never retried. Research also
+ * avoids failed identical configuration work automatically; explicitly interrupted
+ * manual resume is still independently checked at acquisition by automation. */
+export function selectConfiguration({configurations,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,manual=false,force=false}={}){
+ if(!Array.isArray(configurations))return null;
+ const options=configurations.filter(c=>c.eligible);
+ const research=settings.researchMode==='balanced';
+ for(const configuration of options){
+  const scope=research?configurationScope(baseScope,{binary:settings.binary,version:hardware?.runtimes?.[runtime]?.version??null,fitPolicy:settings.fitPolicy,configuration}):baseScope;
+  if(!HASH.test(artifactSha??''))return {configuration,scope,key:null};
+  const key=researchArtifactKey(scope,artifactSha);
+  const entry=attempts[key];
+  if(entry?.status==='completed'||store?.findCompletedAutomation?.(key))continue;
+  if(research&&configuration.baseline&&legacyBaselineMatch(attempts[researchArtifactKey(baseScope,artifactSha)],configuration,store,settings,runtime))continue;
+  if(research&&entry&&!(manual&&force&&entry.status==='failed'&&/cancel|timeout|interrupt|network|stream|transient/i.test(entry.reason??'')))continue;
+  return {configuration,scope,key};
+ }
+ return null;
+}
+/** Same quick workload/hardware/context scope; compare quality first, speed second.
+ * No held-out/historical suite mixing or ranking unobserved outcomes. */
+export function bestResearchResult(attempts,baseScope,benchmarkMode){
+ const rows=Object.values(attempts).filter(a=>a.status==='completed'&&(a.workloadScope===baseScope||a.scope===baseScope)&&(a.benchmarkMode??'agent')===benchmarkMode);
+ return rows.filter(a=>benchmarkMode==='inference'?a.comparable===true&&Number.isFinite(a.generationTokensPerSecond):Number.isFinite(a.strictSuccessRate)&&Number.isFinite(a.correctTasksPerMinute))
+  .sort((a,b)=>benchmarkMode==='inference'?b.generationTokensPerSecond-a.generationTokensPerSecond||String(a.id).localeCompare(String(b.id)):b.strictSuccessRate-a.strictSuccessRate||b.correctTasksPerMinute-a.correctTasksPerMinute||String(a.id).localeCompare(String(b.id)))[0]??null;
+}
+export function bestHeldoutResearchResult(attempts,baseScope){
+ const rows=Object.values(attempts).filter(a=>a.status==='completed'&&(a.workloadScope===baseScope||a.scope===baseScope)&&a.heldout?.comparable===true&&Number.isFinite(a.heldout.strictSuccessRate)&&Number.isFinite(a.heldout.correctTasksPerMinute));
+ const groups=new Map();
+ for(const a of rows){const key=a.heldout.workloadId;if(!key)continue;const g=groups.get(key)??[];g.push(a);groups.set(key,g);}
+ return [...groups.entries()].map(([workloadId,values])=>({workloadId,matchedCases:values[0].heldout.measured,candidates:values.length,comparative:values.length>1,best:values.sort((a,b)=>b.heldout.strictSuccessRate-a.heldout.strictSuccessRate||b.heldout.correctTasksPerMinute-a.heldout.correctTasksPerMinute||String(a.id).localeCompare(String(b.id)))[0]}));
+}

@@ -13,10 +13,11 @@ import {evaluateFitPolicy,FIT_POLICIES} from './fit-policy.js';
 import {downloadHfGguf} from './hf-download.js';
 import {runScheduledWorkflow} from './scheduled-workflow.js';
 import {PodmanSandbox,redact} from './agent.js';
+import {RESEARCH_MODES,RESEARCH_KNOBS,baseLaunchConfig,planConfigurations,selectConfiguration,configurationScope,researchArtifactKey,bestResearchResult,bestHeldoutResearchResult} from './config-research.js';
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,promotionMode:'off',promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -26,9 +27,12 @@ function read(file,otherwise,max=64*1024*1024){
 function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
  for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
- for(const [k,min,max,int] of [['intervalHours',.25,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,6,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
  if(!['off','ngram-cache','ngram-dynamic'].includes(p.ssdMode)||typeof p.ssdCachePath!=='string'||p.ssdCachePath.length>4096||(p.ssdCachePath&&!path.isAbsolute(p.ssdCachePath)))throw Error('Invalid SSD cache settings');
  if(p.ssdMode==='ngram-cache'&&!p.ssdCachePath)throw Error('SSD cache requires an explicitly selected existing local cache file');
+ if(!RESEARCH_MODES.includes(p.researchMode)||!RESEARCH_KNOBS.includes(p.researchKnobs)||!['off','heldout'].includes(p.promotionMode))throw Error('Invalid research or promotion preference');
+ if(p.researchMode==='balanced'&&p.ssdMode!=='off')throw Error('Configuration research requires SSD optimization off; benchmark each decoding strategy separately');
+ if(p.promotionMode==='heldout'&&p.benchmarkMode!=='agent')throw Error('Held-out promotion requires agent benchmark mode');
  if(!FIT_POLICIES.includes(p.fitPolicy))throw Error('Invalid fit policy');
  if(p.minModelGiB>p.maxModelGiB)throw Error('Minimum model size exceeds maximum');
  if(!['agent','inference'].includes(p.benchmarkMode)||!['manual','automatic'].includes(p.mode)||!RETENTION.includes(p.retention)||!RUNTIMES.includes(p.runtime))throw Error('Invalid mode, retention or runtime');
@@ -142,7 +146,7 @@ export function getAutomationStatus({home,store,now=Date.now}){
  const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
  const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
   const p=r.payload;
-  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
  })??[];
  return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,archives};
 }
@@ -189,7 +193,10 @@ function resultSummary(store,result){
  const agent=ids.map(id=>store.get(id)).find(r=>r?.kind==='agent'&&r.payload.level==='quick'&&r.payload.kind==='run');
  const perf=ids.map(id=>store.get(id)).find(r=>r?.kind==='performance'&&r.payload.kind==='run');
  const summary=agent?.payload.summary,mode=row?.payload.benchmarkMode??'agent';
- return {benchmarkMode:mode,...(row?.payload.memorySafety?{memorySafety:row.payload.memorySafety}:{}),...(row?.payload.optimizationEvidence?{optimizationEvidence:row.payload.optimizationEvidence}:{}),generationTokensPerSecond:perf?.payload.summary?.generationTokensPerSecond?.median??null,comparable:mode==='inference'?perf?.payload.comparable===true:null,qualityEvaluated:mode==='agent',archiveIds:[...(row?[row.id]:[]),...ids],strictSuccessRate:summary?.strictSuccessRate??null,correctTasksPerMinute:summary?.correctTasksPerMinute??null,measured:mode==='inference'?perf?.payload.summary?.completed??null:summary?.measured??null};
+ const held=ids.map(id=>store.get(id)).find(r=>r?.kind==='agent'&&r.payload.kind==='run'&&['standard-heldout','standard-heldout-screening'].includes(r.payload.level));
+ const hp=held?.payload,hs=hp?.summary;
+ const heldout=hp?{level:hp.level,requestedCases:hp.requestedCases,measured:hs?.measured??null,strictSuccessRate:hs?.strictSuccessRate??null,correctTasksPerMinute:hs?.correctTasksPerMinute??null,comparable:Boolean(hp.requestedCases>0&&hp.completedCases===hp.requestedCases&&hs?.measured===hp.requestedCases&&hs?.attempted===hp.requestedCases&&!hs.infrastructureFailures&&!hs.disabled&&!hs.cancelled&&Array.isArray(hp.caseIds)&&hp.caseIds.length===hp.requestedCases),workloadId:stableHash({suite:'badgr.synthetic.v1',level:hp.level,caseIds:hp.caseIds,budget:hp.profileConfig?.budget,seed:hp.profileConfig?.seed,framework:hp.framework??'reference',frameworkVersion:hp.frameworkVersion??null}),archiveId:held.id}:null;
+ return {benchmarkMode:mode,heldout,...(row?.payload.memorySafety?{memorySafety:row.payload.memorySafety}:{}),...(row?.payload.optimizationEvidence?{optimizationEvidence:row.payload.optimizationEvidence}:{}),generationTokensPerSecond:perf?.payload.summary?.generationTokensPerSecond?.median??null,comparable:mode==='inference'?perf?.payload.comparable===true:null,qualityEvaluated:mode==='agent',archiveIds:[...(row?[row.id]:[]),...ids],strictSuccessRate:summary?.strictSuccessRate??null,correctTasksPerMinute:summary?.correctTasksPerMinute??null,measured:mode==='inference'?perf?.payload.summary?.completed??null:summary?.measured??null};
 }
 function bestFor(s,scope){
  const candidates=Object.values(s.attempts).filter(a=>a.status==='completed'&&a.scope===scope);
@@ -218,7 +225,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   const deadline=AbortSignal.any([AbortSignal.timeout(p.maxRunMinutes*60000),...(signal?[signal]:[])]);
   const started=now(),save=()=>atomicPrivateJson(stateFile(home),s);
   if(!dryRun){s.lastStartedAt=base.startedAt;s.nextDueAt=new Date(started+Math.min(p.intervalHours,1)*HOUR).toISOString();save();}
-  let failed=false,previewed=null,downloaded=0,dispatched=0,acquisitions=0;
+  let failed=false,previewed=null,downloaded=0,dispatched=0,acquisitions=0,researchHelp=null;
   try{
    previewed=await preview({home,store,refresh:!manual||!store.list({kind:'catalog',limit:100}).some(r=>r.payload.automationCatalog===true),signal:deadline,persist:!dryRun,deps,settings:p,state:s});
    base.catalogId=previewed.catalogId;
@@ -227,7 +234,28 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    if(manual&&!candidates.length)throw Error('Model is not in the current discovered catalog; refresh discovery');
    if(!previewed.runtime&&candidates.length)throw Error('No installed supported llama-server runtime detected');
    if(previewed.errors.length)failed=true;
-   const selected=candidates.filter(c=>c.eligible);
+   const research=p.researchMode==='balanced';
+   // Preview integration supplies configurations using one installed-help probe;
+   // fallback here keeps low-level callers safe and independently testable.
+   if(research&&candidates.some(c=>c.eligible&&!Array.isArray(c.configurations))){
+    try{const probe=deps.researchHelp??(async()=>{const {inspectExecutable}=await import('./runtime.js');return inspectExecutable(p.binary);});researchHelp=await probe();}catch{researchHelp='';}
+   }
+   const configFor=c=>Array.isArray(c.configurations)&&c.configurations.length?c.configurations:research?planConfigurations({model:c.variant,hardware:previewed.hardware,runtime:previewed.runtime,help:researchHelp??'',settings:p}):[{id:'baseline',label:'Baseline',baseline:true,launchConfig:baseLaunchConfig(previewed.runtime,p),eligible:c.eligible,fit:c.fit}];
+   const choose=(c,sha,{allowManual=true}={})=>{
+    const configurations=configFor(c);
+    if(research&&sha){
+     for(const cfg of configurations.filter(x=>x.eligible)){
+      const scope=configurationScope(previewed.scope,{binary:p.binary,version:previewed.hardware.runtimes?.[previewed.runtime]?.version,fitPolicy:p.fitPolicy,configuration:cfg});
+      const key=researchArtifactKey(scope,sha),archived=archiveCompletion(store,key);
+      if(archived&&s.attempts[key]?.status!=='completed'){s.attempts[key]={id:c.id,model:c.model,scope,workloadScope:previewed.scope,configuration:cfg,sha256:sha,status:'completed',...resultSummary(store,{resultId:archived.id})};save();}
+     }
+    }
+    if(!research){const configuration=configurations[0];return {configuration,scope:previewed.scope,key:sha?artifactKey(previewed.scope,sha):null};}
+    return selectConfiguration({configurations,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,manual:allowManual&&manual,force:allowManual&&force});
+   };
+   const bestCurrent=()=>research?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
+   const selected=candidates.filter(c=>c.eligible&&(manual||!c.selection?.backoffActive||research));
+
    if(!selected.length){base.reason=manual?candidates[0]?.reason:'No new compatible candidates';}
    const needsSandbox=selected.length&&p.benchmarkMode==='agent';
    const image=needsSandbox?await (deps.sandboxChoice??sandboxChoice)(p):null;
@@ -238,18 +266,20 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    if((await fsp.lstat(managed)).isSymbolicLink())throw Error('Managed artifact directory cannot be a symlink');
    for(const c of selected){
     if(deadline.aborted||dispatched>=p.maxCandidates)break;
-    let key=null,fp,file,resumeOverride=false;
+    let key=null,fp,file,resumeOverride=false,choice=null,attemptScope=previewed.scope;
     const result={id:c.id,model:c.model,selection:c.selection,fitPolicy:p.fitPolicy,status:'skipped'};
     try{
      if(c.installed){
       file=await fsp.realpath(c.variant.files[0].path);if(!rootsFor(p,home).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');
       fp=await fingerprint(file,deadline);
      }else{
-      key=artifactKey(previewed.scope,c.sha256);
+      choice=choose(c,c.sha256);
+      if(!choice){result.reason='No untested eligible configuration';base.results.push(result);continue;}
+      key=choice.key;attemptScope=choice.scope;result.configuration=choice.configuration;result.workloadScope=previewed.scope;
       const existing=s.attempts[key];
-      const archived=archiveCompletion(store,key),historical=previousComparable(store,previewed.scope,c.sha256,previewed.runtime,p.contextTokens);
+      const archived=archiveCompletion(store,key),historical=research?null:previousComparable(store,attemptScope,c.sha256,previewed.runtime,p.contextTokens);
       if(existing?.status==='completed'||archived||historical){
-       if(existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:c.sha256,status:'completed',...(archived?resultSummary(store,{resultId:archived.id}):{archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute})};
+       if(existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,sha256:c.sha256,status:'completed',...(archived?resultSummary(store,{resultId:archived.id}):{archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute})};
        result.reason='Already tested';base.results.push(result);save();continue;
       }
       if(existing?.retryAt&&Date.parse(existing.retryAt)>now()){
@@ -271,19 +301,21 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       if(!d.reused){s.owned[fp.sha256]={file,...fp,createdAt:nowISO(now)};save();}
      }
      if(fp.size!==c.bytes||c.sha256&&fp.sha256!==c.sha256)throw Error('Catalog file size or SHA changed');
-     key=artifactKey(previewed.scope,fp.sha256);
-     const existing=s.attempts[key],archived=archiveCompletion(store,key),historical=previousComparable(store,previewed.scope,fp.sha256,previewed.runtime,p.contextTokens);
+     choice=choice??choose(c,fp.sha256);
+     if(!choice){result.reason='No untested eligible configuration';base.results.push(result);continue;}
+     key=choice.key??artifactKey(choice.scope,fp.sha256);attemptScope=choice.scope;result.configuration=choice.configuration;result.workloadScope=previewed.scope;
+     const existing=s.attempts[key],archived=archiveCompletion(store,key),historical=research?null:previousComparable(store,attemptScope,fp.sha256,previewed.runtime,p.contextTokens);
      if(existing?.status==='completed'||archived||historical){
-      if(archived&&existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:fp.sha256,status:'completed',...resultSummary(store,{resultId:archived.id})};
-      if(historical&&!archived&&existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:fp.sha256,status:'completed',archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute};
+      if(archived&&existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,sha256:fp.sha256,status:'completed',...resultSummary(store,{resultId:archived.id})};
+      if(historical&&!archived&&existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,sha256:fp.sha256,status:'completed',archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute};
       result.reason='Already tested';base.results.push(result);save();continue;
      }
      if(existing?.retryAt&&Date.parse(existing.retryAt)>now()&&!resumeOverride){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
      const attempt=(existing?.attempt??0)+1;
-     s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
+     s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
      dispatched++;
-     const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started));
-     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp'},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:{gpuLayers:previewed.runtime==='llama.cpp-cpu'?0:p.fitPolicy==='maximum-capacity'?10000:99}}}],benchmark:{contextTokens:p.contextTokens},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:remaining,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}};
+     const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started)),jobBudget=p.maxJobMinutes?Math.min(remaining,p.maxJobMinutes*60000):remaining;
+     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:p.contextTokens},promotion:{enabled:p.promotionMode==='heldout',maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}};
      const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
      const run=w.results?.find(x=>x.status==='completed');
      if(!run){
@@ -295,23 +327,25 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      const metrics=resultSummary(store,run);
      if(!metrics.archiveIds.length||(p.benchmarkMode==='agent'?(!Number.isFinite(metrics.strictSuccessRate)||metrics.measured!==4):metrics.measured!==3))throw Error('Missing complete benchmark archive');
      Object.assign(result,{status:'completed',sha256:fp.sha256,...metrics});
-     s.attempts[key]={...s.attempts[key],...result,scope:previewed.scope,finishedAt:nowISO(now),retryAt:null};
-     s.best=bestFor(s,previewed.scope);save();
+     s.attempts[key]={...s.attempts[key],...result,scope:attemptScope,workloadScope:previewed.scope,finishedAt:nowISO(now),retryAt:null};
+     if(research)s.attempts[key].configurationGroupComplete=!choose(c,fp.sha256,{allowManual:false});
+     s.best=bestCurrent();save();
      if(p.retention==='delete-after-test'||p.retention==='keep-best'&&s.best){
-      const remove=p.retention==='delete-after-test'?[fp.sha256]:Object.keys(s.owned).filter(sha=>sha!==s.best?.sha256&&Object.values(s.attempts).some(a=>a.sha256===sha&&a.scope===previewed.scope&&a.status==='completed'));
+      const completeGroup=sha=>!research||Object.values(s.attempts).some(a=>a.sha256===sha&&a.workloadScope===previewed.scope&&a.configurationGroupComplete===true&&a.status==='completed');
+      const remove=p.retention==='delete-after-test'?(completeGroup(fp.sha256)?[fp.sha256]:[]):Object.keys(s.owned).filter(sha=>sha!==s.best?.sha256&&completeGroup(sha)&&Object.values(s.attempts).some(a=>a.sha256===sha&&(a.scope===previewed.scope||a.workloadScope===previewed.scope)&&a.status==='completed'));
       for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt)continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
      }
     }catch(e){failed=true;result.status='failed';result.reason=e.message;
      if(Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;result.downloadedBytes=e.downloadedBytes;result.resumedBytes=e.resumedBytes??0;result.partialPreserved=e.partialPreserved===true;}
-     if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:previewed.scope,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,finishedAt:nowISO(now),retryAt:new Date(now()+Math.min(p.intervalHours,2**Math.min(attempt,5))*HOUR).toISOString()};save();}}
+     if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,finishedAt:nowISO(now),retryAt:new Date(now()+Math.min(p.intervalHours,2**Math.min(attempt,5))*HOUR).toISOString()};save();}}
     }
     base.results.push(result);
    }
    if(deadline.aborted)failed=true;
   }catch(e){failed=true;base.reason=e.message;}
-  if(previewed)s.best=bestFor(s,previewed.scope);
-  s.failures=failed?Math.min(10,s.failures+1):0;s.lastFinishedAt=nowISO(now);s.nextDueAt=new Date(now()+(failed?Math.min(p.intervalHours,2**Math.min(s.failures,6)):p.intervalHours)*HOUR).toISOString();
-  const result={...base,status:failed?'partial-or-blocked':'completed',runtime:previewed?.runtime??null,benchmarkMode:p.benchmarkMode,finishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,downloadedBytes:downloaded,best:s.best,discoveryErrors:previewed?.errors??[],catalogIncomplete:previewed?.incomplete??false};
+  if(previewed)s.best=p.researchMode==='balanced'?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
+  s.failures=failed?Math.min(10,s.failures+1):0;s.lastFinishedAt=nowISO(now);s.nextDueAt=new Date(now()+(failed?Math.max(.25,Math.min(p.intervalHours,2**Math.min(s.failures,6))):p.intervalHours)*HOUR).toISOString();
+  const result={...base,status:failed?'partial-or-blocked':'completed',runtime:previewed?.runtime??null,benchmarkMode:p.benchmarkMode,finishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,downloadedBytes:downloaded,best:s.best,bestHeldout:previewed?bestHeldoutResearchResult(s.attempts,previewed.scope):[],discoveryErrors:previewed?.errors??[],catalogIncomplete:previewed?.incomplete??false};
   const cycleId=add(store,'plan',{kind:'automation-cycle',...result});s.lastCycleId=cycleId;save();
   return {...result,archiveId:cycleId};
  }finally{release();}

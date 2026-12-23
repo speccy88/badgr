@@ -210,3 +210,42 @@ test('memory and SSD budgets are operator preferences; SSD is opt-in, fingerprin
  writeFileSync(cache,'changed static test cache');
  const changed=await previewAutomation({home,store,refresh:true,deps});assert.notEqual(changed.scope,optim.scope);
 }));
+
+test('balanced research skips an exactly observed legacy baseline and archives distinct held-out workloads',()=>exchange(async(home,store)=>{
+ const root=join(home,'existing');mkdirSync(root);const local=join(root,'a.gguf');writeFileSync(local,buffers.a);
+ configureAutomation({home,updates:{enabled:true,modelRoots:[root],localOnly:true}});
+ const {deps}=fixtureDeps(store,[model('a',buffers.a,local)]);
+ const configs=[];
+ deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
+ deps.execute=async({config})=>{
+  const c=config.candidates[0]; configs.push(c.backend.config);
+  const profileConfig={runtimeKind:c.backend.kind,launchConfig:{...c.backend.config,contextTokens:4096},budget:{context:4096,maxTokens:256,timeoutMs:60000,requestTimeoutMs:30000},seed:42};
+  const agent=envelope('agent',{kind:'run',level:'quick',model:c.modelName,artifactId:'sha256:'+c.sha256,profileConfig,summary:{measured:4,attempted:4,strictSuccessRate:.75,correctTasksPerMinute:2}});
+  store.add(agent);let reportIds=[agent.id];
+  if(config.promotion.enabled){
+   assert.equal(config.promotion.maxStandardCases,8);assert.equal(config.promotion.minQuickSuccess,.75);assert.equal(config.limits.maxJobMs,900000);
+   const h=envelope('agent',{kind:'run',level:'standard-heldout-screening',requestedCases:8,completedCases:8,caseIds:Array.from({length:8},(_,i)=>'case-'+i),profileConfig,summary:{measured:8,attempted:8,strictSuccessRate:.75,correctTasksPerMinute:3}});
+   store.add(h);reportIds.push(h.id);
+  }
+  const result=envelope('plan',{kind:'scheduled-result',benchmarkMode:'agent',automationIdentity:config.automationIdentity,completed:true,reportIds});store.add(result);
+  return {results:[{status:'completed',resultId:result.id}]};
+ };
+ const baseline=await runAutomation({home,store,deps});assert.equal(baseline.results[0].status,'completed');
+ configureAutomation({home,updates:{researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:3,promotionMode:'heldout',promotionCases:8,maxJobMinutes:15}});
+ const r1=await runAutomation({home,store,deps,force:true});assert.equal(r1.results[0].configuration.id,'batch-256-128');
+ const r2=await runAutomation({home,store,deps,force:true});assert.equal(r2.results[0].configuration.id,'batch-512-256');
+ assert.equal(r2.bestHeldout[0].matchedCases,8);assert.equal(r2.bestHeldout[0].candidates,2);
+ assert.equal(r2.bestHeldout[0].comparative,true);
+ await runAutomation({home,store,deps,force:true});assert.equal(configs.length,3);
+ assert.equal(getAutomationStatus({home,store}).completed,3);assert.ok(fs.existsSync(local));
+}));
+
+test('owned model survives unfinished configuration group and is deleted only when the group is exhausted',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:2}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
+ const download=deps.download;deps.download=async(o)=>{const file=join(o.destinationRoot,o.filename);return fs.existsSync(file)?{output:file,downloadedBytes:0,reused:true}:download(o);};
+ const first=await runAutomation({home,store,deps});assert.equal(first.results[0].status,'completed');assert.ok(fs.existsSync(join(home,'managed-models','a.gguf')));
+ const second=await runAutomation({home,store,deps,force:true});assert.equal(second.results[0].status,'completed');assert.ok(!fs.existsSync(join(home,'managed-models','a.gguf')));
+ await runAutomation({home,store,deps,force:true});assert.equal(counters().executions,2);assert.equal(counters().downloads,1);
+}));
