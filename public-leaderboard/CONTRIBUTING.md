@@ -128,3 +128,11 @@ lower observed peak. This does not establish cross-protocol or cross-hardware
 superiority. Only the selected exact matched protocol enables a matched
 metric comparison. Headroom means recorded process ceiling minus observed peak,
 not system free memory. Hardware memory measurement scopes remain distinct.
+
+The Core column preset is the compact default, with hardware, model, runtime,
+coverage, generation speed, TTFT, quick and held-out strict accuracy, and peak
+memory. Speed, Quality, Memory and All metrics presets show supplementary
+columns. A selected primary sort key (and manual secondary key) appears even
+when it is outside the chosen preset. Expanded provenance preserves full
+artifact, runner, configuration and protocol details without repeating them
+in every numeric cell. The Raw observations view remains available.

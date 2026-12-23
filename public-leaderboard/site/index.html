@@ -23,13 +23,15 @@
 <label>Maximum peak (GiB)<input id="max-peak" type="number" min="0" step="0.1" placeholder="Any"></label><label>Maximum ceiling (GiB)<input id="max-limit" type="number" min="0" step="0.1" placeholder="Any"></label>
 <label>Min generation tok/s<input id="min-speed" type="number" min="0" step="1" placeholder="Any"></label><label>Min any measured strict success %<input id="min-quality" type="number" min="0" max="100" step="1" placeholder="Any"></label>
 <label>View<select id="view"><option value="grouped">Measured configurations</option><option value="observations">Raw observations</option></select></label>
-<label>Sort by<select id="sort"></select></label><label>Direction<select id="direction"><option value="desc">Descending ↓</option><option value="asc">Ascending ↑</option></select></label><label>Then by (manual sort)<select id="secondary"></select></label>
+<label>Columns<select id="columns"><option value="core">Core (compact)</option><option value="speed">Speed details</option><option value="quality">Quality details</option><option value="memory">Memory details</option><option value="all">All metrics</option></select></label>
 <button id="reset" class="outline" type="button">Reset filters</button>
+</div>
+<div class="sort-toolbar" aria-label="Ordering controls"><label>Sort by<select id="sort"></select></label><label>Direction<select id="direction"><option value="desc">Descending ↓</option><option value="asc">Ascending ↑</option></select></label><label>Then by (manual sort)<select id="secondary"></select></label>
 </div>
 <div id="match-note" class="notice" role="status">Mixed observations are informatively ordered, not ranked. Select an exact protocol for matched comparisons.</div>
 <div class="section-head result-count"><span id="shown" aria-live="polite">Loading benchmarks…</span><span class="muted">Measured submissions · exact denominators</span></div>
 <div class="table-scroll" tabindex="0" aria-label="Scrollable benchmark results">
-<table><thead><tr id="heads"></tr></thead><tbody id="results"></tbody></table>
+<table id="benchmark-table" class="compact-columns"><thead><tr id="heads"></tr></thead><tbody id="results"></tbody></table>
 </div>
 <div id="empty" class="empty" role="status" hidden></div>
 </section>

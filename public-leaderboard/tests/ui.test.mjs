@@ -18,8 +18,8 @@ class E {
  dispatch(name){this.events[name]?.()}
 }
 async function ui(row){
- const ids=['count-hardware','count-models','count-results','count-submissions','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','heads','reset','match-note','shown','results','empty'];
- const options=['hardware','model','backend','version','quantization','context','suite','workload','protocol','sort','direction','secondary','view'];
+ const ids=['count-hardware','count-models','count-results','count-submissions','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','benchmark-table','heads','reset','match-note','shown','results','empty'];
+ const options=['hardware','model','backend','version','quantization','context','suite','workload','protocol','sort','direction','secondary','view','columns'];
  const map=Object.fromEntries(ids.map(id=>[id,new E(options.includes(id)?'select':'div')]));
  map.sort.append(...['hardware','model','peak','limit','speed','quality','useful'].map(x=>new E('option',x,x)));map.sort.value='hardware';
  const source=await fs.readFile(new URL('../site/app.js',import.meta.url),'utf8');
@@ -30,7 +30,9 @@ async function ui(row){
 }
 const change=(m,id,value)=>{m[id].value=value;m[id].dispatch('input')};
 const text=e=>[e.textContent,...e.children.map(text)].join(' ');
-const cell=(m,row,col)=>m.results.children[row].children[col];
+const keys=['hardware','model','runtime','coverage','speed','prompt','ttft','e2e','quickQuality','quickUseful','heldoutQuality','heldoutUseful','otherQuality','otherUseful','peak','limit','utilization','headroom'];
+const head=(m,key)=>m.heads.children.find(h=>h.attrs['data-key']===(typeof key==='number'?keys[key]:key));
+const cell=(m,row,key)=>m.results.children[row].children[m.heads.children.indexOf(head(m,key))];
 test('one row per contribution combines measured runtime and quick evidence, preserves raw details and resets',async()=>{
  const row=summarizeGuardedArchive(fixture(),args),m=await ui(row);
  assert.equal(m['count-hardware'].textContent,1);assert.equal(m['count-results'].textContent,2);assert.equal(m.results.children.length,1);
@@ -60,10 +62,10 @@ test('all numeric headings can sort in both directions, missing always last, and
  c.contributionId='c'.repeat(64);c.model.repository='example/no-speed';c.results=c.results.filter(r=>r.kind==='agent');
  a.results[0].metrics.generationTokensPerSecond=20;a.results[0].metrics.ttftMs=100;
  const m=await ui([a,b,c].map(valid));assert.equal(m.results.children.length,3);
- const header=(index)=>m.heads.children[index].children[0];
- header(4).dispatch('click');assert.match(text(cell(m,0,1)),new RegExp(a.model.repository));assert.match(text(cell(m,2,1)),/example\/no-speed/);assert.equal(m.heads.children[4].attrs['aria-sort'],'descending');
- header(4).dispatch('click');assert.match(text(cell(m,0,1)),/example\/slow/);assert.match(text(cell(m,2,1)),/example\/no-speed/);assert.equal(m.heads.children[4].attrs['aria-sort'],'ascending');
- header(6).dispatch('click');assert.match(text(cell(m,0,1)),new RegExp(a.model.repository));assert.equal(m.heads.children[6].attrs['aria-sort'],'ascending');
+ const header=(index)=>head(m,index).children[0];
+ header(4).dispatch('click');assert.match(text(cell(m,0,1)),new RegExp(a.model.repository));assert.match(text(cell(m,2,1)),/example\/no-speed/);assert.equal(head(m,4).attrs['aria-sort'],'descending');
+ header(4).dispatch('click');assert.match(text(cell(m,0,1)),/example\/slow/);assert.match(text(cell(m,2,1)),/example\/no-speed/);assert.equal(head(m,4).attrs['aria-sort'],'ascending');
+ header(6).dispatch('click');assert.match(text(cell(m,0,1)),new RegExp(a.model.repository));assert.equal(head(m,6).attrs['aria-sort'],'ascending');
  change(m,'secondary','model');assert.equal(m.secondary.disabled,false);for(const k of ['prompt','e2e','quickQuality','quickUseful','heldoutQuality','heldoutUseful','otherQuality','otherUseful','peak','limit','utilization','headroom','hardware','runtime','model','coverage']){assert.ok(m.sort.children.some(o=>o.value===k));change(m,'sort',k);assert.equal(m.results.children.length,3)}
 });
 test('held-out evidence is separate and not inferred, incompatible repeated metrics show details rather than selecting a value',async()=>{
@@ -71,4 +73,14 @@ test('held-out evidence is separate and not inferred, incompatible repeated metr
  c.contributionId='c'.repeat(64);c.model.repository='example/ambiguous';const second=structuredClone(c.results[0]);second.protocol.seed+=1;second.metrics.generationTokensPerSecond=100;c.results.push(second);
  const m=await ui([a,b,c].map(valid));assert.match(text(cell(m,0,1)),/example\/heldout/);assert.match(text(cell(m,0,10)),/0%/);assert.match(text(cell(m,0,3)),/Held-out/);
  const ambiguous=m.results.children.findIndex(r=>text(r.children[1]).includes('example/ambiguous'));assert.match(text(cell(m,ambiguous,4)),/Multiple protocols/);assert.match(text(cell(m,ambiguous,3)),/Runtime ×2/);
+});
+
+test('core desktop columns compact numeric cells; presets and hidden sort keys are always accessible',async()=>{
+ const row=summarizeGuardedArchive(fixture(),args),m=await ui(row);assert.equal(m.columns.value,'core');assert.equal(m.heads.children.length,9);
+ for(const k of ['hardware','model','runtime','coverage','speed','ttft','quickQuality','heldoutQuality','peak'])assert.ok(head(m,k));
+ assert.equal(head(m,'prompt'),undefined);assert.ok(!text(cell(m,0,'speed')).includes(row.results[0].protocolSha256.slice(0,12)));
+ change(m,'sort','prompt');assert.ok(head(m,'prompt'));assert.equal(m.heads.children.length,10);change(m,'secondary','limit');assert.ok(head(m,'limit'));
+ change(m,'columns','all');assert.equal(m.heads.children.length,18);assert.equal(m['benchmark-table'].className,'all-columns');
+ change(m,'columns','quality');assert.ok(head(m,'quickUseful'));assert.ok(head(m,'heldoutUseful'));assert.ok(head(m,'prompt'));
+ m.reset.dispatch('click');assert.equal(m.heads.children.length,9);assert.equal(m.columns.value,'core');assert.match(text(cell(m,0,3)),new RegExp(row.model.artifactSha256));
 });
