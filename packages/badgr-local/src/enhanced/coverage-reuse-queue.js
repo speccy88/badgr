@@ -23,7 +23,7 @@ export async function selectCoverageReuse({settings:p,state,store,candidates,sco
    const records=life.reportIds.map(id=>store.get(id)),quick=records.find(r=>r?.payload?.kind==='run'&&r.payload.level==='quick');
    if(!fullyMeasured(quick,4)||!qualifying(quick,p))continue;
    {
-    const heldout=records.find(r=>r?.payload?.kind==='run'&&['standard-heldout','standard-heldout-screening'].includes(r.payload.level));
+    const heldout=records.find(r=>r?.payload?.kind==='run'&&(p.promotionProtocol==='practical-heldout-v2'?r.payload.level==='practical-heldout-v2'&&r.payload.practicalScorecard?.complete===true:['standard-heldout','standard-heldout-screening'].includes(r.payload.level)));
     if(!heldout||(!Number.isInteger(heldout.payload.requestedCases)||heldout.payload.requestedCases<1||heldout.payload.requestedCases>48||(p.promotionMode==='heldout'&&heldout.payload.requestedCases!==p.promotionCases))||!fullyMeasured(heldout,heldout.payload.requestedCases)||!qualifying(heldout,p))continue;
    }
    const baseline=records.find(r=>r?.payload?.kind==='coverage-batch'),m=baseline?.payload?.manifest,cohortId=baseline?.payload?.cohortId;

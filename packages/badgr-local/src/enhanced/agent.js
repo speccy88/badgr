@@ -352,9 +352,10 @@ async function scoreMission({mission,dir,content,trace,sandbox,signal,timeoutMs}
   const snap=await snapshot(dir,paths);
   checks.artifacts=Object.entries(files).every(([name,val])=>snap[name]===val)&&Object.entries(jsonFiles).every(([name,val])=>{try{return isDeepStrictEqual(JSON.parse(snap[name]),val)}catch{return false}});
   checks.preservedTest=expected.preserveTestBody?String(snap[expected.preserveTestBody.path]??'').includes(expected.preserveTestBody.marker+expected.preserveTestBody.tail):true;
-  const statePaths=dir&&((expected.forbidNewFiles)||(expected.forbiddenFiles?.length))?Object.keys(await readState(dir)):[];
+  const statePaths=dir&&((expected.forbidNewFiles)||(expected.forbiddenFiles?.length)||expected.allowedFiles)?Object.keys(await readState(dir)):[];
   checks.noForbiddenFiles=!(expected.forbiddenFiles??[]).some(p=>statePaths.includes(p));
   checks.noNewFiles=!expected.forbidNewFiles||statePaths.every(p=>Object.hasOwn(mission.fixture??{},p));
+  if(expected.allowedFiles)checks.allowedFiles=isDeepStrictEqual([...statePaths].sort(),[...expected.allowedFiles].sort());
   checks.hiddenTests=true;
   if(expected.python){
     const src=await snapshot(dir,expected.python.paths);
@@ -387,7 +388,7 @@ async function scoreMission({mission,dir,content,trace,sandbox,signal,timeoutMs}
   });
   checks.recovery=!expected.requireRecovery||events.some((e,i)=>!e.ok&&events.slice(i+1).some(f=>f.ok&&e.name===f.name));
   const artifactPrimary=Object.keys(expected.files??{}).length||Object.keys(jsonFiles).length||expected.python;
-  const functional=(artifactPrimary?checks.artifacts&&checks.hiddenTests:expected.final?checks.final:checks.outputMarkers&&checks.requiredTools&&checks.recovery)&&checks.preservedTest&&checks.noForbiddenFiles&&checks.noNewFiles&&checks.artifacts;
+  const functional=(artifactPrimary?checks.artifacts&&checks.hiddenTests:expected.final?checks.final:checks.outputMarkers&&checks.requiredTools&&checks.recovery)&&checks.preservedTest&&checks.noForbiddenFiles&&checks.noNewFiles&&checks.allowedFiles!==false&&checks.artifacts;
   return {strictSuccess:!!functional&&Object.values(checks).every(Boolean),functionalSuccess:!!functional,checks};
 }
 export function createOpenAIAdapter({baseUrl='http://127.0.0.1:8080/v1',model,apiKey,allowRemote=false,extensions={}}={}){
@@ -499,7 +500,7 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
     status=signal?.aborted?'cancelled':missionSignal.aborted||/timed out|Mission timeout/i.test(e.message)?'timeout':e instanceof BenchmarkBudgetError?'budget_exceeded':e instanceof ModelProtocolError?'model_protocol_failure':'infrastructure_failure';
   }finally{if(dir)try{await sandbox.cleanup(dir)}catch(e){status='infrastructure_failure';error='Cleanup failed: '+e.message;score.strictSuccess=false;score.functionalSuccess=false;}}
   stats.tokensReported=stats.iterations>0&&stats.usageTurns===stats.iterations;
-  return redact({id:mission.id,version:mission.version,category:mission.category,mode:mission.mode,seed,budget,model:adapter.model??null,adapter:adapter.kind??'custom',framework:framework?.id??'reference',frameworkVersion:framework?.version??null,isolation,status,error: error??null,...score,stats,finishReason,content,trace,failureDiagnostic:diagnoseFailure({mission,result:{...score,status,stats,finishReason,content,trace}}),elapsedSeconds:(performance.now()-start)/1000,fixtureHash:createHash('sha256').update(JSON.stringify(mission.fixture??{})).digest('hex'),...(prior.length?{priorMessagesHash:createHash('sha256').update(JSON.stringify(prior)).digest('hex')}: {})});
+  return redact({id:mission.id,version:mission.version,category:mission.category,mode:mission.mode,seed,budget,model:adapter.model??null,adapter:adapter.kind??'custom',framework:framework?.id??'reference',frameworkVersion:framework?.version??null,isolation,status,error: error??null,...score,stats,finishReason,content,trace,failureDiagnostic:diagnoseFailure({mission,result:{...score,status,stats,finishReason,content,trace}}),elapsedSeconds:(performance.now()-start)/1000,caseHash:createHash('sha256').update(JSON.stringify(mission)).digest('hex'),fixtureHash:createHash('sha256').update(JSON.stringify(mission.fixture??{})).digest('hex'),...(prior.length?{priorMessagesHash:createHash('sha256').update(JSON.stringify(prior)).digest('hex')}: {})});
 }
 export function summarize(results) {
  const measured=results.filter(r=>!['infrastructure_failure','cancelled','disabled'].includes(r.status));

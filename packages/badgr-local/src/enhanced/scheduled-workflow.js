@@ -1,3 +1,5 @@
+import {practicalPlan,summarizePractical} from './practical-quality.js';
+import {PRACTICAL_PROTOCOL} from './fixtures/practical-holdout.js';
 import {finalizeCoverageBatch} from './coverage-finalization.js';
 import {collectCoverageIdentity,runCoverageBatch,recoverCoverage,COVERAGE_PROTOCOL} from './coverage-resume.js';
 import {runProfessionalStudy,selectProfessionalCases,PROFESSIONAL_PROTOCOL} from './professional-work.js';
@@ -71,6 +73,9 @@ function studySettings(value,contextTokens){
 }
 function settings(config){
  const l=config.limits??{},p=config.promotion??{},b=config.benchmark??{},j=config.aiJudge??{},z=config.stabilization??{},d=config.domainStudy??{};
+ const promotionProtocol=p.protocol??'badgr.synthetic.v1';
+ if(!['badgr.synthetic.v1',PRACTICAL_PROTOCOL].includes(promotionProtocol))throw Error('Unknown promotion protocol');
+ if(promotionProtocol===PRACTICAL_PROTOCOL&&![6,12].includes(p.maxStandardCases??12))throw Error('Practical holdout requires 6 or 12 cases');
  const domainTier=d.tier??"screen";if(!["screen","professional"].includes(domainTier))throw Error("Invalid domain tier");
  const professional=domainTier==="professional",domainCases=integer(d.maxCases,professional?24:27,professional?8:9,professional?24:27,"domainStudy.maxCases");if(domainCases%(professional?8:9))throw Error("Invalid balanced domain case cap");
  const stableMs=integer(z.stableMs,10000,1000,30000,'stableMs'),maxWaitMs=integer(z.maxWaitMs,60000,stableMs,180000,'maxWaitMs'),intervalMs=integer(z.intervalMs,1000,100,stableMs,'stabilizationIntervalMs');
@@ -95,7 +100,7 @@ function settings(config){
   taskTimeoutMs:integer(b.taskTimeoutMs,60000,1000,240000,'taskTimeoutMs'),
   requestTimeoutMs:integer(b.requestTimeoutMs,30000,1000,120000,'requestTimeoutMs'),
   // No success-only denominator: all attempted cases required and scored. No default promotion.
-  promote:p.enabled===true, minQuickSuccess:number(p.minQuickSuccess,.75,0,1,'minQuickSuccess'),
+  promotionProtocol,promote:p.enabled===true, minQuickSuccess:number(p.minQuickSuccess,.75,0,1,'minQuickSuccess'),
   minQuickCorrectPerMinute:number(p.minQuickCorrectPerMinute,1,0,10000,'minQuickCorrectPerMinute'),
   maxStandardCases:integer(p.maxStandardCases,12,1,48,'maxStandardCases'),
   minRemainingMs:integer(p.minRemainingMs,60000,1000,3600000,'minRemainingMs'),
@@ -388,13 +393,14 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     return {completed};
    }
    const quickCases=buildCases('quick',s.seed);
-   const runAgent=async(level,cases)=>{
+   const runAgent=async(level,cases,caseBudget=budget)=>{
     const agentRunId=randomUUID();
-    const result=await suite({level,cases,adapter,sandbox:p.sandbox,signal:watchdog.signal,budget,
+    const result=await suite({level,cases,adapter,sandbox:p.sandbox,signal:watchdog.signal,budget:caseBudget,
       onResult:trial=>record('agent',{kind:'trial',runId:agentRunId,level,trial})});
     const {results,...rest}=result;
-    const domainScorecard=summarizeDomainScorecard({scope:"legacy-partial",cases,results,budget});
-    const recordId=record('agent',{...rest,domainScorecard,kind:'run',runId:agentRunId,runtimeKind:c.backend.kind,profileConfig,requestedCases:cases.length,completedCases:results.length,caseIds:cases.map(x=>x.id)});
+    const domainScorecard=summarizeDomainScorecard({scope:"legacy-partial",cases,results,budget:caseBudget});
+    const practicalScorecard=level===PRACTICAL_PROTOCOL?summarizePractical({results,cap:cases.length,budget:caseBudget}):null;
+    const recordId=record('agent',{...rest,domainScorecard,...(practicalScorecard?{practicalScorecard}:{}),kind:'run',runId:agentRunId,runtimeKind:c.backend.kind,profileConfig:practicalScorecard?{...profileConfig,budget:caseBudget,seed:cases[0].seed}:profileConfig,requestedCases:cases.length,completedCases:results.length,caseIds:cases.map(x=>x.id)});
     reportIds.push(recordId);return result;
    };
    stage='quick';
@@ -403,14 +409,15 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    let promotion='not-requested';
    if(s.promote){
     if(!eligible(quick,'quick',quickCases.length,s))promotion='quick-screening-threshold-not-met';
-    else if(maxRunMs-(now()-start)<s.minRemainingMs)promotion='insufficient-time-budget';
+    else if(maxRunMs-(now()-start)<Math.max(s.minRemainingMs,s.promotionProtocol===PRACTICAL_PROTOCOL?s.maxStandardCases*s.taskTimeoutMs+15000:0))promotion='insufficient-time-budget';
     else {
      stage='standard-heldout';
-     const seen=new Set(quickCases.map(x=>x.id)),pool=buildCases('standard',s.seed).filter(x=>!seen.has(x.id)),cases=pool.slice(0,s.maxStandardCases);
+     const practical=s.promotionProtocol===PRACTICAL_PROTOCOL;
+     const seen=new Set(quickCases.map(x=>x.id)),pool=buildCases('standard',s.seed).filter(x=>!seen.has(x.id)),cases=practical?practicalPlan(s.maxStandardCases):pool.slice(0,s.maxStandardCases);
      if(!cases.length)throw Error('No held-out standard cases');
-     const level=cases.length===pool.length?'standard-heldout':'standard-heldout-screening';
-     const standard=await runAgent(level,cases);
-     promotion=standard.results.length===cases.length&&!standard.summary?.infrastructureFailures&&!standard.summary?.disabled&&!standard.summary?.cancelled&&!watchdog.signal.aborted?'completed':'incomplete';
+     const level=practical?PRACTICAL_PROTOCOL:cases.length===pool.length?'standard-heldout':'standard-heldout-screening';
+     const standard=await runAgent(level,cases,practical?{...budget,maxTokens:Math.max(budget.maxTokens,768)}:budget);
+     promotion=(!practical||summarizePractical({results:standard.results,cap:cases.length,budget:{...budget,maxTokens:Math.max(budget.maxTokens,768)}}).complete)&&standard.results.length===cases.length&&!standard.summary?.infrastructureFailures&&!standard.summary?.disabled&&!standard.summary?.cancelled&&!watchdog.signal.aborted?'completed':'incomplete';
     }
    }
    let domainPromotion='not-requested';

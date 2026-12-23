@@ -272,3 +272,20 @@ test('default preflight blocks actual EAGLE3 GGUF header before any backend or s
   assert.equal(result.results.some(x=>x.status==='completed'),false);
  }finally{await clean(f);}
 });
+test('optional practical holdout is independent and exact, with guarded duplicate prevention',async()=>{
+ const {practicalPlan}=await import('../../src/enhanced/practical-quality.js');
+ const {practicalCaseHash}=await import('../../src/enhanced/fixtures/practical-holdout.js');
+ const f=await fixture(),calls=[];
+ const backendFactory=()=>{const b={model:'fixture',kind:'fixture',child:null,load:async()=>{b.child={pid:123,exitCode:null,signalCode:null,kill(){throw Error('unexpected fixture kill')}};return {managed:true}},unload:async()=>{b.child=null;return {ok:true}},generate:async()=>{throw Error('mock suite')}};return b};
+ const suite=async({level,cases,budget,onResult})=>{calls.push(level);const results=cases.map(c=>({id:c.id,version:c.version,category:c.category,mode:c.mode,seed:c.seed,caseHash:practicalCaseHash(c),budget:{...c.budget,...budget},strictSuccess:true,status:'completed',elapsedSeconds:3,isolation:c.mode==='agent'?{verified:true,adapter:'test-double'}:null}));for(const r of results)await onResult(r);return {level,results,summary:{measured:results.length,attempted:results.length,strictSuccessRate:1,correctTasksPerMinute:20,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}}};
+ try{
+  const config={...f.config,limits:{...f.config.limits,maxJobMs:90000,maxRuntimeMs:100000},promotion:{enabled:true,protocol:'practical-heldout-v2',maxStandardCases:6,minRemainingMs:1000}};
+  const args={config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory,perf:async()=>({summary:{infrastructureFailures:0},trials:[]}),suite};
+  const r=await runScheduledWorkflow(args);
+  assert.equal(r.results[0].status,'completed');
+  assert.deepEqual(calls,['quick','practical-heldout-v2']);
+  const h=f.store.list().find(x=>x.payload.kind==='run'&&x.payload.level==='practical-heldout-v2').payload;
+  assert.deepEqual(h.caseIds,practicalPlan(6).map(c=>c.id));assert.equal(h.practicalScorecard.measured,6);assert.equal(h.practicalScorecard.strictSuccessRate,1);assert(h.practicalScorecard.complete);
+  assert.equal((await runScheduledWorkflow(args)).executed,0);assert.equal(calls.length,2);
+ }finally{await clean(f)}
+});

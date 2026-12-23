@@ -5,7 +5,7 @@ const HASH=/^[a-f0-9]{64}$/i;
 const finite=n=>typeof n==='number'&&Number.isFinite(n);
 const maxHistory=32;
 export function stagedEnabled(p){return p.stagedStudy===true&&p.researchMode==='balanced'&&!['context','taguchi'].includes(p.researchKnobs)&&p.benchmarkMode==='agent';}
-export function queueIdentity({scope,runtime,version,binary,settings}){return stableHash({scope,runtime,version,binary,fitPolicy:settings.fitPolicy,maxMemoryGiB:settings.maxMemoryGiB,maxContextTokens:settings.maxContextTokens,ssdMode:settings.ssdMode,promotionMode:settings.promotionMode,promotionMinStrict:settings.promotionMinStrict,promotionMinCorrectPerMinute:settings.promotionMinCorrectPerMinute,promotionCases:settings.promotionCases});}
+export function queueIdentity({scope,runtime,version,binary,settings}){return stableHash({scope,runtime,version,binary,fitPolicy:settings.fitPolicy,maxMemoryGiB:settings.maxMemoryGiB,maxContextTokens:settings.maxContextTokens,ssdMode:settings.ssdMode,promotionMode:settings.promotionMode,...(settings.promotionProtocol==='practical-heldout-v2'?{promotionProtocol:settings.promotionProtocol}:{}),promotionMinStrict:settings.promotionMinStrict,promotionMinCorrectPerMinute:settings.promotionMinCorrectPerMinute,promotionCases:settings.promotionCases});}
 export function stagedQueue(value){return value?.schema===1&&Array.isArray(value.history)?value:{schema:1,active:null,history:[]};}
 export function protectsArtifact(queue,sha){return queue?.active?.sha256===sha;}
 /** Promotion uses ordinary exact, guarded quality archive, not advisory rank or speed. */
@@ -20,7 +20,7 @@ export function promotionEvidence({attempt,key,scope,settings,store}){
  if(settings.promotionMode==='heldout'){
    const a=attempt.heldout,held=reports.find(r=>r.id===a?.archiveId);
    const s=held?.payload?.summary;
-   if(!a?.comparable||!held||!['standard-heldout','standard-heldout-screening'].includes(held.payload.level)||s?.measured!==settings.promotionCases||s.attempted!==settings.promotionCases||s.strictSuccessRate<settings.promotionMinStrict||s.correctTasksPerMinute<settings.promotionMinCorrectPerMinute||s.infrastructureFailures||s.disabled||s.cancelled)return null;
+   if(!a?.comparable||!held||!(settings.promotionProtocol==='practical-heldout-v2'?held.payload.level==='practical-heldout-v2'&&held.payload.practicalScorecard?.complete===true:['standard-heldout','standard-heldout-screening'].includes(held.payload.level))||s?.measured!==settings.promotionCases||s.attempted!==settings.promotionCases||s.strictSuccessRate<settings.promotionMinStrict||s.correctTasksPerMinute<settings.promotionMinCorrectPerMinute||s.infrastructureFailures||s.disabled||s.cancelled)return null;
  }
  return {lifecycleId:row.id,quickArchiveId:quick.id,heldoutArchiveId:settings.promotionMode==='heldout'?attempt.heldout.archiveId:null,strictSuccessRate:q.strictSuccessRate,correctTasksPerMinute:q.correctTasksPerMinute};
 }
