@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import {fixture,args} from './fixture.mjs';
+import {domainFixture} from './domain-fixture.mjs';
 import {summarizeGuardedArchive} from '../convert.mjs';
 import {validateContribution,protocolDigest,contributionDigest} from '../schema.mjs';
 function valid(row){for(const r of row.results)r.protocolSha256=protocolDigest(r.protocol,row.provenance.badgrCommit);row.contributionId=contributionDigest(row);return validateContribution(row)}
@@ -18,8 +19,8 @@ class E {
  dispatch(name){this.events[name]?.()}
 }
 async function ui(row){
- const ids=['count-hardware','count-models','count-results','count-submissions','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','benchmark-table','heads','reset','match-note','shown','results','empty'];
- const options=['hardware','model','backend','version','quantization','context','suite','workload','protocol','sort','direction','secondary','view','columns'];
+ const ids=['count-hardware','count-models','count-results','count-submissions','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','reset','match-note','shown','results','empty'];
+ const options=['hardware','model','backend','version','quantization','context','suite','workload','protocol','sort','direction','secondary','view','columns','domain','domain-protocol'];
  const map=Object.fromEntries(ids.map(id=>[id,new E(options.includes(id)?'select':'div')]));
  map.sort.append(...['hardware','model','peak','limit','speed','quality','useful'].map(x=>new E('option',x,x)));map.sort.value='hardware';
  const source=await fs.readFile(new URL('../site/app.js',import.meta.url),'utf8');
@@ -83,4 +84,15 @@ test('core desktop columns compact numeric cells; presets and hidden sort keys a
  change(m,'columns','all');assert.equal(m.heads.children.length,18);assert.equal(m['benchmark-table'].className,'all-columns');
  change(m,'columns','quality');assert.ok(head(m,'quickUseful'));assert.ok(head(m,'heldoutUseful'));assert.ok(head(m,'prompt'));
  m.reset.dispatch('click');assert.equal(m.heads.children.length,9);assert.equal(m.columns.value,'core');assert.match(text(cell(m,0,3)),new RegExp(row.model.artifactSha256));
+});
+
+test('domain selector shows dedicated observed metrics, explicit missing coverage and only complete matched row fingerprints',async()=>{
+ const completed=summarizeGuardedArchive(domainFixture(),args),partial=summarizeGuardedArchive(domainFixture({cap:9,completed:5}),args),old=summarizeGuardedArchive(fixture(),args),different=summarizeGuardedArchive(domainFixture(),{...args,badgrCommit:'b'.repeat(40)});
+ const m=await ui([completed,partial,old,different]);assert.equal(m.heads.children.length,9);assert.equal(m.results.children.length,4);
+ change(m,'domain','python_coding');assert.ok(head(m,'domainQuality'));assert.ok(head(m,'domainUseful'));assert.equal(m.results.children.length,4);assert.match(m['match-note'].textContent,/Informative domain ordering/);
+ const exact=m['domain-protocol'].children.filter(x=>x.value);assert.equal(exact.length,2);assert.ok(m.results.children.some(row=>text(row).includes('Not measured')));assert.ok(m.results.children.some(row=>text(row).includes('partial')));
+ change(m,'domain-protocol',exact[0].value);assert.equal(m.results.children.length,1);assert.match(m['match-note'].textContent,/Exact matched complete domain protocol/);
+ change(m,'sort','domainUseful');assert.match(m['match-note'].textContent,/Exact matched complete domain protocol/);
+ change(m,'domain','science');assert.equal(m['domain-protocol'].value,'');assert.equal(m.results.children.length,4);assert.match(m['match-note'].textContent,/Informative domain ordering/);
+ m.reset.dispatch('click');assert.equal(m.heads.children.length,9);assert.equal(m.domain.value,'');assert.ok(m.sort.children.every(o=>o.value!=='domainQuality'));
 });

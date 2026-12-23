@@ -23,6 +23,7 @@
 <label>Maximum peak (GiB)<input id="max-peak" type="number" min="0" step="0.1" placeholder="Any"></label><label>Maximum ceiling (GiB)<input id="max-limit" type="number" min="0" step="0.1" placeholder="Any"></label>
 <label>Min generation tok/s<input id="min-speed" type="number" min="0" step="1" placeholder="Any"></label><label>Min any measured strict success %<input id="min-quality" type="number" min="0" max="100" step="1" placeholder="Any"></label>
 <label>View<select id="view"><option value="grouped">Measured configurations</option><option value="observations">Raw observations</option></select></label>
+<label>Capability domain<select id="domain"></select></label><label>Complete domain protocol<select id="domain-protocol" disabled></select></label>
 <label>Columns<select id="columns"><option value="core">Core (compact)</option><option value="speed">Speed details</option><option value="quality">Quality details</option><option value="memory">Memory details</option><option value="all">All metrics</option></select></label>
 <button id="reset" class="outline" type="button">Reset filters</button>
 </div>

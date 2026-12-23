@@ -2,8 +2,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {parseArgs} from 'node:util';
+import {createRequire} from 'node:module';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {SCHEMA_VERSION,stableHash,contributionDigest,protocolDigest,normalizeDevice,normalizeRuntimeVersion,validateContribution} from './schema.mjs';
+import {SCHEMA_VERSION,stableHash,contributionDigest,protocolDigest,normalizeDevice,normalizeRuntimeVersion,validateContribution,validateDomainScorecard} from './schema.mjs';
 const HASH=/^sha256:([a-f0-9]{64})$/i;
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const n=v=>typeof v==='number'&&Number.isFinite(v)?v:null;
@@ -62,7 +63,54 @@ function performanceResult(p,commit,runtime){
  if(metrics.completed<1||metrics.generationTokensPerSecond===null&&metrics.endToEndOutputTokensPerSecond===null)return null;
  return {kind,protocol,protocolSha256:protocolDigest(protocol,commit),comparable:exact&&metrics.generationTokensPerSecond!==null,metrics};
 }
+const require=createRequire(import.meta.url);
+function domainEvaluator(){
+ try{return {domain:require('../packages/badgr-local/src/enhanced/domain-scorecard.js'),fixtures:require('../packages/badgr-local/src/enhanced/fixtures/suites.js')};}
+ catch{throw Error('Trusted domain evaluator source is unavailable; do not infer domain scores');}
+}
+function domainTrials(p,records,guard,{dedicated=false}={}){
+ assert(typeof p.runId==='string'&&p.runId.length>0&&Array.isArray(p.caseIds)&&p.caseIds.every(x=>typeof x==='string')&&new Set(p.caseIds).size===p.caseIds.length,'Domain case IDs invalid');
+ const linked=records.filter(r=>r.kind==='agent'&&r.payload?.kind==='trial'&&r.payload.runId===p.runId&&r.payload.scheduleRunId===guard.scheduleRunId&&r.payload.artifactId===p.artifactId&&r.payload.scheduled===true);
+ const byCase=new Map(linked.map(r=>[r.payload.trial?.id,r.payload.trial]));
+ const actualIds=dedicated?p.caseIds.slice(0,p.completedCases):p.caseIds;
+ assert(linked.length===actualIds.length&&byCase.size===linked.length&&actualIds.every(id=>byCase.has(id)),'Domain trial archive missing or duplicated');
+ return actualIds.map(id=>byCase.get(id));
+}
+function verifiedDomainScorecard(p,records,guard,{dedicated=false}={}){
+ const source=p.domainScorecard,scope=dedicated?'dedicated':'legacy-partial';
+ assert(source&&source.protocol==='domain-scorecard-v1'&&source.scope===scope&&p.profileConfig?.budget&&p.profileConfig?.seed!==undefined,'Invalid domain study archive');
+ const {domain,fixtures}=domainEvaluator(),trials=domainTrials(p,records,guard,{dedicated}),budget=p.profileConfig.budget;
+ let cases;
+ if(dedicated){
+  assert([9,18,27].includes(p.requestedCases)&&p.completedCases===trials.length&&p.completedCases<=p.requestedCases&&p.caseIds.length===p.requestedCases&&p.profileConfig.seed===domain.DOMAIN_SEED,'Invalid dedicated study count or seed');
+  cases=domain.selectDomainCases(p.requestedCases);
+  assert(p.caseIds.every((id,i)=>id===cases[i]?.id),'Dedicated planned IDs are not the exact requested fixture roster');
+  const promotion=(guard.reportIds??[]).map(id=>records.find(r=>r.id===id)).filter(r=>r?.kind==='plan'&&r.payload?.kind==='scheduled-domain-promotion');
+  const expectedPromotion=source.complete?'completed':source.rows?.some(r=>r.measured>0)?'partial':'not-measured';
+  assert(promotion.length===1&&promotion[0].payload.scheduleRunId===guard.scheduleRunId&&promotion[0].payload.artifactId===guard.artifactId&&promotion[0].payload.protocol===domain.DOMAIN_PROTOCOL&&promotion[0].payload.requestedCases===p.requestedCases&&promotion[0].payload.domainPromotion===expectedPromotion,'Dedicated promotion archive mismatch');
+ }else{
+  const reference=fixtures.buildCases('standard',p.profileConfig.seed),byId=new Map(reference.map(c=>[c.id,c]));
+  assert(trials.length===p.requestedCases&&p.completedCases===trials.length&&p.caseIds.every(id=>byId.has(id)),'Legacy source fixture identity is unavailable');
+  cases=p.caseIds.map(id=>byId.get(id));
+ }
+ const recomputed=domain.summarizeDomainScorecard({cases,results:trials,budget,scope,...(dedicated?{maxCases:p.requestedCases}:{})});
+ assert(stableHash(recomputed)===stableHash(source),'Archived domain scorecard disagrees with independently reconstructed trusted fixtures/trials');
+ // Explicit whitelist: limitations and arbitrary private fields never exported.
+ const card={protocol:recomputed.protocol,scope:recomputed.scope,fingerprint:recomputed.fingerprint,seed:recomputed.seed,rows:recomputed.rows.map(r=>({domain:r.domain,status:r.status,expected:r.expected,requested:r.requested,measured:r.measured,strictSuccesses:r.strictSuccesses,elapsedSeconds:r.elapsedSeconds,strictSuccessRate:r.strictSuccessRate,correctTasksPerMinute:r.correctTasksPerMinute,fingerprint:r.fingerprint,plannedFingerprint:r.plannedFingerprint,observedFingerprint:r.observedFingerprint})),requested:recomputed.requested,expected:recomputed.expected,complete:recomputed.complete};
+ const totals=validateDomainScorecard(card,{dedicated});return {card,totals,cases,trials};
+}
+function dedicatedDomainResult(p,records,guard,commit,runtime){
+ const {card,totals,cases,trials}=verifiedDomainScorecard(p,records,guard,{dedicated:true}),b=p.profileConfig.budget,s=p.summary;
+ assert(b.context===runtime.contextTokens,'Domain benchmark context differs from measured runtime');
+ const observed=trials.filter(t=>!['infrastructure_failure','cancelled','disabled'].includes(t.status));
+ assert(observed.length===totals.measured&&observed.every(t=>typeof t.strictSuccess==='boolean'&&typeof t.functionalSuccess==='boolean'&&Number.isFinite(t.elapsedSeconds)&&t.elapsedSeconds>0),'Dedicated measured trial mismatch');
+ const functional=observed.filter(t=>t.functionalSuccess).length;
+ assert(s&&s.attempted===trials.length&&s.measured===totals.measured&&s.strictSuccesses===totals.strict&&s.functionalSuccesses===functional&&Math.abs(s.elapsedSeconds-totals.elapsed)<1e-6&&observed.filter(t=>t.strictSuccess).length===totals.strict,'Dedicated summary disagrees with measured scorecard');
+ const protocol={version:'badgr-agent-case-v1',suite:'domain-scorecard-v1',caseSetSha256:stableHash(cases.map(c=>[c.id,c.version,c.seed,stableHash(c.fixture??{})])),samples:card.requested,seed:card.seed,contextTokens:runtime.contextTokens,maxTokens:b.maxTokens,timeoutMs:b.timeoutMs,requestTimeoutMs:b.requestTimeoutMs,repetitions:1,warmups:0,framework:p.framework??'reference',frameworkVersion:p.frameworkVersion??null,temperature:null,topP:null,topK:null,thinking:null};
+ return {kind:'agent',protocol,protocolSha256:protocolDigest(protocol,commit),comparable:false,metrics:{measured:totals.measured,strictSuccesses:totals.strict,functionalSuccesses:functional,elapsedSeconds:totals.elapsed},domainScorecard:card};
+}
 function agentResult(p,records,guard,commit,runtime){
+ if(p.level==='domain-scorecard-v1')return dedicatedDomainResult(p,records,guard,commit,runtime);
  const s=p.summary,b=p.profileConfig?.budget;
  assert(s&&s.measured===s.attempted&&s.measured===p.requestedCases&&s.measured===p.completedCases&&s.measured>0&&
   s.infrastructureFailures===0&&s.cancelled===0&&s.disabled===0&&Array.isArray(p.caseIds)&&p.caseIds.length===s.measured&&b,'Incomplete or unmatched agent archive');
@@ -77,7 +125,8 @@ function agentResult(p,records,guard,commit,runtime){
  const kind='agent',protocol={version:'badgr-agent-case-v1',suite:p.level,caseSetSha256:stableHash(trials.map(t=>[t.id,t.version,t.seed,typeof t.fixtureHash==='string'?t.fixtureHash:null])),
   samples:trials.length,seed:p.profileConfig.seed,contextTokens:runtime.contextTokens,maxTokens:b.maxTokens,timeoutMs:b.timeoutMs,requestTimeoutMs:b.requestTimeoutMs,
   repetitions:1,warmups:0,framework:p.framework??'reference',frameworkVersion:p.frameworkVersion??null,temperature:null,topP:null,topK:null,thinking:null};
- return {kind,protocol,protocolSha256:protocolDigest(protocol,commit),comparable:true,metrics:{measured:trials.length,strictSuccesses:strict,functionalSuccesses:functional,elapsedSeconds:elapsed}};
+ const out={kind,protocol,protocolSha256:protocolDigest(protocol,commit),comparable:true,metrics:{measured:trials.length,strictSuccesses:strict,functionalSuccesses:functional,elapsedSeconds:elapsed}};
+ if(Object.hasOwn(p,'domainScorecard'))out.domainScorecard=verifiedDomainScorecard(p,records,guard).card;return out;
 }
 /** Accepts a private enhanced export. Only allowlisted fields flow to output. */
 export function summarizeGuardedArchive(records,{runId,modelRepo,revision,quantization,badgrCommit}){
@@ -86,14 +135,15 @@ export function summarizeGuardedArchive(records,{runId,modelRepo,revision,quanti
  for(const record of records){assert(record?.schema===1&&typeof record.id==='string'&&!seen.has(record.id),'Invalid or duplicate private record ID');seen.add(record.id);}
  const byId=new Map(records.map(r=>[r.id,r]));
  const guardRow=byId.get(runId),guard=guardRow?.payload;
- assert(guardRow?.kind==='plan'&&guard?.kind==='scheduled-result'&&guard.scheduled===true&&guard.completed===true&&Array.isArray(guard.reportIds)&&guard.reportIds.length>0,'Select a completed guarded scheduled-result record');
+ assert(guardRow?.kind==='plan'&&guard?.kind==='scheduled-result'&&guard.scheduled===true&&guard.completed===true&&Array.isArray(guard.reportIds)&&guard.reportIds.length>0&&guard.reportIds.length<=4096,'Select a completed guarded scheduled-result record');
  const artifactSha=HASH.exec(guard.artifactId??'')?.[1]?.toLowerCase();
  assert(artifactSha&&typeof guard.scheduleRunId==='string','Verified artifact identity missing');
  const rows=guard.reportIds.map(id=>byId.get(id)).filter(r=>['performance','agent'].includes(r?.kind)&&r.payload?.kind==='run');
  assert(rows.length>0,'Linked benchmark summaries missing');
  assert(rows.every(r=>r.payload.scheduled===true&&r.payload.scheduleRunId===guard.scheduleRunId&&r.payload.artifactId===guard.artifactId&&r.payload.profileConfig),'Linked benchmark identity mismatch');
- const profile=rows[0].payload.profileConfig,h=guard.hardware??rows[0].payload.hardware,runtime=normalizeRuntime(guard,profile,h);
- assert(rows.every(r=>stableHash(r.payload.profileConfig)===stableHash(profile)&&stableHash(matchedHardware(r.payload.hardware,runtime.backend))===stableHash(matchedHardware(h,runtime.backend))),'Mixed hardware or launch profiles in lifecycle');
+ const baseline=rows.find(r=>r.payload.level!=='domain-scorecard-v1');assert(baseline,'Domain study requires linked baseline lifecycle');const profile=baseline.payload.profileConfig,h=guard.hardware??baseline.payload.hardware,runtime=normalizeRuntime(guard,profile,h);
+ const physical=p=>{const {budget,seed,...remaining}=p;return remaining};
+ assert(rows.every(r=>(r.payload.level==='domain-scorecard-v1'?stableHash(physical(r.payload.profileConfig))===stableHash(physical(profile))&&stableHash(r.payload.profileConfig.budget)===stableHash({...profile.budget,maxTokens:Math.max(profile.budget.maxTokens,768)}):stableHash(r.payload.profileConfig)===stableHash(profile))&&stableHash(matchedHardware(r.payload.hardware,runtime.backend))===stableHash(matchedHardware(h,runtime.backend))),'Mixed hardware or launch profiles in lifecycle');
  const hardware=matchedHardware(h,runtime.backend),memory=guardedMemory(guard,runtime);
  const results=rows.map(r=>r.kind==='performance'?performanceResult(r.payload,badgrCommit,runtime):agentResult(r.payload,records,guard,badgrCommit,runtime)).filter(Boolean);
  const contribution={schemaVersion:SCHEMA_VERSION,contributionId:null,provenance:{badgrCommit,evidence:'completed-guarded-lifecycle',artifactCheck:'sha256-verified-by-workflow',modelMetadata:'operator-declared-public-revision'},

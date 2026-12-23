@@ -136,3 +136,39 @@ columns. A selected primary sort key (and manual secondary key) appears even
 when it is outside the chosen preset. Expanded provenance preserves full
 artifact, runner, configuration and protocol details without repeating them
 in every numeric cell. The Raw observations view remains available.
+
+### Domain capability scorecards
+
+A guarded agent result may include an optional `domainScorecard` aggregate using
+`domain-scorecard-v1`. The contribution schema remains version 1, so existing
+contribution identities are unchanged. The nine fixed domains are Python coding,
+programming, terminal, mathematics, science, offline web, benign engineering,
+functional design and office. Each domain retains expected/requested/measured
+counts, strict successes, elapsed time, strict rate, correct tasks per minute,
+status and limited SHA-256 protocol fingerprints. No case IDs, prompts, answers,
+logs, raw trials, free-text notes or source paths are published.
+
+The converter requires the trusted evaluator bundled with this checkout and
+reconstructs expected fixtures, corroborates archived trials and exact guarded
+lifecycle, verifies dedicated promotion/planned case roster and compares the
+archive's complete scorecard against independently computed aggregates. Its
+dedicated budget must equal the baseline except for the specified output-token
+minimum, and the physical runtime configuration must be identical. If the exact
+fixture version or archive identity cannot be verified, conversion fails instead
+of inferring historical categories. Archived legacy scorecards may appear as
+legacy partial evidence only; a previously published result without a card
+remains unchanged.
+
+The dedicated screen has three fixed task families per domain, with a balanced
+9/18/27-case budget. Unmeasured rows contain null metrics; partial tests are
+explicitly labeled. Overall dedicated aggregates are informational; only fully
+measured dedicated domain rows with identical row-level fingerprint and exact
+runner commit can enter a matched domain comparison. The selector adds compact
+strict-accuracy and correct/min columns, with the full scorecard available under
+coverage. If multiple incompatible scorecards are present, inspect separate raw
+observations rather than averaging them; a single dedicated card takes priority
+over legacy partial evidence without combining results. These small deterministic
+screens do not measure comprehensive expertise, subjective aesthetic quality,
+live web browsing or real-world engineering judgment. Public schema validation
+checks consistency but cannot independently prove another contributor's private
+measurements.

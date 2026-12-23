@@ -1,6 +1,7 @@
 // Public Badgr contribution schema, SPDX-License-Identifier: Apache-2.0
 import {createHash} from 'node:crypto';
 export const SCHEMA_VERSION=1, MAX_FILE_BYTES=64*1024;
+export const DOMAINS=Object.freeze(['python_coding','programming','terminal','mathematics','science','web','engineering','design_functional','office']);
 const SHA=/^[a-f0-9]{64}$/;
 const REV=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const COMMIT=/^[a-f0-9]{40}$/;
@@ -39,7 +40,7 @@ export function normalizeRuntimeVersion(value){
 function validateProtocol(p,kind){
  fields(p,['version','suite','caseSetSha256','samples','seed','contextTokens','maxTokens','timeoutMs','requestTimeoutMs','repetitions','warmups','framework','frameworkVersion','temperature','topP','topK','thinking'],'protocol');
  one(p.version,['automation-inference-v1','runtime-smoke-v1','badgr-agent-case-v1'],'protocol.version');
- one(p.suite,['inference-128','runtime-smoke','quick','standard-heldout','standard-heldout-screening','standard','extended','research'],'protocol.suite');
+ one(p.suite,['inference-128','runtime-smoke','quick','standard-heldout','standard-heldout-screening','standard','extended','research','domain-scorecard-v1'],'protocol.suite');
  str(p.caseSetSha256,SHA,'protocol.caseSetSha256');small(p.samples,'protocol.samples');
  num(p.seed,0,2**32-1,'protocol.seed',{integer:true});small(p.contextTokens,'protocol.contextTokens');small(p.maxTokens,'protocol.maxTokens');
  num(p.timeoutMs,1,86400000,'protocol.timeoutMs',{integer:true,nullable:true});num(p.requestTimeoutMs,1,86400000,'protocol.requestTimeoutMs',{integer:true,nullable:true});
@@ -50,6 +51,30 @@ function validateProtocol(p,kind){
  one(p.thinking,[null,true,false],'protocol.thinking');
  if(kind==='agent'&&(p.version!=='badgr-agent-case-v1'||!p.framework||['inference-128','runtime-smoke'].includes(p.suite)))throw Error('Invalid agent protocol');
  if(kind==='performance'&&(p.framework!==null||p.frameworkVersion!==null||!['inference-128','runtime-smoke'].includes(p.suite)))throw Error('Invalid performance protocol');
+}
+// Optional aggregate-only scorecard. No raw trials, arbitrary descriptions or
+// case IDs are accepted. Existing contribution v1 checksums stay unchanged.
+export function validateDomainScorecard(card,{dedicated=false}={}){
+ fields(card,['protocol','scope','fingerprint','seed','rows','requested','expected','complete'],'domainScorecard');
+ one(card.protocol,['domain-scorecard-v1'],'domain protocol');one(card.scope,[dedicated?'dedicated':'legacy-partial'],'domain scope');str(card.fingerprint,SHA,'domain fingerprint');
+ if(dedicated)one(card.seed,[2718],'domain seed');else one(card.seed,[null],'legacy domain seed');
+ one(card.complete,[true,false],'domain complete');if(!Array.isArray(card.rows)||card.rows.length!==DOMAINS.length)throw Error('Domain rows must include exact nine-domain roster');
+ let expected=0,requested=0,measured=0,strict=0,elapsed=0;
+ for(const [i,r] of card.rows.entries()){
+  fields(r,['domain','status','expected','requested','measured','strictSuccesses','elapsedSeconds','strictSuccessRate','correctTasksPerMinute','fingerprint','plannedFingerprint','observedFingerprint'],'domain row');
+  one(r.domain,[DOMAINS[i]],'domain');one(r.status,['complete','partial','not_measured'],'domain status');
+  num(r.expected,0,dedicated?3:1024,'domain expected',{integer:true});if(dedicated&&r.expected!==3)throw Error('Dedicated domain requires three fixed cases');num(r.requested,0,r.expected,'domain requested',{integer:true});num(r.measured,0,r.requested,'domain measured',{integer:true});
+  for(const k of ['fingerprint','plannedFingerprint','observedFingerprint'])if(r[k]!==null)str(r[k],SHA,'domain '+k);
+  if((r.expected>0)!==(r.plannedFingerprint!==null)||(r.measured>0)!==(r.observedFingerprint!==null))throw Error('Domain fingerprint coverage mismatch');
+  const complete=dedicated&&r.measured===3,expectedStatus=!r.measured?'not_measured':complete?'complete':'partial';
+  if(r.status!==expectedStatus||r.fingerprint!==(complete?r.observedFingerprint:null))throw Error('Domain completeness/fingerprint mismatch');
+  if(r.measured===0){for(const k of ['strictSuccesses','elapsedSeconds','strictSuccessRate','correctTasksPerMinute'])if(r[k]!==null)throw Error('Unmeasured domain must have null metrics');}
+  else{num(r.strictSuccesses,0,r.measured,'domain strict successes',{integer:true});num(r.elapsedSeconds,.000001,86400000,'domain elapsed');num(r.strictSuccessRate,0,1,'domain strict rate');num(r.correctTasksPerMinute,0,1e8,'domain correct/min');if(Math.abs(r.strictSuccessRate-r.strictSuccesses/r.measured)>1e-9||Math.abs(r.correctTasksPerMinute-60*r.strictSuccesses/r.elapsedSeconds)>1e-6)throw Error('Domain metric denominator mismatch');}
+  expected+=r.expected;requested+=r.requested;measured+=r.measured;strict+=r.strictSuccesses??0;elapsed+=r.elapsedSeconds??0;
+ }
+ if(card.expected!==expected||card.requested!==requested||card.complete!==(dedicated&&card.rows.every(r=>r.status==='complete'))||card.fingerprint!==stableHash({protocol:card.protocol,scope:card.scope,rows:card.rows.map(r=>r.plannedFingerprint)}))throw Error('Domain aggregate/fingerprint mismatch');
+ if(dedicated&&(![9,18,27].includes(requested)||!card.rows.every(r=>r.requested===requested/9)))throw Error('Dedicated domain request must cover balanced fixed corpus');
+ return {expected,requested,measured,strict,elapsed};
 }
 export function validateContribution(row,{filename=null}={}){
  fields(row,['schemaVersion','contributionId','provenance','hardware','model','runtime','memory','results'],'contribution');
@@ -84,17 +109,21 @@ export function validateContribution(row,{filename=null}={}){
  if(!Array.isArray(row.results)||row.results.length<1||row.results.length>8)throw Error('Invalid results count');
  const seen=new Set();
  for(const x of row.results){
-  fields(x,['kind','protocol','protocolSha256','comparable','metrics'],'result');
+  fields(x,['kind','protocol','protocolSha256','comparable','metrics',...(Object.hasOwn(x,'domainScorecard')?['domainScorecard']:[])],'result');
   one(x.kind,['performance','agent'],'result.kind');one(x.comparable,[true,false],'result.comparable');validateProtocol(x.protocol,x.kind);
   if(x.protocol.contextTokens!==r.contextTokens||x.protocolSha256!==protocolDigest(x.protocol,row.provenance.badgrCommit))throw Error('Protocol digest/context mismatch');
   if(seen.has(x.protocolSha256))throw Error('Duplicate matched protocol within contribution');seen.add(x.protocolSha256);
   if(x.kind==='agent'){
-   if(!x.comparable)throw Error('Unmatched quality results are not publishable');
+   const dedicated=x.protocol.suite==='domain-scorecard-v1';
+   if(dedicated&&(x.comparable||!x.domainScorecard)||!dedicated&&!x.comparable)throw Error('Unmatched quality results are not publishable');
+   const totals=Object.hasOwn(x,'domainScorecard')?validateDomainScorecard(x.domainScorecard,{dedicated}):null;
    fields(x.metrics,['measured','strictSuccesses','functionalSuccesses','elapsedSeconds'],'agent metrics');
-   num(x.metrics.measured,1,1048576,'measured',{integer:true});for(const k of ['strictSuccesses','functionalSuccesses'])num(x.metrics[k],0,x.metrics.measured,k,{integer:true});
-   if(x.metrics.measured!==x.protocol.samples)throw Error('Quality denominator does not match protocol');
-   num(x.metrics.elapsedSeconds,.001,86400000,'elapsedSeconds');
+   num(x.metrics.measured,dedicated?0:1,1048576,'measured',{integer:true});for(const k of ['strictSuccesses','functionalSuccesses'])num(x.metrics[k],0,x.metrics.measured,k,{integer:true});
+   if(dedicated){if(x.protocol.samples!==totals.requested||x.protocol.seed!==x.domainScorecard.seed||x.metrics.measured!==totals.measured||x.metrics.strictSuccesses!==totals.strict||Math.abs(x.metrics.elapsedSeconds-totals.elapsed)>1e-6)throw Error('Dedicated domain summary disagrees with aggregate');}
+   else if(x.metrics.measured!==x.protocol.samples||totals&&(totals.measured>x.metrics.measured||totals.strict>x.metrics.strictSuccesses||totals.elapsed>x.metrics.elapsedSeconds+1e-6))throw Error('Quality denominator does not match protocol');
+   num(x.metrics.elapsedSeconds,dedicated&&x.metrics.measured===0?0:.000001,86400000,'elapsedSeconds');if(dedicated&&x.metrics.measured===0&&x.metrics.elapsedSeconds!==0)throw Error('Unmeasured scorecard elapsed must be zero');
   }else{
+   if(Object.hasOwn(x,'domainScorecard'))throw Error('Performance results cannot carry domain scorecards');
    fields(x.metrics,['completed','generationTokensPerSecond','promptTokensPerSecond','ttftMs','endToEndOutputTokensPerSecond'],'performance metrics');
    num(x.metrics.completed,1,x.protocol.samples,'completed',{integer:true});
    for(const k of ['generationTokensPerSecond','promptTokensPerSecond','ttftMs','endToEndOutputTokensPerSecond'])metric(x.metrics[k],k);
