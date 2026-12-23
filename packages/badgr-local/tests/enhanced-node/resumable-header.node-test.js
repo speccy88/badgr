@@ -21,15 +21,15 @@ async function fixture(fn){
 }
 test('canonical partial recovers complete bounded metadata without claiming publisher verification',()=>fixture(async({managed,header,content,variant,prefix})=>{
  await fs.writeFile(prefix,content.subarray(0,header.length+10));
- const h=await inspectResumableHeader(variant,managed);assert.equal(h.status,'complete');assert.equal(h.publisherShaVerified,false);assert.equal(h.provisional,true);assert.equal(h.shape.metadataSource,'gguf-resumable-prefix');assert.equal(h.shape.metadataComplete,true);assert.equal(h.shape.vocabSize,256);assert.ok(h.bytesRead<=64*2**20);
+ const h=await inspectResumableHeader(variant,managed);assert.equal(h.status,'complete',h.reason);assert.equal(h.publisherShaVerified,false);assert.equal(h.provisional,true);assert.equal(h.shape.metadataSource,'gguf-resumable-prefix');assert.equal(h.shape.metadataComplete,true);assert.equal(h.shape.vocabSize,256);assert.ok(h.bytesRead<=64*2**20);
  assert.equal(await revalidateResumableHeaderSource(variant,managed,h.identity),true);
  await fs.appendFile(prefix,Buffer.from('changed'));assert.equal(await revalidateResumableHeaderSource(variant,managed,h.identity),false);
 }));
 test('short bounded header and conflicting shape do not grant provisional fit',()=>fixture(async({managed,header,content,variant,prefix})=>{
- await fs.writeFile(prefix,content.subarray(0,header.length-5));const incomplete=await inspectResumableHeader(variant,managed);assert.equal(incomplete.status,'incomplete');assert.equal(incomplete.shape,undefined);
+ await fs.writeFile(prefix,content.subarray(0,header.length-5));const incomplete=await inspectResumableHeader(variant,managed);assert.equal(incomplete.status,'incomplete',incomplete.reason);assert.equal(incomplete.shape,undefined);
  await fs.writeFile(prefix,content.subarray(0,header.length+10));
  const conflict=await inspectResumableHeader({...variant,shape:{...variant.shape,layers:99}},managed);assert.equal(conflict.status,'blocked');assert.deepEqual(conflict.conflicts,['layers']);
- const bounded=await inspectResumableHeader(variant,managed,{maxBytes:64});assert.equal(bounded.status,'incomplete');assert.equal(bounded.bytesRead,64);
+ const bounded=await inspectResumableHeader(variant,managed,{maxBytes:64});assert.equal(bounded.status,'incomplete',bounded.reason);assert.equal(bounded.bytesRead,64);
 }));
 test('symlink, hardlink, oversize and symlinked parent are rejected without modifying unrelated file',()=>fixture(async({managed,header,content,variant,prefix,dir})=>{
  const unrelated=path.join(managed,'unrelated.gguf');await fs.writeFile(unrelated,content);

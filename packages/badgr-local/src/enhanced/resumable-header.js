@@ -5,7 +5,7 @@ import {constants} from 'node:fs';
 import path from 'node:path';
 import {downloadHfGguf} from './hf-download.js';
 import {parseGgufBuffer,fromGguf} from './gguf.js';
-import {verifyWindowsPrivatePaths,windowsAncestorRequests} from './windows-private-path.js';
+import {inspectWindowsPrivatePaths,windowsAncestorRequests} from './windows-private-path.js';
 const MIB=2**20,MAX=64*MIB;
 const positive=x=>Number.isSafeInteger(x)&&x>0;
 const fields=['architecture','layers','hiddenSize','attentionHeads','kvHeads','keyHeadDim','valueHeadDim','contextLength','vocabSize','slidingWindow','slidingWindowPattern','experts','activeExperts'];
@@ -16,13 +16,14 @@ const stableWindowsIdentity=st=>Number.isSafeInteger(st.ino)&&st.ino>0&&Number.i
 const safeFile=(st,uid,max)=>st.isFile()&&!st.isSymbolicLink()&&(win?stableWindowsIdentity(st):st.uid===uid)&&st.nlink===1&&st.size>=4&&st.size<=max;
 const safeDirectory=(st,uid)=>st.isDirectory()&&!st.isSymbolicLink()&&(win?stableWindowsIdentity(st):st.uid===uid&&(st.mode&0o022)===0);
 const noFollow=constants.O_NOFOLLOW??0;
+const blocked=(reason)=>Object.assign(new Error(reason),{prefixBlockReason:reason});
 function result(status,reason,other={}){return {status,reason,publisherShaVerified:false,provisional:true,...other};}
 async function locate(variant,managed,owned=null){
  if(!win&&(typeof process.getuid!=='function'||!constants.O_NOFOLLOW))throw Error('No secure no-follow prefix inspection on this platform');
  const uid=win?null:process.getuid(),f=variant.files?.[0],sha=f?.sha256;
  if(variant.source!=='huggingface'||variant.gated===true||variant.private===true||variant.format!=='gguf'||variant.complete!==true||variant.files?.length!==1||!positive(variant.weightBytes)||f.sizeBytes!==variant.weightBytes||!(/^[a-f0-9]{64}$/i.test(sha??'')))throw Error('Not an exact public immutable single-file GGUF descriptor');
  const managedStat=await fs.lstat(managed);
- if(!safeDirectory(managedStat,uid))throw Error('Managed root is not an owned real directory');
+ if(!safeDirectory(managedStat,uid))throw blocked('prefix-root-identity-unverified');
  const root=await fs.realpath(managed),aclPaths=win?[...windowsAncestorRequests(root),{file:root,directory:true,policy:'managed'}]:[];
  const plan=await downloadHfGguf({repo:variant.repo,revision:variant.revision,filename:f.path,sizeBytes:variant.weightBytes,sha256:sha,destinationRoot:managed,maxDownloadBytes:variant.weightBytes,minDiskBytes:0,resume:true,dryRun:true});
  const directory=path.dirname(plan.output),target=owned?plan.output:path.join(directory,'.resume-'+sha.toLowerCase()),relative=path.relative(root,directory);
@@ -31,13 +32,13 @@ async function locate(variant,managed,owned=null){
  for(const child of relative.split(path.sep)){
   current=path.join(current,child);
   const st=await fs.lstat(current);
-  if(!safeDirectory(st,uid)||!canonicalEqual(await fs.realpath(current),current))throw Error('Prefix parent directory is not an owned canonical directory');
+  if(!safeDirectory(st,uid)||!canonicalEqual(await fs.realpath(current),current))throw blocked('prefix-parent-identity-unverified');
   if(win)aclPaths.push({file:current,directory:true,policy:'managed'});
  }
  try{await fs.lstat(path.join(directory,'.download.lock'));throw Error('Partial acquisition is active or locked');}catch(e){if(e.code!=='ENOENT')throw e;}
  const stat=await fs.lstat(target);
- if(!safeFile(stat,uid,variant.weightBytes)||!canonicalEqual(await fs.realpath(target),target))throw Error('Prefix is not a single-link owned canonical regular file');
- if(win&&!await verifyWindowsPrivatePaths([...aclPaths,{file:target,directory:false,policy:'managed'}]))throw Error('Windows ACL/reparse identity unavailable or writable by another principal');
+ if(!safeFile(stat,uid,variant.weightBytes)||!canonicalEqual(await fs.realpath(target),target))throw blocked('prefix-file-identity-unverified');
+ if(win){const acl=await inspectWindowsPrivatePaths([...aclPaths,{file:target,directory:false,policy:'managed'}]);if(!acl.allowed)throw blocked(acl.reason);}
  if(owned&&(owned.deletedAt||!canonicalEqual(owned.file,target)||owned.sha256!==sha.toLowerCase()||owned.size!==variant.weightBytes||stat.size!==owned.size||stat.ino!==owned.ino||stat.dev!==owned.dev||stat.mtimeMs!==owned.mtimeMs))throw Error('Full artifact does not match exact recorded ownership');
  return {target,stat,uid};
 }
@@ -92,7 +93,7 @@ async function inspectHeader(variant,managed,{maxBytes=MAX,owned=null}={}){
   const conflicts=fields.filter(k=>variant.shape?.[k]!=null&&shape[k]!=null&&JSON.stringify(variant.shape[k])!==JSON.stringify(shape[k]));
   if(conflicts.length)return result('blocked','pinned-header-shape-conflict',{bytesRead,conflicts});
   return result('complete',null,{bytesRead,prefixBytes:opened.size,identity:identity(opened),shape:{...shape,metadataSource:owned?'gguf-owned-header':'gguf-resumable-prefix',metadataComplete:true,metadataTrust:owned?'prior-owned-inode-fit-only-publisher-revalidation-required':'provisional-unverified-prefix'}});
- }catch{return result('blocked','prefix-not-owned-canonical-regular-file');}
+ }catch(e){return result('blocked',e?.prefixBlockReason??'prefix-not-owned-canonical-regular-file');}
  finally{await handle?.close().catch(()=>{});}
 }
 

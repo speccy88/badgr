@@ -25,30 +25,57 @@ export function validWindowsPrivatePathEvidence(evidence,requests){
   });
  });
 }
-// Read-only DACL + reparse-point proof in a single bounded Windows-native process.
-export async function verifyWindowsPrivatePaths(requests,{execImpl=exec}={}){
- if(process.platform!=='win32'&&execImpl===exec)return false;
- if(!Array.isArray(requests)||!requests.length||requests.length>64||requests.some(r=>!r||typeof r.file!=='string'||!path.win32.isAbsolute(r.file)||!['managed','secret','ancestor'].includes(r.policy)||typeof r.directory!=='boolean'))return false;
- const data=Buffer.from(JSON.stringify(requests.map(r=>r.file)),'utf8').toString('base64');
+// Strict module-free .NET output protocol. No raw path or ACL payload is
+// logged: only categorical failure is exposed to a caller.
+export function parseWindowsAclEvidence(stdout){
+ const lines=String(stdout).trim().split(/\r?\n/),head=lines.shift()?.split('\t');
+ if(head?.length!==2||head[0]!=='SID'||!SID.test(head[1]))throw Error('acl-output-invalid');
+ const evidence={sid:head[1],items:[]};
+ for(const line of lines){
+  const p=line.split('\t');
+  if(p[0]==='ITEM'&&p.length===6&&Number(p[1])===evidence.items.length&&['True','False'].includes(p[2])&&['True','False'].includes(p[3])&&['True','False'].includes(p[5])){
+   evidence.items.push({index:Number(p[1]),reparse:p[2]==='True',directory:p[3]==='True',owner:p[4],hasDacl:p[5]==='True',rules:[]});
+  }else if(p[0]==='RULE'&&p.length===6&&Number(p[1])===evidence.items.length-1&&['True','False'].includes(p[5])){
+   evidence.items.at(-1)?.rules.push({sid:p[2],type:p[3],mask:Number(p[4]),inheritOnly:p[5]==='True'});
+  }else throw Error('acl-output-invalid');
+ }
+ return evidence;
+}
+export async function inspectWindowsPrivatePaths(requests,{execImpl=exec}={}){
+ if(process.platform!=='win32'&&execImpl===exec)return {allowed:false,reason:'windows-acl-unavailable'};
+ if(!Array.isArray(requests)||!requests.length||requests.length>64||requests.some(r=>!r||typeof r.file!=='string'||!(/^[A-Za-z]:\\/.test(r.file))||r.file.slice(2).includes(':')||r.file.includes('\0')||!['managed','secret','ancestor'].includes(r.policy)||typeof r.directory!=='boolean'))return {allowed:false,reason:'windows-acl-path-invalid'};
+ const data=Buffer.from(requests.map(r=>r.file).join('\0'),'utf8').toString('base64');
+ // Windows PowerShell/.NET Framework: avoid module auto-loading entirely.
  const script=[
  "$ErrorActionPreference='Stop'",
- "$files=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+data+"')))",
+ "$files=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('"+data+"')).Split([char]0)",
  "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
- "$items=@(); $i=0",
+ "[Console]::WriteLine(('SID'+[char]9+$sid)); $i=0",
  "foreach($file in $files){",
- " $f=Get-Item -LiteralPath $file -Force",
- " $acl=Get-Acl -LiteralPath $file",
+ " $attributes=[IO.File]::GetAttributes($file)",
+ " $directory=(($attributes -band [IO.FileAttributes]::Directory) -ne 0)",
+ " $reparse=(($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)",
+ " $acl=if($directory){[IO.Directory]::GetAccessControl($file)}else{[IO.File]::GetAccessControl($file)}",
  " $raw=[Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0)",
- " $rules=@($acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]) | ForEach-Object {",
- " @{sid=$_.IdentityReference.Value;type=$_.AccessControlType.ToString();mask=([int64]$_.FileSystemRights -band 4294967295);inheritOnly=(($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)}",
- " })",
- " $items+=@{index=$i;reparse=(($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0);directory=[bool]$f.PSIsContainer;owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value;hasDacl=($null -ne $raw.DiscretionaryAcl);rules=$rules};$i++",
- "}",
- "@{sid=$sid;items=$items} | ConvertTo-Json -Compress -Depth 6"].join('\n');
+ " $owner=$acl.GetOwner([Security.Principal.SecurityIdentifier]).Value",
+ " [Console]::WriteLine(([string]::Join([string][char]9,[string[]]@('ITEM',$i,$reparse,$directory,$owner,($null -ne $raw.DiscretionaryAcl)))))",
+ " foreach($r in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){",
+ "  $mask=([int64]$r.FileSystemRights -band 4294967295)",
+ "  $inheritOnly=(($r.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)",
+ "  [Console]::WriteLine(([string]::Join([string][char]9,[string[]]@('RULE',$i,$r.IdentityReference.Value,$r.AccessControlType.ToString(),$mask,$inheritOnly))))",
+ " };$i++",
+ "}"].join('\n');
  const root=process.env.SystemRoot??'C:\\Windows';
- if(!path.win32.isAbsolute(root))return false;
- try{const {stdout}=await execImpl(path.win32.join(root,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{timeout:8000,maxBuffer:256*1024,windowsHide:true,env:childEnvironment()});return validWindowsPrivatePathEvidence(JSON.parse(String(stdout).trim()),requests);}catch{return false;}
+ if(!path.win32.isAbsolute(root))return {allowed:false,reason:'windows-acl-runtime-unavailable'};
+ let stdout;
+ try{({stdout}=await execImpl(path.win32.join(root,'System32','WindowsPowerShell','v1.0','powershell.exe'),['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{timeout:8000,maxBuffer:256*1024,windowsHide:true,env:childEnvironment()}));}catch{return {allowed:false,reason:'windows-acl-native-probe-failed'};}
+ let evidence;
+ try{evidence=parseWindowsAclEvidence(stdout);}catch{return {allowed:false,reason:'windows-acl-output-invalid'};}
+ if(validWindowsPrivatePathEvidence(evidence,requests))return {allowed:true,reason:null};
+ const index=requests.findIndex((req,i)=>!validWindowsPrivatePathEvidence({sid:evidence.sid,items:[{...evidence.items[i],index:0}]},[req]));
+ return {allowed:false,reason:index>=0?'windows-acl-policy-denied-'+requests[index].policy+'-'+index:'windows-acl-policy-denied'};
 }
+export async function verifyWindowsPrivatePaths(requests,options){return (await inspectWindowsPrivatePaths(requests,options)).allowed;}
 export function windowsAncestorRequests(file){
  const list=[];let p=path.win32.dirname(file);
  while(p!==file&&list.length<48){list.push({file:p,directory:true,policy:'ancestor'});file=p;p=path.win32.dirname(file);}

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {validWindowsPrivatePathEvidence,verifyWindowsPrivatePaths,windowsAncestorRequests} from '../../src/enhanced/windows-private-path.js';
+import {validWindowsPrivatePathEvidence,verifyWindowsPrivatePaths,windowsAncestorRequests,parseWindowsAclEvidence} from '../../src/enhanced/windows-private-path.js';
 const user='S-1-5-21-100-200-300-1000',other='S-1-5-21-100-200-300-2000',everyone='S-1-1-0';
 const allow=(sid,mask,inheritOnly=false)=>({sid,mask,type:'Allow',inheritOnly});
 const req=[{file:'C:\\Users\\test\\private\\file',directory:false,policy:'secret'}];
@@ -20,8 +20,8 @@ test('managed artifact permits read-only principals, rejects file writes/deletio
  assert.deepEqual(windowsAncestorRequests(req[0].file).map(x=>x.file),['C:\\Users\\test\\private','C:\\Users\\test','C:\\Users','C:\\']);
 });
 test('Windows helper is bounded native read-only invocation, malformed/missing evidence denied',async()=>{
- let calls=0;
- const fn=async(file,args,opts)=>{calls++;assert.match(file,/powershell\.exe$/i);assert.ok(args.includes('-NonInteractive'));assert.equal(opts.timeout,8000);assert.equal(opts.maxBuffer,256*1024);const script=Buffer.from(args.at(-1),'base64').toString('utf16le');assert.match(script,/Get-Acl -LiteralPath/);assert.doesNotMatch(script,/Set-Acl/);return {stdout:JSON.stringify(evidence(item()))};};
+ let calls=0;const protocol=['SID\t'+user,'ITEM\t0\tFalse\tFalse\t'+user+'\tTrue','RULE\t0\t'+user+'\tAllow\t2032127\tFalse'].join('\n');assert.equal(parseWindowsAclEvidence(protocol).sid,user);assert.throws(()=>parseWindowsAclEvidence('invalid'));
+ const fn=async(file,args,opts)=>{calls++;assert.match(file,/powershell\.exe$/i);assert.ok(args.includes('-NonInteractive'));assert.equal(opts.timeout,8000);assert.equal(opts.maxBuffer,256*1024);const script=Buffer.from(args.at(-1),'base64').toString('utf16le');assert.match(script,/File\]::GetAccessControl/);assert.doesNotMatch(script,/Get-Acl|Set-Acl|ConvertTo-Json/);return {stdout:protocol};};
  assert.equal(await verifyWindowsPrivatePaths(req,{execImpl:fn}),true);assert.equal(calls,1);
  assert.equal(await verifyWindowsPrivatePaths(req,{execImpl:async()=>({stdout:'invalid'})}),false);
  assert.equal(await verifyWindowsPrivatePaths(req,{execImpl:async()=>{throw Error('access denied')}}),false);

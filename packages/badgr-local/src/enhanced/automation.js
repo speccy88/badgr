@@ -65,9 +65,12 @@ function runtimeFor(h,p){
  if(p.runtime!=='auto')return eligible.includes(p.runtime)?p.runtime:null;
  return ['llama.cpp-cuda','llama.cpp-metal','llama.cpp-cpu'].find(r=>eligible.includes(r))??null;
 }
-function rootsFor(p,home){
+async function rootsFor(p,home){
  const recommended=[...p.modelRoots,path.join(os.homedir(),'models'),path.join(os.homedir(),'.cache','huggingface','hub'),path.join(os.homedir(),'.badgr-local','models'),path.join(home,'managed-models')];
- return [...new Set(recommended.flatMap(x=>{try{const r=fs.realpathSync(x);return fs.statSync(r).isDirectory()?[r]:[];}catch{return []}}))];
+ // Use the same native realpath implementation as the selected file, not
+ // the legacy synchronous JS path resolver (Windows volume prefixes differ).
+ const valid=await Promise.all(recommended.map(async x=>{try{const r=await fsp.realpath(x);return (await fsp.stat(r)).isDirectory()?r:null;}catch{return null;}}));
+ return [...new Set(valid.filter(Boolean))];
 }
 function add(store,kind,payload){const row=envelope(kind,redact(payload));store.add(row);return row.id;}
 const artifactKey=(scope,sha)=>stableHash({scope,sha:sha.toLowerCase()});
@@ -155,7 +158,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
     searchLanes:plan.selected,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,
     // Bound all range reads to at most 128 MiB across repo detail requests. Larger tokenizer
     // tables may still be incomplete; don't relax complete metadata/launch guards.
-    maxHeaderBytes:Math.min(8*2**20,Math.floor(128*2**20/(2*settings.discoveryRepos))),headerTargetBytes,headerCeilingBytes,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
+    maxHeaderBytes:Math.min(8*2**20,Math.floor(128*2**20/(2*settings.discoveryRepos))),headerTargetBytes,headerCeilingBytes,localRoots:await rootsFor(settings,home),maxFiles:2000,signal});
   const pagination=data.sources?.find(x=>x.source==='huggingface')?.pagination??data.pagination??[];
   data.exploration=settings.localOnly?prior:advanceExploration(plan,{pagination});
   if(persist){add(store,'hardware',h);catalogId=add(store,'catalog',{...data,automationCatalog:true});}else catalogId=null;row={id:catalogId,payload:data};
@@ -470,7 +473,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     const result={id:c.id,model:c.model,selection:c.selection,fitPolicy:p.fitPolicy,...(c.acquired?.prefixHeader?{provisionalHeader:{source:'managed-resumable-prefix',status:c.acquired.prefixHeader.status,bytesRead:c.acquired.prefixHeader.bytesRead,publisherShaVerified:false}}:{}),...(policyLanes.has(c)?{policyLane:policyLanes.get(c)}:{}),status:'skipped'};
     try{
      if(c.installed){
-      file=await fsp.realpath(c.variant.files[0].path);if(!rootsFor(p,home).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');
+      file=await fsp.realpath(c.variant.files[0].path);if(!(await rootsFor(p,home)).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');
       fp=await fingerprint(file,deadline);
      }else{
       choice=choose(c,c.sha256);
@@ -538,7 +541,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,retryKind:result.retryKind,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
      dispatched++;
      const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started)),jobBudget=p.maxJobMinutes?Math.min(remaining,p.maxJobMinutes*60000):remaining;
-     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:p.contextTokens},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},aiJudge:{enabled:p.aiJudge,model:p.aiJudgeModel,cases:p.aiJudgeCases},promotion:{enabled:p.promotionMode==='heldout',maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}};
+     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:await rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:p.contextTokens},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},aiJudge:{enabled:p.aiJudge,model:p.aiJudgeModel,cases:p.aiJudgeCases},promotion:{enabled:p.promotionMode==='heldout',maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}};
      const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
      const run=w.results?.find(x=>x.status==='completed');
      if(!run){
