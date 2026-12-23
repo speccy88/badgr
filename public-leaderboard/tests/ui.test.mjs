@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import {fixture,args} from './fixture.mjs';
-import {domainFixture} from './domain-fixture.mjs';
+import {domainFixture,professionalFixture} from './domain-fixture.mjs';
 import {summarizeGuardedArchive} from '../convert.mjs';
 import {validateContribution,protocolDigest,contributionDigest} from '../schema.mjs';
 function valid(row){for(const r of row.results)r.protocolSha256=protocolDigest(r.protocol,row.provenance.badgrCommit);row.contributionId=contributionDigest(row);return validateContribution(row)}
@@ -95,4 +95,12 @@ test('domain selector shows dedicated observed metrics, explicit missing coverag
  change(m,'sort','domainUseful');assert.match(m['match-note'].textContent,/Exact matched complete domain protocol/);
  change(m,'domain','science');assert.equal(m['domain-protocol'].value,'');assert.equal(m.results.children.length,4);assert.match(m['match-note'].textContent,/Informative domain ordering/);
  m.reset.dispatch('click');assert.equal(m.heads.children.length,9);assert.equal(m.domain.value,'');assert.ok(m.sort.children.every(o=>o.value!=='domainQuality'));
+});
+
+test('professional accounting, tabular and bilingual domain columns keep separate protocol and unavailable capabilities',async()=>{
+ const domain=summarizeGuardedArchive(domainFixture(),args),prof=summarizeGuardedArchive(professionalFixture(),args),partial=summarizeGuardedArchive(professionalFixture({cap:8,completed:3}),{...args,badgrCommit:'b'.repeat(40)});const m=await ui([domain,prof,partial]);
+ for(const k of ['accounting','spreadsheet_tabular','multilingual_fr_en','agent_memory_state','data_analytics','code_maintenance','reasoning_instruction','document_synthesis'])assert.ok(m.domain.children.some(o=>o.value===k));
+ change(m,'domain','accounting');assert.equal(m.results.children.length,3);assert.ok(m.results.children.some(r=>text(r).includes('Not measured: multimodal, native XLSX, long-term memory, live web')));const opts=m['domain-protocol'].children.filter(o=>o.value);assert.equal(opts.length,1);assert.ok(opts[0].value.startsWith('professional-work-v1@'));
+ change(m,'domain-protocol',opts[0].value);assert.equal(m.results.children.length,1);assert.match(m['match-note'].textContent,/Exact matched complete domain protocol/);
+ change(m,'domain','python_coding');assert.equal(m['domain-protocol'].children.filter(o=>o.value).length,1);assert.ok(m['domain-protocol'].children[1].value.startsWith('domain-scorecard-v1@'));
 });

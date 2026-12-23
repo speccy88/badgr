@@ -172,3 +172,30 @@ screens do not measure comprehensive expertise, subjective aesthetic quality,
 live web browsing or real-world engineering judgment. Public schema validation
 checks consistency but cannot independently prove another contributor's private
 measurements.
+
+### Professional-work tier (separate protocol)
+
+`professional-work-v1` is a distinct dedicated agent result, with optional
+aggregate `professionalScorecard` rather than `domainScorecard`. It covers eight
+new domains: data analytics, spreadsheet/tabular operations, accounting, bounded
+agent memory/state, reasoning/instruction constraints, French/English,
+code maintenance, and document synthesis. The fixed corpus contains 24 tasks
+(three per domain); a balanced 8/16/24-case study records actual coverage. It is
+not an extension or replacement of recorded `domain-scorecard-v1` values.
+
+The converter independently reconstructs the exact bundled professional
+fixture roster and aggregate from the linked guarded run. This includes prior
+message hashes for the memory/state cases, the separate promotion record,
+fixed seed, exact launch profile and permitted budget increase. The archive
+scorecard must match independently recomputed evidence; otherwise conversion
+fails. No private traces, prior messages, case IDs, filenames, source paths,
+arbitrary capability labels or free text are retained. The four explicit
+unmeasured capabilities are multimodal interpretation, native XLSX rendering or
+recalculation, cross-session long-term memory, and live web browsing. Spreadsheet
+checks are deterministic tabular/formula contracts, not live Excel scoring;
+memory checks concern bounded supplied context and tool state.
+
+The UI selector includes both protocol rosters without merging scores. Complete
+professional comparisons require the distinct protocol, identical complete row
+fingerprint and exact runner commit. Partial, absent or mixed results remain
+informational. Existing contribution and domain fingerprints are unchanged.
