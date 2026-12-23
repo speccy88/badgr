@@ -9,14 +9,14 @@ import {promisify} from 'node:util';
 import {acquireLock,atomicPrivateJson,envelope,stableHash} from './store.js';
 import {detectHardware} from './hardware.js';
 import {discoverModels} from './discovery.js';
-import {estimateCompatibility} from './compatibility.js';
+import {evaluateFitPolicy,FIT_POLICIES} from './fit-policy.js';
 import {downloadHfGguf} from './hf-download.js';
 import {runScheduledWorkflow} from './scheduled-workflow.js';
 import {PodmanSandbox,redact} from './agent.js';
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -27,6 +27,7 @@ function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
  for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
  for(const [k,min,max,int] of [['intervalHours',.25,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ if(!FIT_POLICIES.includes(p.fitPolicy))throw Error('Invalid fit policy');
  if(p.minModelGiB>p.maxModelGiB)throw Error('Minimum model size exceeds maximum');
  if(!['agent','inference'].includes(p.benchmarkMode)||!['manual','automatic'].includes(p.mode)||!RETENTION.includes(p.retention)||!RUNTIMES.includes(p.runtime))throw Error('Invalid mode, retention or runtime');
  for(const k of ['binary','sandboxImage','query'])if(typeof p[k]!=='string'||p[k].length>(k==='query'?160:4096)||(!p[k]&&k!=='query'))throw Error('Invalid '+k);
@@ -69,7 +70,8 @@ function candidateView(v,h,r,p,scope,state){
  const f=v.files?.[0],installed=v.installed===true&&v.source==='local',bytes=v.weightBytes;
  const sha=HASH.test(f?.sha256??'')?f.sha256.toLowerCase():null;
  let reason='';
- const estimate=r?estimateCompatibility(v,h,{runtime:r,contextTokens:p.contextTokens}):null;
+ const fit=evaluateFitPolicy(v,h,{runtime:r,contextTokens:p.contextTokens,fitPolicy:p.fitPolicy});
+ const estimate=fit.estimate;
  const selection=selectionEvidence(v);
  const declared=v.totalParameters??v.shape?.totalParameters;
  if(v.format!=='gguf'||v.complete!==true||v.files?.length!==1||!f?.path?.endsWith('.gguf'))reason='Requires a complete single-file GGUF';
@@ -78,15 +80,13 @@ function candidateView(v,h,r,p,scope,state){
  else if(!Number.isSafeInteger(bytes)||bytes>Math.floor(p.maxModelGiB*GIB)||bytes<Math.max(4,p.minModelGiB*GIB))reason='Outside model size budget';
  else if(!r)reason='No supported installed llama-server runtime detected';
  else if(v.pipeline&&!['text-generation','text2text-generation','conversational'].includes(v.pipeline))reason='Not a declared text-generation language model';
- else if(!['fully-gpu-resident','fully-unified-memory-resident','cpu-only'].includes(estimate?.placement)||estimate.status==='unsupported-context'||estimate.status==='unsupported-runtime')reason='Insufficient verified memory/architecture information or fit';
- else if(r==='llama.cpp-cuda'&&(!h.gpus?.some(g=>g.vendor==='nvidia'&&Number.isFinite(g.freeBytes)&&g.freeBytes>=bytes*1.2+GIB+768*2**20)))reason='Outside guarded GPU headroom';
- else if(r!=='llama.cpp-cuda'&&(!Number.isFinite(h.memory?.availableBytes)||h.memory.availableBytes<bytes*1.2+3*GIB))reason='Outside guarded RAM headroom';
+ else if(!fit.allowed)reason=fit.reason??'Insufficient verified memory/architecture information or fit';
  else if(!installed&&(v.source!=='huggingface'||v.gated===true||!REV.test(v.revision??'')||!sha))reason='Public immutable revision and publisher SHA-256 required';
  else if(!installed&&!p.allowDownloads)reason='Automatic downloads disabled; enable bounded verified downloads';
  else if(!installed&&bytes>p.maxDownloadGiB*GIB)reason='Outside download budget';
  const known=sha&&!installed?state.attempts[artifactKey(scope,sha)]:null;
  if(!reason&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
- return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,eligible:!reason,reason:reason||null,variant:v};
+ return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v};
 }
 async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home)}){
  const detect=deps.detect??detectHardware,discover=deps.discover??discoverModels;
@@ -214,7 +214,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    for(const c of selected){
     if(deadline.aborted||dispatched>=p.maxCandidates)break;
     let key=null,fp,file,resumeOverride=false;
-    const result={id:c.id,model:c.model,selection:c.selection,status:'skipped'};
+    const result={id:c.id,model:c.model,selection:c.selection,fitPolicy:p.fitPolicy,status:'skipped'};
     try{
      if(c.installed){
       file=await fsp.realpath(c.variant.files[0].path);if(!rootsFor(p,home).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');
@@ -258,7 +258,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
      dispatched++;
      const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started));
-     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,config:{gpuLayers:previewed.runtime==='llama.cpp-cpu'?0:99}}}],benchmark:{contextTokens:p.contextTokens},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:remaining,maxModelBytes:Math.floor(p.maxModelGiB*GIB)}};
+     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,config:{gpuLayers:previewed.runtime==='llama.cpp-cpu'?0:p.fitPolicy==='maximum-capacity'?10000:99}}}],benchmark:{contextTokens:p.contextTokens},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:remaining,maxModelBytes:Math.floor(p.maxModelGiB*GIB)}};
      const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
      const run=w.results?.find(x=>x.status==='completed');
      if(!run)throw Error(w.guardStops?.[0]?.reason??w.stopped??'Benchmark incomplete');

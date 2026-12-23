@@ -169,3 +169,18 @@ test('manual force resumes only an interrupted immutable candidate with an exact
  assert.equal(resumed.status,'completed');assert.equal(resumed.downloadedBytes,buffers.a.length-8);assert.equal(resumed.results[0].resumedBytes,8);assert.equal(counters().executions,1);
  await runAutomation({home,store,deps,force:true,modelId:'a'});assert.equal(requests,2);assert.equal(counters().executions,1);
 }));
+
+test('automation preference switches safe fit to maximum capacity without altering immutable identity',()=>exchange(async(home,store)=>{
+ const bytes=Math.round(5.6*2**30);
+ const model={id:'large',repo:'fixture/large',revision:'a'.repeat(40),source:'huggingface',format:'gguf',complete:true,weightBytes:bytes,files:[{path:'large-Q4_K_M.gguf',sizeBytes:bytes,sha256:'a'.repeat(64)}],quantization:'Q4_K_M',shape:{architecture:'llama',contextLength:32768,layers:32,attentionHeads:32,kvHeads:4,keyHeadDim:64,valueHeadDim:64,vocabSize:32768}};
+ const hardware={...hw,gpus:[{vendor:'nvidia',freeBytes:7.6*2**30,totalBytes:8*2**30}],memory:{totalBytes:8*2**30,availableBytes:4*2**30},runtimes:{'llama.cpp-cuda':{available:true,version:'fixture-v1',hybrid:true}}};
+ const deps={detect:async()=>hardware,discover:async()=>({variants:[model],errors:[]})};
+ configureAutomation({home,updates:{runtime:'llama.cpp-cuda',allowDownloads:true}});
+ const safe=await previewAutomation({home,store,refresh:true,deps});
+ assert.equal(safe.candidates[0].eligible,false);
+ configureAutomation({home,updates:{fitPolicy:'maximum-capacity'}});
+ const max=await previewAutomation({home,store,deps});
+ assert.equal(max.candidates[0].eligible,true);
+ assert.equal(max.candidates[0].fit.policy,'maximum-capacity');
+ assert.equal(safe.scope,max.scope);
+}));
