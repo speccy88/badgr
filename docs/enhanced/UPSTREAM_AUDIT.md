@@ -1,6 +1,6 @@
 # Upstream audit
 Audited snapshot `9c7136d03c351e3965018c8ba7a8fc5413ec569f` (Badgr 0.1.0), Apache-2.0. This fork retains upstream history and existing entry points. The public issue API returned no issues at the time of examination; that does not establish absence of private upstream issues. All enhancements are opt-in, independent of the local control-panel gateway.
- 
+
 | Component | Existing behavior | Extension approach |
 |---|---|---|
 | discover.js | GGUF-only Hub discovery; four selected Q4/Q3 quants. Heuristic parameter limits, fixed context 4k, capped listing and popularity/task score shortlist. | New paginated catalog with explicit coverage and fit provenance, not an irreversible change to legacy selection. |

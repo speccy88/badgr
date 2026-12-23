@@ -56,9 +56,9 @@ export async function createDashboard({dir,port=8765}={}){
         const context=Number(url.searchParams.get('context')||4096);
         if(!hardware||!catalog||!Number.isInteger(context)||context<128||context>1048576)return reply(400,'application/json','{"error":"Invalid hardware, catalog or context"}');
         const {estimateCompatibility}=await import('./compatibility.js');
-        let models=catalog.payload.models??catalog.payload.items??[];
+        let models=catalog.payload.variants??catalog.payload.models??catalog.payload.items??[];
         if(!Array.isArray(models))models=[];
-        const rows=models.slice(0,500).map(model=>({model,estimate:estimateCompatibility(model,hardware.payload,{context,contextTokens:context,runtime:url.searchParams.get('runtime')||undefined})}));
+        const rows=models.slice(0,500).map(model=>({model,estimate:estimateCompatibility(model,hardware.payload,{contextTokens:context,runtime:url.searchParams.get('runtime')||undefined})}));
         return reply(200,'application/json',JSON.stringify({measurement:'estimated',rows}));
       }
       if(url.pathname.startsWith('/export/')){

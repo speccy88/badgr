@@ -1,0 +1,71 @@
+/** Minimal bounded, metadata-only GGUF reader (v2/v3). No tensor allocation.
+ * Reads only header KV entries until byte budget is reached. Never executes model code.
+ */
+import fs from 'node:fs/promises';
+const SIZE = {0:1,1:1,2:2,3:2,4:4,5:4,6:4,7:1,10:8,11:8,12:8};
+export async function readGgufMetadata(file, {maxBytes=16*1024*1024, maxEntries=100000}={}) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes<24 || maxBytes>64*1024*1024) throw new Error('invalid GGUF read budget');
+  const h=await fs.open(file,'r');
+  try {
+    const size=(await h.stat()).size;
+    const bytes=Buffer.alloc(Math.min(size,maxBytes));
+    const {bytesRead}=await h.read(bytes,0,bytes.length,0);
+    return parseGgufBuffer(bytes.subarray(0,bytesRead),{maxEntries});
+  }finally{await h.close();}
+}
+
+export function parseGgufBuffer(b,{maxEntries=100000}={}){
+    const bytesRead=b.length;let p=0;
+    const need=n=>{if(!Number.isSafeInteger(n)||n<0||p+n>b.length) throw new Error('GGUF metadata outside bounded header');};
+    function u32(){need(4);const n=b.readUInt32LE(p);p+=4;return n;}
+    function u64(){need(8);const n=b.readBigUInt64LE(p);p+=8;if(n>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('GGUF integer too large');return Number(n);}
+    function str(keep=true){const n=u64();need(n);const s=keep?b.toString('utf8',p,p+n):null;p+=n;return s;}
+    function val(t,keep,depth=0){
+      if(depth>3)throw new Error('GGUF excessive array nesting');
+      if(t===8)return str(keep);
+      if(t===9){const item=u32(),n=u64();if(n>100000000)throw new Error('GGUF oversized array');
+        if(!keep&&SIZE[item]){need(n*SIZE[item]);p+=n*SIZE[item];return null;}
+        if(keep&&n>4096)keep=false;
+        const a=keep?[]:null;
+        for(let i=0;i<n;i++){const v=val(item,keep,depth+1);if(keep)a.push(v);}return a;}
+      const s=SIZE[t];if(!s)throw new Error('unknown GGUF type');need(s);
+      let v=null;if(keep){switch(t){case 0:v=b.readUInt8(p);break;case 1:v=b.readInt8(p);break;case 2:v=b.readUInt16LE(p);break;case 3:v=b.readInt16LE(p);break;case 4:v=b.readUInt32LE(p);break;case 5:v=b.readInt32LE(p);break;case 6:v=b.readFloatLE(p);break;case 7:v=!!b.readUInt8(p);break;case 10:case 11:{const a=t===10?b.readBigUInt64LE(p):b.readBigInt64LE(p);v=Number.isSafeInteger(Number(a))?Number(a):null;break;}case 12:v=b.readDoubleLE(p);break;}}
+      p+=s;return v;
+    }
+    if(b.toString('ascii',0,4)!=='GGUF')throw new Error('invalid GGUF magic');p=4;
+    const version=u32();if(![2,3].includes(version))throw new Error('unsupported GGUF version or endian');
+    const tensors=u64(),count=u64();if(count>maxEntries)throw new Error('too many GGUF metadata entries');
+    const kv=Object.create(null);let complete=true,warning=null;
+    for(let i=0;i<count;i++){
+      try{const key=str(),type=u32();
+        const keep=/^general\.|^split\.|^tokenizer\.chat_template$|\.(block_count|embedding_length|context_length|expert_count|expert_used_count|vocab_size|attention\.(head_count(_kv)?|key_length|value_length|sliding_window(_pattern)?|key_length_swa|value_length_swa)|ssm\..*)$/.test(key);
+        const value=val(type,keep);if(keep)kv[key]=value;
+      }catch(e){complete=false;warning=e.message;break;}
+    }
+    return {version,tensors,kv,complete,warning,bytesRead};
+}
+
+export function fromGguf(metadata) {
+  const kv=metadata?.kv??{}, architecture=kv['general.architecture']??null;
+  const p=k=>kv[architecture+'.'+k]??null;
+  return { architecture, layers:p('block_count'), hiddenSize:p('embedding_length'),
+    attentionHeads:p('attention.head_count'), kvHeads:p('attention.head_count_kv'),
+    keyHeadDim:p('attention.key_length'), valueHeadDim:p('attention.value_length'),
+    contextLength:p('context_length'),vocabSize:p('vocab_size')??null, slidingWindow:p('attention.sliding_window'), slidingWindowPattern:p('attention.sliding_window_pattern'),
+    experts:p('expert_count'), activeExperts:p('expert_used_count'),
+    chatTemplate:typeof kv['tokenizer.chat_template']==='string'?'declared':null,
+    recurrentStateBytes:null, metadataSource:'gguf-header', metadataComplete:metadata?.complete===true };
+}
+
+/** Transformer / MLX config metadata. Treat layer-type metadata as authoritative only if it explicitly names full/SWA. */
+export function fromConfig(raw={}) {
+  const c=raw.text_config??raw;
+  const headDim=c.head_dim??(c.hidden_size&&c.num_attention_heads&&c.hidden_size%c.num_attention_heads===0?c.hidden_size/c.num_attention_heads:null);
+  const types=Array.isArray(c.layer_types)?c.layer_types.map(t=>/^full_attention$/.test(t)?'full':/^sliding_attention$/.test(t)?'sliding':/^attention$/.test(t)?'full':'unknown'):null;
+  return {architecture:c.model_type??raw.model_type??null,layers:c.num_hidden_layers??null,hiddenSize:c.hidden_size??null,
+    attentionHeads:c.num_attention_heads??null,kvHeads:c.num_key_value_heads??null,
+    keyHeadDim:c.qk_head_dim??headDim,valueHeadDim:c.v_head_dim??headDim,
+    contextLength:c.max_position_embeddings??null,vocabSize:c.vocab_size??null, slidingWindow:c.sliding_window??null, layerTypes:types,
+    experts:c.num_local_experts??c.num_experts??c.n_routed_experts??null,activeExperts:c.num_experts_per_tok??null,
+    quantization:raw.quantization??raw.quantization_config??null,metadataSource:'model-config'};
+}

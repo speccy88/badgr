@@ -1,0 +1,151 @@
+import {parseArgs} from 'node:util';
+import fs from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {openStore,defaultEnhancedHome,envelope,acquireLock,recoverLock} from './store.js';
+import {createDashboard,csvRecords,htmlReport,markdownReport,svgReport} from './dashboard.js';
+import {planCandidates,scheduleGuide} from './workflow.js';
+
+const HELP=`Usage: badgr enhance <command> [options]
+  hardware                      Detect/save hardware (or --config manual profile)
+  discover --config FILE        Discover local files; Hub discovery must be opted in
+  estimate --config FILE        Calculate an architecture-aware fit or context ladder
+  probe --config FILE           Check a local runtime without starting/downloading models
+  perf --config FILE            Benchmark attached or explicitly configured local runtime
+  native-bench --config FILE    Run an installed llama-bench binary (pp512/tg128)
+  tune --config FILE            Bounded measured successive halving
+  agent --config FILE           Run synthetic reference-agent suite with isolation
+  plan --config FILE --dry-run  Build a bounded new-model review queue; no downloads
+  schedule --dry-run            Print instructions only; never install a recurring task
+  history [--kind KIND]         Read versioned private records
+  export --format json|csv|html|md|svg --file FILE
+  import --file FILE            Merge compatible records from a trusted offline export
+  dashboard [--port N]          Read-only private loopback dashboard (default 8765)
+  recover-lock                 Explicit recovery when the local PID is demonstrably dead
+
+Options:
+  --home DIR       Private results directory (default ~/.badgr-local/enhanced)
+  --config FILE    JSON command configuration; no credentials are stored by the CLI
+  --file FILE      Import or export file (exports never overwrite)
+  --format TYPE    Export format
+  --dry-run        Required for plan and schedule
+  --help           Show this message
+
+Use Node.js 22.13+ for enhanced SQLite. Original 'badgr benchmark' stays unchanged.`;
+const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'}};
+function configFile(f,maxBytes=4*1024*1024){
+ if(!f)return {};
+ const stat=fs.statSync(f);if(!stat.isFile()||stat.size>maxBytes)throw new Error('JSON file exceeds size limit');
+ const value=JSON.parse(fs.readFileSync(f,'utf8'));if(!value||Array.isArray(value)||typeof value!=='object')throw new Error('Configuration must be an object');
+ return value;
+}
+function safePayload(value){
+ const secret=/^(api[_ -]?key|authorization|password|secret|access[_ -]?token|authHeaders)$/i;
+ const scrub=s=>s.replace(/\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{10,}|gh[pousr]_[A-Za-z0-9_]{10,}|gho_[A-Za-z0-9_]{10,}|Bearer\s+[^\s"']+|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/gi,'[REDACTED]');
+ if(typeof value==='string')return scrub(value);
+ if(Array.isArray(value))return value.map(safePayload);
+ if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
+ return value;
+}
+const configCommands=new Set(['discover','estimate','probe','perf','native-bench','tune','agent','plan']);
+const lockedCommands=new Set(['discover','perf','native-bench','tune','agent','plan','import']);
+export async function enhancedCli(args,{say=console.log,err=console.error}={}){
+ const command=args[0];
+ if(!command||command==='help'||command==='--help'||command==='-h'){say(HELP);return 0;}
+ let store,release,dashboard,abort=new AbortController();
+ const stop=()=>abort.abort();
+ process.once('SIGINT',stop);process.once('SIGTERM',stop);
+ try{
+  const {values:o}=parseArgs({args:args.slice(1),options:opts,allowPositionals:false,strict:true});
+  const dir=o.home??defaultEnhancedHome();
+  if(o.help){say(HELP);return 0;}
+  if(configCommands.has(command)&&!o.config)throw new Error('--config FILE required');
+  const c=configFile(o.config),print=x=>say(JSON.stringify(x,null,2));
+  if(lockedCommands.has(command))release=acquireLock(dir);
+  if(command==='recover-lock'){print({removed:recoverLock(dir)});return 0;}
+  if(command==='schedule'){if(!o['dry-run'])throw new Error('Schedule instructions require --dry-run. The CLI does not install permanent schedules.');print(scheduleGuide(c));return 0;}
+  if(command==='dashboard'){
+   dashboard=await createDashboard({dir,port:o.port===undefined?8765:Number(o.port)});
+   say('Badgr Lab: '+dashboard.url);
+   await new Promise(resolve=>{abort.signal.addEventListener('abort',resolve,{once:true});if(abort.signal.aborted)resolve();});
+   return 0;
+  }
+  store=await openStore(dir);
+  const persist=(kind,data,meta={})=>{const record=envelope(kind,safePayload({...data,...meta}));store.add(record);print(record);return record;};
+  const profile=async()=>{const {detectHardware}=await import('./hardware.js');return detectHardware({diskPath:dir});};
+  switch(command){
+  case 'hardware':{
+    if(o.config){const manual={...c,source:'manual',profileVersion:1};if(!manual.memory||!Number.isFinite(manual.memory.totalBytes)||manual.memory.totalBytes<1)throw new Error('Manual hardware must include memory.totalBytes');persist('hardware',manual);}
+    else persist('hardware',await profile());break;
+  }
+  case 'discover':{
+    const {discoverModels}=await import('./discovery.js');
+    const result=await discoverModels({...c,huggingFace:c.huggingFace===true});persist('catalog',result);break;
+  }
+  case 'estimate':{
+    const {estimateCompatibility,estimateContextLadder}=await import('./compatibility.js');
+    if(!c.model)throw new Error('Expected model metadata in config');
+    const hardware=c.hardware??await profile();
+    const estimate=c.ladder===true?estimateContextLadder(c.model,hardware,c.options??{}):estimateCompatibility(c.model,hardware,c.options??{});
+    persist('compatibility',{model:c.model,hardware,estimate,source:'estimated'});break;
+  }
+  case 'probe':{
+    const {createBackend}=await import('./runtime.js');const backend=createBackend(c.backend??c);
+    print(safePayload(await backend.probe()));break;
+  }
+  case 'perf':{
+    const {createBackend}=await import('./runtime.js');const {benchmarkBackend}=await import('./tune.js');
+    if(!c.backend?.model)throw new Error('Config needs backend.model');
+    const backend=createBackend(c.backend);const hardware=await profile(),runId=randomUUID();
+    const result=await benchmarkBackend(backend,{...c.benchmark,signal:abort.signal,
+      onTrial:row=>store.add(envelope('performance',safePayload({kind:'trial',runId,model:backend.model,backend:backend.kind,hardware,artifactId:c.artifactId??null,config:c.benchmark?.config??{},trial:row})))});
+    persist('performance',result,{kind:'run',runId,hardware,artifactId:c.artifactId??null});
+    if(result.loadFailure||result.cleanupFailure||result.summary?.infrastructureFailures) return 1;break;
+  }
+  case 'native-bench':{
+    const {runLlamaBench}=await import('./llama-bench.js');const r=await runLlamaBench({...c,signal:abort.signal});persist('performance',r,{kind:'native-bench',model:c.model??'local artifact',artifactId:c.artifactId??null,hardware:await profile()});break;
+  }
+  case 'tune':{
+    const {tuneBackend}=await import('./tune.js');const r=await tuneBackend({...c,signal:abort.signal});
+    persist('tuning',r,{hardware:await profile()});break;
+  }
+  case 'agent':{
+    const {createOpenAIAdapter,PodmanSandbox,runSuite}=await import('./agent.js');
+    if(!c.model)throw new Error('Config needs model');
+    const adapter=createOpenAIAdapter({baseUrl:c.baseUrl,model:c.model,apiKey:c.apiKey,extensions:c.extensions,allowRemote:false});
+    const sandbox=c.image?new PodmanSandbox({image:c.image,rootDir:c.rootDir}):null;
+    const hardware=await profile(),runId=randomUUID();
+    const r=await runSuite({level:c.level??'quick',adapter,sandbox,signal:abort.signal,budget:c.budget,
+      onResult:row=>store.add(envelope('agent',safePayload({kind:'trial',runId,model:c.model,hardware,trial:row})))});
+    const {results,...summaryRecord}=r;
+    persist('agent',summaryRecord,{kind:'run',runId,model:c.model,hardware});
+    if(r.summary?.disabled||r.summary?.infrastructureFailures)return 1;break;
+  }
+  case 'plan':{
+    if(!o['dry-run'])throw new Error('Only dry-run planning is supported; automatic downloads and recurring jobs are not enabled');
+    const {discoverModels}=await import('./discovery.js');const {estimateCompatibility}=await import('./compatibility.js');
+    const catalog=await discoverModels({...c.discovery,huggingFace:c.discovery?.huggingFace===true});
+    const hardware=c.hardware??await profile();
+    // Only immutable artifact IDs are used for deduplication (model names alone are not sufficient).
+    const known=store.list({kind:'performance',limit:10000}).flatMap(r=>r.payload.kind==='run'&&r.payload.artifactId&&!r.payload.loadFailure&&!r.payload.cleanupFailure&&r.payload.summary?.completed>0&&!r.payload.summary?.infrastructureFailures?[{id:r.payload.artifactId}]:[]);
+    persist('plan',planCandidates({variants:catalog.variants,hardware,estimate:estimateCompatibility,limits:c.limits,known}));break;
+  }
+  case 'history':print({schema:1,records:store.list({kind:o.kind??null,limit:10000})});break;
+  case 'export':{
+    if(!o.file)throw new Error('--file FILE required');
+    const records=store.list({kind:o.kind??null,limit:10000}),format=o.format??'json';
+    const fn={json:r=>JSON.stringify({schema:1,records:r},null,2),csv:csvRecords,html:htmlReport,md:markdownReport,svg:svgReport}[format];
+    if(!fn)throw new Error('Unsupported export format');
+    fs.writeFileSync(o.file,fn(records),{flag:'wx',mode:0o600});print({exported:records.length,format});break;
+  }
+  case 'import':{
+    if(!o.file)throw new Error('--file FILE required');
+    const data=configFile(o.file,512*1024*1024);
+    if(data.schema!==1)throw new Error('Export schema mismatch');
+    print({imported:store.ingest(data.records)});break;
+  }
+  default:throw new Error('Unknown enhanced command: '+command);
+  }
+  return abort.signal.aborted?130:0;
+ }catch(e){err(safePayload(e.message));return abort.signal.aborted?130:1;}
+ finally{await dashboard?.close();store?.close();release?.();process.off('SIGINT',stop);process.off('SIGTERM',stop);}
+}

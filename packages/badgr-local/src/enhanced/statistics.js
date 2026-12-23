@@ -32,7 +32,7 @@ export function holm(pValues) {
 }
 export function missionSummary(rows) {
   // A row needs an explicit outcome. Infrastructure failures are counted separately.
-  const infra=rows.filter(r=>r.status==='infrastructure_error'||r.status==='unsupported');
+  const infra=rows.filter(r=>['infrastructure_error','infrastructure_failure','unsupported','disabled','cancelled'].includes(r.status));
   const usable=rows.filter(r=>!infra.includes(r)&&typeof r.strictSuccess==='boolean'&&Number.isFinite(r.elapsedSeconds)&&r.elapsedSeconds>=0);
   const successes=usable.filter(r=>r.strictSuccess).length;
   const seconds=usable.reduce((sum,r)=>sum+r.elapsedSeconds,0);
@@ -42,8 +42,8 @@ export function missionSummary(rows) {
     elapsedSeconds:seconds,latencySeconds:distribution(usable.map(r=>r.elapsedSeconds))};
 }
 export function pairedComparison(left,right) {
-  const key=r=>JSON.stringify([r.caseId,r.seed,r.repetition]);
-  const matchable=r=>typeof r.caseId==='string'&&Number.isInteger(r.seed)&&typeof r.strictSuccess==='boolean'&&!['infrastructure_error','unsupported'].includes(r.status);
+  const key=r=>JSON.stringify([r.caseId??r.id,r.seed,r.repetition??0]);
+  const matchable=r=>typeof (r.caseId??r.id)==='string'&&Number.isInteger(r.seed)&&typeof r.strictSuccess==='boolean'&&!['infrastructure_error','infrastructure_failure','unsupported','disabled','cancelled'].includes(r.status);
   const index=rs=>{const m=new Map();for(const r of rs.filter(matchable)){const k=key(r);if(m.has(k))throw new Error('Duplicate paired trial');m.set(k,r.strictSuccess);}return m;};
   const A=index(left),B=index(right);let both=0,neither=0,a=0,b=0,matched=0;
   for(const [k,x] of A){if(!B.has(k))continue;const y=B.get(k);matched++;if(x&&y)both++;else if(x)a++;else if(y)b++;else neither++;}

@@ -1,0 +1,119 @@
+/** Conservative, advisory memory estimates. No success claim until launch/telemetry tests.
+ * Inspired by Hermes Agent local-runtime's separation of weights, context and budget; independent implementation.
+ */
+export const GIB=2**30, MIB=2**20;
+export const CONTEXTS=[4096,8192,16384,32768,65536,131072];
+const number=(n)=>Number.isFinite(n)&&n>0;
+const known=(n)=>Number.isFinite(n)&&n>=0;
+const finiteArray=(v,i)=>Array.isArray(v)?v[i]:v;
+const runtimeFormats={'llama.cpp':['gguf'],'llama.cpp-cpu':['gguf'],'llama.cpp-cuda':['gguf'],'llama.cpp-metal':['gguf'],'llama.cpp-vulkan':['gguf'],'llama.cpp-rocm':['gguf'],mlx:['mlx'],'mlx-lm':['mlx'],ollama:['ollama','gguf'],vllm:['safetensors'],'openai-compatible':[]};
+const bits={'f16':2,'bf16':2,'f32':4,'q8_0':34/32,'q4_0':18/32};
+export function kvEstimate(model,{contextTokens=8192,concurrency=1,cacheType='f16',respectSlidingWindow=false}={}) {
+  const s=model.shape??model;
+  if((s.architecture??'').match(/(?:mamba|rwkv|recurrent|jamba|retnet|hybrid)/i)&&!Array.isArray(s.layerTypes)&&!Array.isArray(s.kvHeads))return {bytes:null,reason:'hybrid/recurrent architecture requires explicit layer shapes'};
+  if(!Number.isSafeInteger(contextTokens)||contextTokens<=0||!Number.isSafeInteger(concurrency)||concurrency<=0||!bits[cacheType])return {bytes:null,reason:'invalid context, concurrency or cache type'};
+  if(!Number.isInteger(s.layers)||s.layers<1||s.layers>4096)return {bytes:null,reason:'layer count unavailable'};
+  let total=0,full=0,sliding=0,recurrent=0;
+  const per=bits[cacheType]; const sw=s.slidingWindow;
+  for(let l=0;l<s.layers;l++){
+    const type=s.layerTypes?.[l]??'full';
+    let heads=finiteArray(s.kvHeads,l),kh=finiteArray(s.keyHeadDim,l),vh=finiteArray(s.valueHeadDim,l);
+    const ha=finiteArray(s.attentionHeads,l);
+    // Explicit zero marks a non-attention layer in GGUF per-layer KV metadata.
+    if(heads===0||type==='recurrent'){
+      if(!number(s.recurrentStateBytesPerLayer))return {bytes:null,reason:'recurrent-layer state unknown'};
+      total+=s.recurrentStateBytesPerLayer;recurrent++;continue;
+    }
+    if(type==='unknown')return {bytes:null,reason:'unrecognized attention/SSM layer'};
+    if(!number(heads))heads=ha; // upper bound for GQA when query-head count known
+    if(!number(kh)&&number(s.hiddenSize)&&number(ha)&&s.hiddenSize%ha===0)kh=s.hiddenSize/ha;
+    if(!number(vh))vh=kh;
+    if(![heads,kh,vh].every(number))return {bytes:null,reason:'attention shape unavailable'};
+    const explicitSliding=type==='sliding'||(Array.isArray(s.slidingWindowPattern)&&s.slidingWindowPattern.length===s.layers&&s.slidingWindowPattern[l]===1);
+    const tokens=respectSlidingWindow&&explicitSliding&&number(sw)?Math.min(contextTokens,sw):contextTokens;
+    if(tokens<contextTokens)sliding++;else full++;
+    // Cache quantization blocks must accommodate a whole head row.
+    if(cacheType.startsWith('q')&&(kh%32!==0||vh%32!==0))return {bytes:null,reason:'KV head dimension incompatible with cache type'};
+    total+=tokens*heads*(kh+vh)*per;
+  }
+  return {bytes:Math.ceil(total*concurrency),fullLayers:full,slidingLayers:sliding,recurrentLayers:recurrent,assumptions:['KV cache estimate from architecture fields','missing KV head count upper-bounded by query heads','SWA capped only with an explicit supported runtime option']};
+}
+function runtimeStatus(model,hardware,options){
+  const runtime=options.runtime??null;
+  if(!runtime)return {state:'unknown',reason:'choose an inference runtime'};
+  const r=hardware.runtimes?.[runtime];
+  if(!runtimeFormats[runtime])return {state:'unknown',reason:'runtime format support unknown'};
+  if(!model.format)return {state:'unknown',reason:'weight format unknown'};
+  if(runtime==='openai-compatible')return {state:'unknown',reason:'endpoint model loading cannot be inferred'};
+  if(!runtimeFormats[runtime].includes(model.format))return {state:'unsupported',reason:'weight format incompatible with runtime'};
+  if(model.complete===false)return {state:'unsupported',reason:'missing or incomplete weight shards'};
+  if(model.format==='gguf'&&model.files?.length>1&&runtime==='ollama')return {state:'unknown',reason:'split GGUF import not verified for Ollama'};
+  if(r?.available===false)return {state:'unsupported',reason:'runtime is unavailable'};
+  if(r?.available!==true)return {state:'unknown',reason:'installed runtime status unknown'};
+  const architecture=model.shape?.architecture??model.architecture;
+  if(!architecture)return {state:'unknown',reason:'architecture unavailable'};
+  if(r.supportedArchitectures?.length&&!r.supportedArchitectures.includes(architecture))return {state:'unsupported',reason:'not in runtime architecture capabilities'};
+  const verified=options.verifiedRuntime===true||r.supportedArchitectures?.includes(architecture)===true;
+  return {state:verified?'supported':'unknown',reason:verified?'runtime architecture capability declared; launch still required':'installed runtime found; architecture support unverified'};
+}
+function memBudget(hw,options){
+  const total=hw.memory?.totalBytes, available=hw.memory?.availableBytes;
+  const reserve=options.ramReserveBytes??Math.max(512*MIB,Math.min((total??0)*.1,6*GIB));
+  const ram=known(available)?Math.max(0,Math.min(available,number(total)?total:available)-reserve):null;
+  const gpuReserve=options.gpuReserveBytes??256*MIB;
+  const eligible=hw.gpus?.filter(g=>known(g.freeBytes)&&g.unified!==true)??[];
+  const usable=eligible.map(g=>({name:g.name,bytes:Math.max(0,g.freeBytes-gpuReserve),vendor:g.vendor}));
+  return {ramBytes:ram,ramReserveBytes:reserve,gpus:usable,vramBytes:usable.length?Math.max(...usable.map(g=>g.bytes)):null,unified:hw.memory?.unified===true};
+}
+/**
+ * Model: {format, weightBytes, complete, shape:{architecture,layers,hiddenSize,attentionHeads,kvHeads,keyHeadDim,valueHeadDim,...}}
+ * HW: detectHardware() or manually specified {memory:{totalBytes,availableBytes,unified},gpus:[{freeBytes,vendor}],runtimes}.
+ * Returns explicit estimate vs verified status, memory breakdown, and reasons. No hybrid/multi-GPU claim without runtime capability.
+ */
+export function estimateCompatibility(model,hardware,options={}){
+  const contextTokens=options.contextTokens??8192, concurrency=options.concurrency??1;
+  const runtime=runtimeStatus(model,hardware,options);
+  const budget=memBudget(hardware,options);
+  const weights=model.weightBytes??model.sizeBytes??null;
+  const s=model.shape??model;
+  const kv=kvEstimate(model,{...options,contextTokens,concurrency});
+  const microbatch=options.microbatch??512;
+  const logits=number(s.vocabSize)?s.vocabSize*microbatch*4:0;
+  // Deliberately clearly labelled estimate; 1 GiB baseline plus 5% of model weights.
+  const overhead=options.runtimeOverheadBytes??(number(weights)?GIB+Math.ceil(weights*.05)+logits:null);
+  const output={source:'estimated',runtime,contextTokens,concurrency,weightsBytes:weights,kvBytes:kv.bytes,overheadBytes:overhead,
+    totalBytes:null,budget,placement:'insufficient-information',status:'insufficient-information',reasons:[],speed:{promptTokensPerSecond:null,generationTokensPerSecond:null,source:'unavailable'}};
+  if(runtime.state==='unsupported'){output.status='unsupported-runtime';output.reasons.push(runtime.reason);return output;}
+  if(number(s.contextLength)&&contextTokens>s.contextLength){output.status='unsupported-context';output.reasons.push('requested context exceeds declared native context');return output;}
+  if(!number(weights)||!known(kv.bytes)||!known(overhead)){output.reasons.push(!number(weights)?'weight size unavailable':kv.reason??'runtime overhead unknown');return output;}
+  const total=weights+kv.bytes+overhead;output.totalBytes=total;output.reasons.push('runtime overhead estimated (not calibrated); placement is advisory');
+  const rt=options.runtime??'';
+  const caps=hardware.runtimes?.[rt]??{};
+  const allowGpu=/cuda|vulkan|rocm/.test(rt)||caps.gpu===true;
+  const allowCpu=rt==='llama.cpp-cpu'||rt==='llama.cpp'||rt==='ollama'||caps.cpu===true;
+  const isUnified=budget.unified&&(/metal|mlx/.test(rt)||caps.unified===true);
+  let vram=budget.vramBytes;
+  const vendor=rt.includes('cuda')?'nvidia':rt.includes('rocm')?'amd':null;
+  const devices=budget.gpus.filter(g=>!vendor||g.vendor===vendor);
+  if(vendor)vram=devices.length?Math.max(...devices.map(g=>g.bytes)):null;
+  if(caps.tensorSplit===true&&options.useMultipleGpus===true&&devices.length>1)vram=devices.reduce((n,g)=>n+g.bytes,0);
+  let remaining=null;
+  if(isUnified&&known(budget.ramBytes)&&total<=budget.ramBytes){output.placement='fully-unified-memory-resident';remaining=budget.ramBytes-total;}
+  else if(!budget.unified&&allowGpu&&known(vram)&&known(budget.ramBytes)&&total<=vram&&budget.ramBytes>=512*MIB){output.placement='fully-gpu-resident';remaining=vram-total;}
+  else if(!budget.unified&&allowGpu&&caps.hybrid===true&&known(vram)&&known(budget.ramBytes)&&vram>=overhead+kv.bytes&&weights<=(vram-overhead-kv.bytes)+budget.ramBytes){
+    output.placement='hybrid-gpu-cpu';remaining=vram+budget.ramBytes-total;output.reasons.push('requires runtime-specific layer offload validation; allocation not exact');
+  } else if(allowCpu&&known(budget.ramBytes)&&total<=budget.ramBytes){output.placement='cpu-only';remaining=budget.ramBytes-total;}
+  else if(known(budget.ramBytes)&&(rt.includes('cpu')||isUnified||(!budget.unified&&allowGpu&&known(vram))))output.placement='insufficient-memory';
+  output.remainingBytes=remaining;
+  if(output.placement==='insufficient-memory'){output.status=output.placement;output.reasons.push('estimated footprint exceeds supported placement budgets');}
+  else if(runtime.state!=='supported'){output.status='insufficient-information';output.reasons.push(runtime.reason);}
+  else if(output.placement!=='insufficient-information')output.status=remaining!==null&&remaining<Math.max(256*MIB,total*.1)?'memory-constrained':output.placement;
+  // Bandwidth-only roofline, never marketed as benchmark: entire dense weight file must be read per step.
+  // MoE weights active per token unknown => do not assume total params or proportional resident weights.
+  if(!number(s.experts)&&output.placement!=='hybrid-gpu-cpu'){
+    const bandwidth=output.placement==='fully-gpu-resident'?hardware.gpuMemoryBandwidthBytesPerSecond:hardware.memory?.bandwidthBytesPerSecond;
+    if(number(bandwidth)&&output.placement!=='insufficient-memory'&&output.placement!=='insufficient-information')output.speed={promptTokensPerSecond:null,generationTokensPerSecond:null,generationRooflineTokensPerSecond:bandwidth/weights,source:'theoretical-weight-bandwidth-upper-bound'};
+  }
+  return output;
+}
+export const estimateContextLadder=(model,hw,options={})=>(options.contexts??CONTEXTS).map(contextTokens=>estimateCompatibility(model,hw,{...options,contextTokens}));

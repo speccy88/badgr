@@ -55,6 +55,7 @@ ${chalk.bold('COMMANDS')}
   ${chalk.cyan('badgr detect <path>')}       Inspect a project and report the GPU job Badgr would run
   ${chalk.cyan('badgr run <command>')}       Run a one-off GPU job
   ${chalk.cyan('badgr local')}  Open Badgr Local (control panel and local API). No account, no Ollama or Docker needed
+  ${chalk.cyan('badgr enhance')}    Explore the opt-in local benchmark lab (use --help)
   ${chalk.cyan('badgr benchmark')}  Find the best local model for this computer and get a shareable result card (short form: badgr bench)
   ${chalk.cyan('badgr launch <model>')}  Serve a local model (for example qwen3:8b) and open the Badgr Local control panel. No account needed
   ${chalk.cyan('badgr launch cline|claude|codex|opencode|commandcode|playwright "<task>"')}  Run a coding/testing workload on a CPU VM — image + command auto-selected
@@ -327,6 +328,7 @@ async function main() {
     case 'detect':   return detectCommand(config, rest, chalk);
     case 'run':      return runCommand(config, rest, chalk);
     case 'local':    return localCommand(rest, chalk);
+    case 'enhance': return localCommand(['enhance', ...rest], chalk);
     case 'benchmark':
     case 'bench':    return localCommand(['benchmark', ...rest], chalk);
     case 'launch':   return appIdForLaunch(rest) ? launchAppCommand(config, rest, chalk) : modelIdForLaunch(rest) ? launchModelCommand(config, rest, chalk) : launchCommand(config, rest, chalk);
