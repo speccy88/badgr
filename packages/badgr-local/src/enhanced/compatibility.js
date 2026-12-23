@@ -8,13 +8,13 @@ const known=(n)=>Number.isFinite(n)&&n>=0;
 const finiteArray=(v,i)=>Array.isArray(v)?v[i]:v;
 const runtimeFormats={'llama.cpp':['gguf'],'llama.cpp-cpu':['gguf'],'llama.cpp-cuda':['gguf'],'llama.cpp-metal':['gguf'],'llama.cpp-vulkan':['gguf'],'llama.cpp-rocm':['gguf'],mlx:['mlx'],'mlx-lm':['mlx'],ollama:['ollama','gguf'],vllm:['safetensors'],'openai-compatible':[]};
 const bits={'f16':2,'bf16':2,'f32':4,'q8_0':34/32,'q4_0':18/32};
-export function kvEstimate(model,{contextTokens=8192,concurrency=1,cacheType='f16',respectSlidingWindow=false}={}) {
+export function kvEstimate(model,{contextTokens=8192,concurrency=1,cacheType='f16',cacheTypeK=cacheType,cacheTypeV=cacheType,respectSlidingWindow=false}={}) {
   const s=model.shape??model;
   if((s.architecture??'').match(/(?:mamba|rwkv|recurrent|jamba|retnet|hybrid)/i)&&!Array.isArray(s.layerTypes)&&!Array.isArray(s.kvHeads))return {bytes:null,reason:'hybrid/recurrent architecture requires explicit layer shapes'};
-  if(!Number.isSafeInteger(contextTokens)||contextTokens<=0||!Number.isSafeInteger(concurrency)||concurrency<=0||!bits[cacheType])return {bytes:null,reason:'invalid context, concurrency or cache type'};
+  if(!Number.isSafeInteger(contextTokens)||contextTokens<=0||!Number.isSafeInteger(concurrency)||concurrency<=0||!bits[cacheTypeK]||!bits[cacheTypeV])return {bytes:null,reason:'invalid context, concurrency or cache type'};
   if(!Number.isInteger(s.layers)||s.layers<1||s.layers>4096)return {bytes:null,reason:'layer count unavailable'};
   let total=0,full=0,sliding=0,recurrent=0;
-  const per=bits[cacheType]; const sw=s.slidingWindow;
+  const perK=bits[cacheTypeK],perV=bits[cacheTypeV]; const sw=s.slidingWindow;
   for(let l=0;l<s.layers;l++){
     const type=s.layerTypes?.[l]??'full';
     let heads=finiteArray(s.kvHeads,l),kh=finiteArray(s.keyHeadDim,l),vh=finiteArray(s.valueHeadDim,l);
@@ -33,8 +33,8 @@ export function kvEstimate(model,{contextTokens=8192,concurrency=1,cacheType='f1
     const tokens=respectSlidingWindow&&explicitSliding&&number(sw)?Math.min(contextTokens,sw):contextTokens;
     if(tokens<contextTokens)sliding++;else full++;
     // Cache quantization blocks must accommodate a whole head row.
-    if(cacheType.startsWith('q')&&(kh%32!==0||vh%32!==0))return {bytes:null,reason:'KV head dimension incompatible with cache type'};
-    total+=tokens*heads*(kh+vh)*per;
+    if((cacheTypeK.startsWith('q')&&kh%32!==0)||(cacheTypeV.startsWith('q')&&vh%32!==0))return {bytes:null,reason:'KV head dimension incompatible with cache type'};
+    total+=tokens*heads*(kh*perK+vh*perV);
   }
   return {bytes:Math.ceil(total*concurrency),fullLayers:full,slidingLayers:sliding,recurrentLayers:recurrent,assumptions:['KV cache estimate from architecture fields','missing KV head count upper-bounded by query heads','SWA capped only with an explicit supported runtime option']};
 }
@@ -79,14 +79,19 @@ export function estimateCompatibility(model,hardware,options={}){
   const kv=kvEstimate(model,{...options,contextTokens,concurrency});
   const microbatch=options.microbatch??512;
   const logits=number(s.vocabSize)?s.vocabSize*microbatch*4:0;
+  // Advisory range only: no distribution/coverage claim. Worst-case microbatch
+  // output logits are included at the high end; low end uses one output.
+  const overheadRange=number(weights)?{lowerBytes:Math.ceil(256*MIB+weights*.02+(number(s.vocabSize)?s.vocabSize*4:0)),upperBytes:Math.ceil(1536*MIB+weights*.10+logits),source:'uncalibrated-scenario-range'}:null;
   // Deliberately clearly labelled estimate; 1 GiB baseline plus 5% of model weights.
   const overhead=options.runtimeOverheadBytes??(number(weights)?GIB+Math.ceil(weights*.05)+logits:null);
   const output={source:'estimated',runtime,contextTokens,concurrency,weightsBytes:weights,kvBytes:kv.bytes,overheadBytes:overhead,
-    totalBytes:null,budget,placement:'insufficient-information',status:'insufficient-information',reasons:[],speed:{promptTokensPerSecond:null,generationTokensPerSecond:null,source:'unavailable'}};
+    totalBytes:null,overheadRange,budget,placement:'insufficient-information',status:'insufficient-information',reasons:[],speed:{promptTokensPerSecond:null,generationTokensPerSecond:null,source:'unavailable'}};
   if(runtime.state==='unsupported'){output.status='unsupported-runtime';output.reasons.push(runtime.reason);return output;}
   if(number(s.contextLength)&&contextTokens>s.contextLength){output.status='unsupported-context';output.reasons.push('requested context exceeds declared native context');return output;}
   if(!number(weights)||!known(kv.bytes)||!known(overhead)){output.reasons.push(!number(weights)?'weight size unavailable':kv.reason??'runtime overhead unknown');return output;}
-  const total=weights+kv.bytes+overhead;output.totalBytes=total;output.reasons.push('runtime overhead estimated (not calibrated); placement is advisory');
+  const total=weights+kv.bytes+overhead;output.totalBytes=total;
+  output.totalRange=overheadRange?{lowerBytes:weights+kv.bytes+overheadRange.lowerBytes,upperBytes:weights+kv.bytes+overheadRange.upperBytes,source:'uncalibrated-scenario-range'}:null;
+  output.reasons.push(options.runtimeOverheadBytes===undefined?'runtime overhead estimated (not calibrated); placement is advisory':'runtime overhead supplied by caller; placement is advisory');
   const rt=options.runtime??'';
   const caps=hardware.runtimes?.[rt]??{};
   const allowGpu=/cuda|vulkan|rocm/.test(rt)||caps.gpu===true;
@@ -117,3 +122,24 @@ export function estimateCompatibility(model,hardware,options={}){
   return output;
 }
 export const estimateContextLadder=(model,hw,options={})=>(options.contexts??CONTEXTS).map(contextTokens=>estimateCompatibility(model,hw,{...options,contextTokens}));
+
+
+/**
+ * Evaluate an observation without mislabeling summed RAM, resident-allocator logs or
+ * NVML sampled maxima as process peak VRAM. Caller must supply a matched observation.
+ * Measured GPU delta is directly comparable only for fully GPU-resident inference;
+ * unified pool and RSS counters are deliberately rejected.
+ */
+export function compareMeasuredFootprint(estimate,observation){
+ const fail=reason=>({comparable:false,reason});
+ if(!estimate||!observation)return fail('missing estimate or observation');
+ if(estimate.placement!=='fully-gpu-resident'||observation.residency!=='fully-gpu-resident')return fail('not confirmed fully GPU-resident');
+ if(observation.metric!=='dedicated-gpu-memory-delta')return fail('memory scope differs; need dedicated GPU delta');
+ if(observation.contextTokens!==estimate.contextTokens||observation.concurrency!==estimate.concurrency)return fail('context or concurrency mismatch');
+ if(!known(observation.baselineBytes)||!known(observation.peakBytes)||observation.peakBytes<observation.baselineBytes||!number(estimate.totalBytes))return fail('missing or invalid measured baseline/peak');
+ const delta=observation.peakBytes-observation.baselineBytes;
+ if(delta<=0)return fail('measurement did not observe allocation');
+ const error=estimate.totalBytes-delta;
+ return {comparable:true,source:'measured-observation-vs-estimate',metric:observation.metric,samplingIntervalMs:observation.samplingIntervalMs??null,observedPeakIsLowerBound:observation.samplingIntervalMs>0,
+   observedDeltaBytes:delta,estimateBytes:estimate.totalBytes,errorBytes:error,errorPercent:100*error/delta,residualOverheadBytes:Math.max(0,delta-estimate.weightsBytes-estimate.kvBytes),notes:['file weights and runtime tensor allocation may differ','sampled peak can miss transients','host overhead not measured by dedicated GPU counter']};
+}

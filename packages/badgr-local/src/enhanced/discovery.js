@@ -10,7 +10,7 @@ const SAFE_SHA=/^[a-f0-9]{40,64}$/i;
 const ANCILLARY=/(?:^|[-_.\/])(?:mmproj|projector|adapter|lora|controlvector|mtp|draft|dspark|dflash|embed|reranker)(?:[-_.\/]|$)/i;
 const SPLIT_GGUF=/^(.*)-(\d{5})-of-(\d{5})\.gguf$/i;
 const SPLIT_SAFE=/^(.*)-(\d{5})-of-(\d{5})\.safetensors$/i;
-const QUANT=/(?:^|[-.])((?:I?Q[1-8](?:_[A-Z0-9]+)*|MXFP4|TQ[12]_0|BF16|F16|F32|FP8|INT[248]|TERNARY|UD-IQ[1-8](?:_[A-Z0-9]+)*|UD-Q[1-8](?:_[A-Z0-9]+)*))(?=$|[-.])/i;
+const QUANT=/(?:^|[-.])((?:I?Q[1-8](?:_[A-Z0-9]+)*|MXFP4|TQ[12]_0|BF16|F16|F32|FP16|FP32|FP8|INT[248]|TERNARY|UD-IQ[1-8](?:_[A-Z0-9]+)*|UD-Q[1-8](?:_[A-Z0-9]+)*))(?=$|[-.])/i;
 const bytes=f=>Number.isSafeInteger(f?.sizeBytes)&&f.sizeBytes>=0?f.sizeBytes:null;
 const sum=arr=>arr.every(x=>bytes(x)!==null)?arr.reduce((n,x)=>n+x.sizeBytes,0):null;
 const normalizeFile=f=>({path:f.path??f.rfilename,sizeBytes:f.size??f.sizeBytes??f.lfs?.size??null,sha256:f.lfs?.oid??f.lfs?.sha256??null});
@@ -145,7 +145,11 @@ export async function discoverHfRepo(repo,opts={}){
   createdAt:info.createdAt??null,modifiedAt:info.lastModified??null,downloads:info.downloads??null,likes:info.likes??null,gated:!!info.gated,private:!!info.private,pipeline:info.pipeline_tag??null,
   totalParameters:shape.totalParameters,activeParameters:null,toolCalling:info.tags?.some(t=>/^(tool-calling|function-calling)$/.test(t))?'declared':null,
   reasoning:info.tags?.includes('reasoning')?'declared':null,multimodal:/image-text|any-to-any|audio-text/.test(info.pipeline_tag??'')?'declared':null,chatTemplate:info.gguf?.chat_template?'declared':null,
-  treeComplete,shape,variants:enriched.map(v=>({...v,repo,revision,baseModel:baseOf(info),source:'huggingface',id:repo+'@'+(revision??'unresolved')+':'+v.stem,
+  treeComplete,shape,variants:enriched.map(v=>({...v,repo,revision,baseModel:baseOf(info),publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
+    createdAt:info.createdAt??null,modifiedAt:info.lastModified??null,downloads:info.downloads??null,likes:info.likes??null,pipeline:info.pipeline_tag??null,
+    totalParameters:shape.totalParameters,activeParameters:null,toolCalling:info.tags?.some(t=>/^(tool-calling|function-calling)$/.test(t))?'declared':null,
+    reasoning:info.tags?.includes('reasoning')?'declared':null,multimodal:/image-text|any-to-any|audio-text/.test(info.pipeline_tag??'')?'declared':null,
+    chatTemplate:info.gguf?.chat_template?'declared':null,source:'huggingface',id:repo+'@'+(revision??'unresolved')+':'+v.stem,
     urls:revision&&!info.gated&&!info.private?v.files.map(f=>HUB+'/'+id+'/resolve/'+revision+'/'+f.path.split('/').map(encodeURIComponent).join('/')):[],gated:!!info.gated}))};
 }
 export async function discoverHuggingFace(opts={}){
@@ -168,12 +172,12 @@ export async function discoverHuggingFace(opts={}){
  return {repositories:repos,variants:repos.flatMap(r=>r.variants),pagination,discoveredRepositories:byId.size,processedRepositories:ids.length,incomplete:ids.length<byId.size||pagination.some(p=>!p.complete)||errors.length>0,errors};
 }
 async function localScan(root,{maxFiles=20000,maxDepth=12}={}){
- const out=[];let incomplete=false;
+ const out=[];let incomplete=false,visited=0;
  async function walk(dir,depth){
-   if(depth>maxDepth||out.length>=maxFiles){incomplete=true;return;}
+   if(depth>maxDepth||out.length>=maxFiles||visited>=maxFiles*10){incomplete=true;return;}
    let entries;try{entries=await fs.readdir(dir,{withFileTypes:true});}catch{return;}
    for(const ent of entries){
-     if(out.length>=maxFiles){incomplete=true;return;}
+     if(out.length>=maxFiles||visited++>=maxFiles*10){incomplete=true;return;}
      if(ent.name.startsWith('.')||ent.name==='blobs'||ent.name==='refs')continue;
      const full=path.join(dir,ent.name);
      if(ent.isDirectory())await walk(full,depth+1);
@@ -200,7 +204,9 @@ export async function discoverLocalModels(roots=[],opts={}){
     const tags=opts.mlxRoots?.some(r=>path.resolve(r)===path.resolve(root))?['mlx']:[];
     for(const v of groupWeightFiles(files,{repo,config,tags,treeComplete:!res.incomplete})){
       const absoluteFiles=v.files.map(f=>({...f,path:path.join(dir,f.path)}));
-      const key=(await Promise.all(absoluteFiles.map(f=>fs.realpath(f.path)))).join('|');if(seen.has(key))continue;seen.add(key);
+      const realFiles=await Promise.all(absoluteFiles.map(f=>fs.realpath(f.path)));
+      absoluteFiles.forEach((f,i)=>{const b=path.basename(realFiles[i]);if(/^[a-f0-9]{64}$/i.test(b)&&realFiles[i].includes(path.sep+'blobs'+path.sep))f.sha256=b;});
+      const key=realFiles.join('|');if(seen.has(key))continue;seen.add(key);
       let shape=fromConfig(config);
       let headerWarning=null;
       if(v.format==='gguf'){try{const h=await readGgufMetadata(absoluteFiles[0].path);shape=fromGguf(h);headerWarning=h.warning;}catch(e){errors.push({model:v.stem,error:e.message});v.complete=false;v.weightBytes=null;headerWarning=e.message;}}
@@ -212,6 +218,58 @@ export async function discoverLocalModels(roots=[],opts={}){
  }
  return {variants,errors,incomplete:errors.length>0};
 }
+// Local Ollama content-addressed manifests. Caller explicitly supplies a models root.
+// Never inspect process env, credentials, or download registry blobs.
+export async function discoverOllamaManifests(roots=[],{maxManifests=10000}={}){
+ const variants=[],errors=[];
+ for(const requestedRoot of roots){
+  try{
+   const root=await fs.realpath(requestedRoot), manifestRoot=path.join(root,'manifests'),blobs=path.join(root,'blobs');
+   const manifestReal=await fs.realpath(manifestRoot),blobReal=await fs.realpath(blobs);
+   const contained=(child,parent)=>{const rel=path.relative(parent,child);return rel!==''&&rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel);};
+   if(!contained(manifestReal,root)||!contained(blobReal,root))throw new Error('manifest or blob store outside selected root');
+   const max=boundedInt(maxManifests,10000,50000);let count=0,visited=0;
+   async function walk(dir,depth){
+    if(depth>10||count>=max||visited>=max*10)return;
+    for(const entry of await fs.readdir(dir,{withFileTypes:true})){
+      if(count>=max||visited++>=max*10)return;
+      if(entry.isSymbolicLink())continue;
+      const file=path.join(dir,entry.name);
+      if(entry.isDirectory()){await walk(file,depth+1);continue;}
+      if(!entry.isFile())continue;count++;
+      try{
+       const st=await fs.stat(file);if(st.size>1024*1024)throw new Error('manifest too large');
+       const raw=JSON.parse(await fs.readFile(file,'utf8')),layers=raw.layers;
+       if(!Array.isArray(layers)||layers.length>512)throw new Error('malformed Ollama manifest');
+       const parts=path.relative(manifestReal,file).split(path.sep);
+       if(parts.length<3)throw new Error('manifest path is not a model tag');
+       const tag=parts.pop(),repo=parts.join('/'),name=repo+':'+tag;
+       const weights=layers.filter(l=>l?.mediaType==='application/vnd.ollama.image.model');
+       if(weights.length!==1)throw new Error('Ollama manifest has unsupported model-layer count');
+       let complete=true, auxiliaryBytes=0, shape={},quantization=null;
+       const entries=[];
+       for(const l of layers.filter(v=>/application\/vnd\.ollama\.image\.(model|projector|adapter)$/.test(v?.mediaType??''))){
+        if(!/^sha256:[a-f0-9]{64}$/i.test(l.digest??'')){complete=false;continue;}
+        const ref=path.join(blobReal,l.digest.replace(':','-'));let b=null;
+        try{const real=await fs.realpath(ref);if(!contained(real,blobReal))throw new Error('blob path outside selected store');const bstat=await fs.stat(real);if(bstat.isFile())b={path:real,sizeBytes:bstat.size,sha256:l.digest.slice(7),mediaType:l.mediaType};}catch{}
+        if(!b||!Number.isSafeInteger(l.size)||l.size!==b.sizeBytes){complete=false;continue;}
+        entries.push(b);
+        if(l===weights[0]){try{const h=await readGgufMetadata(b.path);shape=fromGguf(h);quantization=h.kv['general.file_type']===undefined?null:'gguf-type-'+h.kv['general.file_type'];}catch{complete=false;}}
+        else auxiliaryBytes+=b.sizeBytes;
+       }
+       const weight=entries.find(b=>b.mediaType==='application/vnd.ollama.image.model');
+       variants.push({id:name,repo,tag,revision:weights[0].digest??null,format:'ollama',weightBytes:complete&&weight?weight.sizeBytes+auxiliaryBytes:null,
+        auxiliaryBytes,quantization,shape,files:entries,installed:complete,complete,source:'ollama-manifest'});
+      }catch(e){errors.push({manifest:path.relative(manifestReal,file),error:e.message});}
+    }
+   }
+   await walk(manifestReal,0);
+   if(count>=max||visited>=max*10)errors.push({source:'ollama-manifest',error:'manifest scan budget exceeded'});
+  }catch(e){errors.push({source:'ollama-manifest',error:e.message});}
+ }
+ return {variants,errors,incomplete:errors.length>0};
+}
+
 export async function discoverOllama({url='http://127.0.0.1:11434',fetchImpl=fetch}={}){
  // Local service only; do not forward auth or arbitrary URLs.
  const u=new URL(url);if(!['127.0.0.1','localhost','[::1]'].includes(u.hostname)||!['http:','https:'].includes(u.protocol)||u.username||u.password)throw new Error('Ollama discovery requires loopback endpoint');
@@ -222,9 +280,12 @@ export async function discoverOllama({url='http://127.0.0.1:11434',fetchImpl=fet
 }
 export function groupVariants(variants){
  const groups=new Map();
- for(const v of variants){const key=[v.baseModel??v.repo??v.id,v.format,v.quantization,v.weightBytes].join('|');if(!groups.has(key))groups.set(key,[]);groups.get(key).push(v);}
- // Retains provenance and revision of every publisher; no content-identity claim.
- return [...groups.values()].map(group=>({baseModel:group[0].baseModel??group[0].repo,format:group[0].format,quantization:group[0].quantization,variants:group}));
+ for(const v of variants){const label=v.baseModel??v.repo??v.id,key=Array.isArray(label)?JSON.stringify(label):String(label);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(v);}
+ // Group quantizations by underlying model while retaining every publisher and
+ // revision. Size/name equality is never taken as proof of identical content.
+ return [...groups.values()].map(group=>({baseModel:group[0].baseModel??group[0].repo??group[0].id,
+   formats:[...new Set(group.map(v=>v.format))],quantizations:[...new Set(group.map(v=>v.quantization))],
+   variants:group.sort((a,b)=>(a.weightBytes??Infinity)-(b.weightBytes??Infinity)||String(a.id).localeCompare(String(b.id)))}));
 }
 export async function discoverModels(options={}){
  let cache=options.metadataCache??new Map();
@@ -233,6 +294,7 @@ export async function discoverModels(options={}){
  const variants=[],errors=[],sources=[];
  if(options.huggingFace!==false){const h=await discoverHuggingFace(options);variants.push(...h.variants);errors.push(...h.errors);sources.push({source:'huggingface',pagination:h.pagination,incomplete:h.incomplete,repositories:h.discoveredRepositories});}
  if(options.localRoots?.length||options.mlxRoots?.length){const l=await discoverLocalModels([...new Set([...(options.localRoots??[]),...(options.mlxRoots??[])])],options);variants.push(...l.variants);errors.push(...l.errors);sources.push({source:'local',incomplete:l.incomplete});}
+ if(options.ollamaRoots?.length){const l=await discoverOllamaManifests(options.ollamaRoots,options);variants.push(...l.variants);errors.push(...l.errors);sources.push({source:'ollama-manifest',incomplete:l.incomplete});}
  if(options.ollama){try{variants.push(...await discoverOllama(options));sources.push({source:'ollama',incomplete:false});}catch(e){errors.push({source:'ollama',error:e.message});}}
  for(const [name,p] of Object.entries(options.providers??{})){try{const rows=await p(options);if(!Array.isArray(rows))throw new Error('invalid provider response');variants.push(...rows.map(v=>({...v,source:name})));sources.push({source:name,incomplete:false});}catch(e){errors.push({source:name,error:e.message});}}
  if(options.metadataCachePath){try{const tmp=options.metadataCachePath+'.tmp-'+process.pid;await fs.mkdir(path.dirname(options.metadataCachePath),{recursive:true});const value=JSON.stringify([...cache]);if(Buffer.byteLength(value)<=16*1024*1024){await fs.writeFile(tmp,value,{mode:0o600});await fs.rename(tmp,options.metadataCachePath);}}catch(e){errors.push({source:'metadata-cache',error:e.code??'cache write failed'});}}

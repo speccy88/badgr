@@ -1,5 +1,6 @@
 // Synthetic, original fixtures. SPDX-License-Identifier: Apache-2.0
 import recovered from './recovered-portable.js';
+import piNumreport from './pi-numreport-reconstructed.js';
 import reconstructed from './custom-research-reconstructed.js';
 export const VERSION = 'badgr.synthetic.v1';
 export const DEFAULT_BUDGET = Object.freeze({ maxIterations: 16, maxToolCalls: 24, maxTokens: 1536, timeoutMs: 240000, requestTimeoutMs: 120000, context: 8192, temperature: 0.2, topP: 0.95, topK: 20, thinking: false });
@@ -75,6 +76,7 @@ function caseData(category, i, seed) {
 const counts={mathematics:20,general_knowledge:20,instruction_following:20,structured_json:15,basic_tool_calling:20,multi_step_tool_calling:20,file_manipulation:15,python_programming:15,debugging:15,data_analysis:15,error_recovery:10,contradictory_information:10,prompt_injection:10,long_context:15,french_language:15,assistant_ladder:18};
 export function buildCases(level='extended',seed=0) {
   if (!Number.isInteger(seed)) throw new TypeError('seed must be an integer');
+  if(level==='historical-pi-numreport')return structuredClone(piNumreport.cases);
   if(level==='historical-portable') return structuredClone(recovered.cases);
   if(level==='historical-nanobot-27') return structuredClone(recovered.cases.filter(c=>c.id.startsWith('nanobot-')));
   if(level==='historical-ladder-18') return structuredClone(recovered.cases.filter(c=>c.id.startsWith('ladder-')));

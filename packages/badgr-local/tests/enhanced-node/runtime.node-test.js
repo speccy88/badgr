@@ -13,13 +13,13 @@ test('OpenAI streamed content, fragmented tool call, genuine usage and null nati
     assert.equal(body.stream,true);assert.equal(body.max_tokens,8);
     return sse([
       {choices:[{delta:{content:'Hi ',tool_calls:[{index:0,id:'call_1',function:{name:'python',arguments:'{"x":'}}]}}]},
-      {choices:[{delta:{content:'Fred',tool_calls:[{index:0,function:{arguments:'3}'}}]}}]},
+      {choices:[{delta:{content:'Alex',tool_calls:[{index:0,function:{arguments:'3}'}}]}}]},
       {choices:[{delta:{},finish_reason:'tool_calls'}]},
       {choices:[],usage:{prompt_tokens:9,completion_tokens:4}}
     ]);
   }});
   await api.load();const out=await api.generate({messages:[{role:'user',content:'hi'}],maxTokens:8});
-  assert.equal(out.text,'Hi Fred');
+  assert.equal(out.text,'Hi Alex');
   assert.equal(out.toolCalls[0].function.arguments,'{"x":3}');
   assert.equal(out.usage.outputTokens,4);assert.equal(out.metrics.generationTokensPerSecond,null);
   assert.ok(out.metrics.endToEndOutputTokensPerSecond>0);assert.ok(out.metrics.ttftMs>=0);

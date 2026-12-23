@@ -2,7 +2,7 @@
 // Protocol fixture only; this is never used as real inference or performance evidence.
 import http from 'node:http';
 const args=process.argv.slice(2);
-if(args.includes('--help')){console.log('--host HOST\n--port PORT\n--api-key KEY\n--ctx-size N\n--n-gpu-layers N\n--alias NAME\n--parallel N\n--jinja\n--list-devices');process.exit(0);}
+if(args.includes('--help')){console.log('--host HOST\n--port PORT\n--api-key KEY\n--ctx-size N\n--n-gpu-layers N\n--alias NAME\n--parallel N\n--jinja\n--list-devices\n--device NAME\n--no-op-offload\n--no-kv-offload');process.exit(0);}
 if(args.includes('--list-devices')){console.log('Available devices:\n  CUDA0: fixture only');process.exit(0);}
 const get=k=>args[args.indexOf(k)+1];
 const port=Number(get('--port')),host=get('--host'),key=get('--api-key'),model=get('--alias');

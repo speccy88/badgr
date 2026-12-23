@@ -176,10 +176,10 @@ export class OpenAIBackend {
   async generate(req) {
     configKeys(req.config,[]);
     const body = commonBody(this.model,{...this.defaultConfig,...req});
-    configKeys(this.defaultConfig,this.kind.startsWith('llama.cpp')?llamaChatOptions:chatOptions);
+    configKeys(this.defaultConfig,(this.kind.startsWith('llama.cpp')||this.kind==='mlx')?llamaChatOptions:chatOptions);
     const parameters={...this.defaultConfig,...req};
     if(parameters.top_k!==undefined||parameters.thinking!==undefined){
-      if(!this.kind.startsWith('llama.cpp'))fail('unsupported_parameter','top_k and thinking are llama.cpp-specific request options.');
+      if(!this.kind.startsWith('llama.cpp')&&this.kind!=='mlx')fail('unsupported_parameter','top_k and thinking require a runtime-specific request adapter.');
       if(parameters.top_k!==undefined)body.top_k=int('top_k',parameters.top_k,0,1000000);
       if(parameters.thinking!==undefined){if(typeof parameters.thinking!=='boolean')fail('invalid_config','thinking must be boolean.');body.chat_template_kwargs={enable_thinking:parameters.thinking};}
     }
@@ -357,7 +357,7 @@ function parseResidency(log) {
   const matches=[...log.matchAll(/offloaded\s+(\d+)\s*\/\s*(\d+)\s+layers to GPU/gi)];
   const m=matches.at(-1);
   if(!m)return 'unknown';
-  return Number(m[1])===0?'cpu':Number(m[1])===Number(m[2])?'gpu-reported-full':'hybrid-reported';
+  return Number(m[1])===0?'cpu-weights-reported':Number(m[1])===Number(m[2])?'gpu-reported-full':'hybrid-reported';
 }
 
 export class ManagedServerBackend extends OpenAIBackend {
@@ -390,7 +390,8 @@ export class ManagedServerBackend extends OpenAIBackend {
       // MLX auto-loading custom Hub code must be explicitly opted into by a separate app;
       // refuse known auto_map/custom code in local config before process launch.
       const cfg=JSON.parse(await readFile(path.join(this.modelPath,'config.json'),'utf8').catch(()=>'{ "auto_map": "unknown" }'));
-      if(cfg.auto_map)fail('unsafe_model','Custom model code or missing config.json; managed MLX will not launch it.');
+      const tokenizerCfg=JSON.parse(await readFile(path.join(this.modelPath,'tokenizer_config.json'),'utf8').catch(()=>'{}'));
+      if(cfg.auto_map||cfg.model_file||tokenizerCfg.auto_map||tokenizerCfg.model_file)fail('unsafe_model','Custom model/tokenizer code or missing config.json; managed MLX will not launch it.');
     }
     await this.probe();
     if(signal?.aborted)fail('cancelled','Runtime launch cancelled.');
@@ -401,6 +402,7 @@ export class ManagedServerBackend extends OpenAIBackend {
       if(a==='cpu'){
         if(config.gpuLayers!==undefined&&config.gpuLayers!==0)fail('invalid_config','CPU baseline requires gpuLayers=0.');
         config.gpuLayers=0;
+        for(const f of ['--device','--no-kv-offload','--no-op-offload'])if(!hasFlag(this.help,f))fail('unsupported_runtime','Strict CPU mode requires '+f+' to avoid hidden GPU compute/KV offload; use auto with unknown residency if these flags are not available.');
       }else if(a!=='auto'){
         const match=a==='rocm'?/(ROCm|HIP\d|ROCm\d)/i:new RegExp(a,'i');
         if(!this.devices||!match.test(this.devices))fail('unsupported_runtime','Requested acceleration not reported by installed binary --list-devices: '+a);
@@ -430,15 +432,16 @@ export class ManagedServerBackend extends OpenAIBackend {
         if(!f)fail('unsupported_runtime','llama.cpp cannot explicitly bound context.');
         args.push(f,'4096');
       }
+      if(this.acceleration==='cpu')args.push('--device','none','--no-kv-offload','--no-op-offload');
       args.push(...knobs);this.authHeaders={authorization:'Bearer '+key};
     }
     const start=performance.now();
-    this.child=this.spawnImpl(this.binary,args,{stdio:['ignore','pipe','pipe'],windowsHide:true});
+    this.child=this.spawnImpl(this.binary,args,{stdio:['ignore','pipe','pipe'],windowsHide:true,env:this.kind==='mlx'?{...process.env,HF_HUB_OFFLINE:'1',TRANSFORMERS_OFFLINE:'1'}:process.env});
     const child=this.child;
     this.exitHook=()=>{try{child.kill('SIGKILL');}catch{}};process.once('exit',this.exitHook);
     let spawnError=false;
     child.once('error',()=>{spawnError=true;});
-    const append=c=>{this.logs=(this.logs+String(c)).slice(-256000);this.residency=parseResidency(this.logs);};
+    const append=c=>{this.logs=(this.logs+String(c)).slice(-256000);this.residency=parseResidency(this.logs);if(this.acceleration==='cpu'&&this.residency==='cpu-weights-reported')this.residency='cpu-configured-weights-reported';};
     child.stdout?.on('data',append); child.stderr?.on('data',append);
     try{
       while(performance.now()-start<this.startTimeoutMs){
@@ -446,8 +449,13 @@ export class ManagedServerBackend extends OpenAIBackend {
         if(spawnError||child.exitCode!==null||child.signalCode!==null)fail('launch_failed','Managed runtime exited before readiness.');
         try{
           const list=await OpenAIBackend.prototype.probe.call(this);
-          if(list.models.length && !spawnError && child.exitCode===null){
-            this.model=list.models.includes(model)?model:list.models[0];
+          if((list.models.length||this.kind==='mlx') && !spawnError && child.exitCode===null){
+            // MLX legacy server advertises cached models; default_model maps to explicit CLI --model.
+            // Never select an unrelated first cached model. If explicit absolute model path is reported, use only it.
+            if(this.kind==='mlx')this.model=list.models.includes(this.modelPath)?this.modelPath:'default_model';
+            else if(list.models.includes(model))this.model=model;
+            else if(list.models.length===1)this.model=list.models[0];
+            else fail('protocol_error','Owned server returned an ambiguous model list.');
             // Never mark a lone GPU as fully offloaded without explicit log evidence.
             this.owner=this;
             return {managed:true,loadMs:performance.now()-start,residency:this.residency,model:this.model,config:{...config},command:{binary:this.binary,args:args.map((v,i)=>args[i-1]==='--api-key'?'<runtime-generated-key>':v)}};

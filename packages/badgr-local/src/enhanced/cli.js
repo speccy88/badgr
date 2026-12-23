@@ -12,6 +12,7 @@ const HELP=`Usage: badgr enhance <command> [options]
   probe --config FILE           Check a local runtime without starting/downloading models
   perf --config FILE            Benchmark attached or explicitly configured local runtime
   native-bench --config FILE    Run an installed llama-bench binary (pp512/tg128)
+  native-mlx --config FILE      Run native MLX-LM measurements with local model
   tune --config FILE            Bounded measured successive halving
   agent --config FILE           Run synthetic reference-agent suite with isolation
   plan --config FILE --dry-run  Build a bounded new-model review queue; no downloads
@@ -46,8 +47,8 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','estimate','probe','perf','native-bench','tune','agent','plan']);
-const lockedCommands=new Set(['discover','perf','native-bench','tune','agent','plan','import']);
+const configCommands=new Set(['discover','estimate','probe','perf','native-bench','native-mlx','tune','agent','plan']);
+const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
  if(!command||command==='help'||command==='--help'||command==='-h'){say(HELP);return 0;}
@@ -97,12 +98,15 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     if(!c.backend?.model)throw new Error('Config needs backend.model');
     const backend=createBackend(c.backend);const hardware=await profile(),runId=randomUUID();
     const result=await benchmarkBackend(backend,{...c.benchmark,signal:abort.signal,
-      onTrial:row=>store.add(envelope('performance',safePayload({kind:'trial',runId,model:backend.model,backend:backend.kind,hardware,artifactId:c.artifactId??null,config:c.benchmark?.config??{},trial:row})))});
-    persist('performance',result,{kind:'run',runId,hardware,artifactId:c.artifactId??null});
+      onTrial:row=>store.add(envelope('performance',safePayload({kind:'trial',runId,model:c.backend.model,servedModel:backend.model,backend:backend.kind,hardware,artifactId:c.artifactId??null,config:c.benchmark?.config??{},trial:row})))});
+    persist('performance',result,{kind:'run',runId,hardware,model:c.backend.model,servedModel:result.model,artifactId:c.artifactId??null});
     if(result.loadFailure||result.cleanupFailure||result.summary?.infrastructureFailures) return 1;break;
   }
   case 'native-bench':{
     const {runLlamaBench}=await import('./llama-bench.js');const r=await runLlamaBench({...c,signal:abort.signal});persist('performance',r,{kind:'native-bench',model:c.model??'local artifact',artifactId:c.artifactId??null,hardware:await profile()});break;
+  }
+  case 'native-mlx':{
+    const {runMlxNative}=await import('./mlx-native.js');const r=await runMlxNative({...c,signal:abort.signal});persist('performance',r,{kind:'native-mlx',model:c.model??'local artifact',artifactId:c.artifactId??null,hardware:await profile()});break;
   }
   case 'tune':{
     const {tuneBackend}=await import('./tune.js');const r=await tuneBackend({...c,signal:abort.signal});
@@ -114,7 +118,8 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     const adapter=createOpenAIAdapter({baseUrl:c.baseUrl,model:c.model,apiKey:c.apiKey,extensions:c.extensions,allowRemote:false});
     const sandbox=c.image?new PodmanSandbox({image:c.image,rootDir:c.rootDir}):null;
     const hardware=await profile(),runId=randomUUID();
-    const r=await runSuite({level:c.level??'quick',adapter,sandbox,signal:abort.signal,budget:c.budget,
+    const {createFramework}=await import('./frameworks.js');const framework=c.framework?await createFramework(c.framework,{depsDir:c.depsDir}):undefined;
+    const r=await runSuite({level:c.level??'quick',adapter,sandbox,framework,signal:abort.signal,budget:c.budget,
       onResult:row=>store.add(envelope('agent',safePayload({kind:'trial',runId,model:c.model,hardware,trial:row})))});
     const {results,...summaryRecord}=r;
     persist('agent',summaryRecord,{kind:'run',runId,model:c.model,hardware});

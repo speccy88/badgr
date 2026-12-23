@@ -1,6 +1,7 @@
 /** Reproducible actual trials. Unsupported metrics are null, not zero or estimates. */
 import { performance } from 'node:perf_hooks';
 import { BackendError, createBackend } from './runtime.js';
+import { sampleOwnedRuntime } from './process-metrics.js';
 const finite = x=>typeof x==='number'&&Number.isFinite(x);
 const valid = xs=>xs.filter(finite);
 export function percentile(xs,p){
@@ -75,17 +76,17 @@ function summarize(trials){
 export {DEFAULT_PROMPTS, HELD_OUT, summarize as summarizeTrials};
 /** A platform-specific sampler may be injected; never sample unverified remote process IDs. */
 function peakSampler(sample,delay=250) {
-  let peakRamBytes=null,peakVramBytes=null,task;
-  if(!sample)return {stop:async()=>({peakRamBytes,peakVramBytes})};
+  let peakRamBytes=null,peakVramBytes=null,ramSource=null,vramSource=null,task;
+  if(!sample)return {stop:async()=>({peakRamBytes,peakVramBytes,ramSource,vramSource})};
   const take=()=>{if(task)return;task=Promise.resolve().then(sample).then(v=>{
     for(const [k,val] of [['ram',v?.ramBytes],['vram',v?.vramBytes]]){
       if(!finite(val)||val<0)continue;
-      if(k==='ram')peakRamBytes=Math.max(peakRamBytes??0,val);
-      else peakVramBytes=Math.max(peakVramBytes??0,val);
+      if(k==='ram'){peakRamBytes=Math.max(peakRamBytes??0,val);ramSource=v?.ramSource??'caller-supplied';}
+      else {peakVramBytes=Math.max(peakVramBytes??0,val);vramSource=v?.vramSource??'caller-supplied';}
     }
   }).catch(()=>{}).finally(()=>{task=null;});};
   take();const timer=setInterval(take,delay);timer.unref?.();
-  return {async stop(){clearInterval(timer);await task;take();await task;return {peakRamBytes,peakVramBytes};}};
+  return {async stop(){clearInterval(timer);await task;take();await task;return {peakRamBytes,peakVramBytes,ramSource,vramSource};}};
 }
 export async function benchmarkBackend(backend,{
   prompts=DEFAULT_PROMPTS,repetitions=3,warmups=1,seed=42,maxTokens=128,timeoutMs=120000,signal,
@@ -99,7 +100,7 @@ export async function benchmarkBackend(backend,{
   let loadInfo=null,probe=null,loadFailure=null,cleanupFailure=null;
   const run=async (p,rep,warmup)=>{
     if(signal?.aborted)throw new BackendError('cancelled','Benchmark was cancelled.');
-    const t=performance.now(),peak=peakSampler(sample);
+    const t=performance.now(),peak=peakSampler(sample??(backend.child?.pid?()=>sampleOwnedRuntime(backend):null));
     let row;
     // Seed derived from case identity and repetition, independent of order/candidate.
     const trialSeed=(seed+rep*100003+[...p.id].reduce((a,c)=>(a*31+c.codePointAt(0))>>>0,0))%2147483647;

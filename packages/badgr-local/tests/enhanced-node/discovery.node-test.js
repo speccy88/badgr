@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {groupWeightFiles,discoverModels,discoverHfRepo,discoverLocalModels,fetchRemoteGgufHeader,nextLink,discoverHuggingFace} from '../../src/enhanced/discovery.js';
+import {groupWeightFiles,groupVariants,discoverModels,discoverHfRepo,discoverLocalModels,discoverOllamaManifests,fetchRemoteGgufHeader,nextLink,discoverHuggingFace} from '../../src/enhanced/discovery.js';
 import {parseGgufBuffer,fromGguf} from '../../src/enhanced/gguf.js';
-import {estimateCompatibility,kvEstimate,estimateContextLadder,GIB} from '../../src/enhanced/compatibility.js';
+import {estimateCompatibility,kvEstimate,estimateContextLadder,compareMeasuredFootprint,GIB} from '../../src/enhanced/compatibility.js';
 import {parseNvidia,parseLinuxMem,parseMacVm,detectHardware} from '../../src/enhanced/hardware.js';
 const SHA='a'.repeat(40);
 const io=(path,size=99)=>({path,size,type:'file'});
@@ -64,7 +64,7 @@ test('HF image metadata pagination and pinned split artifact URLs',async()=>{
   if(url.includes('/tree/')&&url.includes('cursor=2'))return new Response(JSON.stringify([io('model-Q4_K_M-00002-of-00002.gguf')]));
   throw new Error(url);
  };
- const r=await discoverHfRepo('test/model',{fetchImpl});assert.equal(r.revision,SHA);assert.equal(r.variants[0].weightBytes,198);assert.equal(r.variants[0].baseModel,'test/base');assert.equal(r.variants[0].urls.length,2);assert.ok(r.variants[0].urls[0].includes(SHA));
+ const r=await discoverHfRepo('test/model',{fetchImpl});assert.equal(r.revision,SHA);assert.equal(r.variants[0].weightBytes,198);assert.equal(r.variants[0].baseModel,'test/base');assert.equal(r.variants[0].license,'apache-2.0');assert.equal(r.variants[0].publisher,'test');assert.equal(r.variants[0].urls.length,2);assert.ok(r.variants[0].urls[0].includes(SHA));
  assert.throws(()=>nextLink('<https://evil.invalid/api/models>; rel="next"'),/untrusted/);
 });
 test('HF listing discovers low-popularity day-zero release, bounded rate limit retry',async()=>{
@@ -96,4 +96,38 @@ test('local cache metadata, dedup links inside root, ignore external symlinks an
 });
 test('provider plugin and offline operation',async()=>{
  const r=await discoverModels({huggingFace:false,providers:{sample:async()=>[model]}});assert.equal(r.variants[0].source,'sample');assert.equal(r.incomplete,false);
+});
+
+test('Ollama on-disk manifests: validate blob length and digest paths, never read outside root', async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'badgr-ollama-test-'));
+ try{
+  const dir=path.join(root,'manifests','registry.ollama.ai','library','tiny'),blobs=path.join(root,'blobs');
+  await fs.mkdir(dir,{recursive:true});await fs.mkdir(blobs);
+  const digest='sha256:'+('b'.repeat(64)),data=gguf(),blob=path.join(blobs,digest.replace(':','-'));
+  await fs.writeFile(blob,data);
+  const layer={mediaType:'application/vnd.ollama.image.model',digest,size:data.length},manifest={schemaVersion:2,layers:[layer]};
+  await fs.writeFile(path.join(dir,'latest'),JSON.stringify(manifest));
+  await fs.writeFile(path.join(dir,'broken'),JSON.stringify({...manifest,layers:[{...layer,size:data.length+1}]}));
+  const result=await discoverOllamaManifests([root]);
+  assert.equal(result.variants.length,2);
+  assert.equal(result.variants.find(v=>v.tag==='latest').shape.architecture,'llama');
+  assert.equal(result.variants.find(v=>v.tag==='latest').complete,true);
+  assert.equal(result.variants.find(v=>v.tag==='broken').complete,false);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+
+test('separate K/V cache types and measured-footprint scope checks',()=>{
+ assert.equal(kvEstimate(model,{cacheTypeK:'f16',cacheTypeV:'q8_0'}).bytes,GIB*(2+34/32)/4);
+ const e=estimateCompatibility(model,hw,{runtime:'llama.cpp-cuda',contextTokens:4096});
+ assert.ok(e.totalRange.lowerBytes<e.totalBytes&&e.totalRange.upperBytes>e.totalBytes);
+ const o={metric:'dedicated-gpu-memory-delta',contextTokens:4096,concurrency:1,residency:'fully-gpu-resident',baselineBytes:100,peakBytes:5*GIB+100,samplingIntervalMs:2000};
+ const c=compareMeasuredFootprint(e,o);assert.equal(c.comparable,true);assert.equal(c.observedDeltaBytes,5*GIB);assert.equal(c.observedPeakIsLowerBound,true);
+ assert.equal(compareMeasuredFootprint(e,{...o,contextTokens:512}).comparable,false);
+ assert.equal(compareMeasuredFootprint(e,{...o,metric:'resident-set-size'}).comparable,false);
+});
+
+test('group all quantizations by original model, keep revisions and publishers',()=>{
+ const rows=[{id:'x',baseModel:'org/base',repo:'a/m',quantization:'Q4_K_M',format:'gguf',weightBytes:1},{id:'y',baseModel:'org/base',repo:'b/m',quantization:'INT4',format:'mlx',weightBytes:2},{id:'z',baseModel:'org/other',repo:'b/x',quantization:'INT4',format:'mlx',weightBytes:3}];
+ const g=groupVariants(rows);
+ assert.equal(g.length,2);assert.equal(g[0].variants.length,2);assert.deepEqual(g[0].quantizations,['Q4_K_M','INT4']);
 });
