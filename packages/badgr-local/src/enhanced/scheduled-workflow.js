@@ -12,6 +12,7 @@ import {detectHardware,parseLinuxMem,parseMacVm} from './hardware.js';
 import {readGgufMetadata,fromGguf} from './gguf.js';
 import {fitReserves,evaluateFitPolicy} from './fit-policy.js';
 import {createBackend,BackendError} from './runtime.js';
+import {createMemoryWatchdog,sampleMemoryTelemetry,DEFAULT_MAX_MEMORY_BYTES} from './memory-watchdog.js';
 import {benchmarkBackend} from './tune.js';
 import {runSuite,buildCases,PodmanSandbox,redact,ModelProtocolError,InfrastructureError} from './agent.js';
 
@@ -30,11 +31,23 @@ function candidate(c){
  if(path.extname(c.modelPath).toLowerCase()!=='.gguf'||/-\d{5}-of-\d{5}\.gguf$/i.test(c.modelPath))throw Error('Scheduled execution currently requires a single-file GGUF');
  if(c.backend.binary!==undefined&&(typeof c.backend.binary!=='string'||!c.backend.binary||c.backend.binary.length>4096))throw Error('Invalid operator-selected runtime binary');
  const options={kind:c.backend.kind,binary:c.backend.binary??'llama-server',config:c.backend.config??{}};
+ if(c.backend.engineProfile!==undefined){
+  const e=c.backend.engineProfile;if(!e||typeof e!=='object'||Array.isArray(e)||e.id!=='llama.cpp'||Object.keys(e).some(k=>!['id','variantLabel'].includes(k))||(e.variantLabel!==undefined&&(typeof e.variantLabel!=='string'||e.variantLabel.length>1024)))throw Error('Invalid scheduled llama.cpp engine profile');
+  options.engineProfile={...e};
+ }
+ if(c.backend.optimization!==undefined&&c.backend.optimization?.mode!=='none'){
+  const o=c.backend.optimization;
+  if(!o||typeof o!=='object'||Array.isArray(o)||o.mode!=='ngram-cache'||typeof o.directory!=='string'||!path.isAbsolute(o.directory)||!Number.isSafeInteger(o.maxBytes)||o.maxBytes<1||o.maxBytes>128*GIB||Object.keys(o).some(k=>!['mode','directory','maxBytes','staticCachePath','staticSha256','retain'].includes(k)))throw Error('Invalid explicitly opted-in SSD optimization settings');
+  if(o.staticCachePath!==undefined&&(!path.isAbsolute(o.staticCachePath)||!isHash(o.staticSha256)))throw Error('Static SSD cache requires local path and SHA-256');
+  if(o.staticSha256!==undefined&&!isHash(o.staticSha256))throw Error('Invalid static SSD cache SHA-256');
+  if(o.retain!==undefined&&typeof o.retain!=='boolean')throw Error('Invalid SSD cache retention setting');
+  options.optimization={...o};
+ }else if(c.backend.optimization?.mode==='none'&&Object.keys(c.backend.optimization).length!==1)throw Error('Explicit none optimization cannot contain cache options');
  if(options.config===null||typeof options.config!=='object'||Array.isArray(options.config))throw Error('Invalid managed backend config');
  if(Object.values(options.config).some(v=>typeof v==='object'||typeof v==='function'))throw Error('Backend config must contain scalar supported launch knobs');
  if(c.backend.kind==='llama.cpp-cpu'&&options.config.gpuLayers!==undefined&&options.config.gpuLayers!==0)throw Error('CPU run must not offload to GPU');
  const sha256=c.sha256.toLowerCase(),artifactId='sha256:'+sha256;
- const key=artifactId+':'+stableHash({kind:options.kind,binary:options.binary,config:options.config}).slice(0,32);
+ const key=artifactId+':'+stableHash({kind:options.kind,binary:options.binary,config:options.config,engineProfile:options.engineProfile??null,optimization:options.optimization??null}).slice(0,32);
  return {id:c.id,key,artifactId,sha256,modelPath:c.modelPath,modelName:c.modelName,backend:options};
 }
 function settings(config){
@@ -42,6 +55,7 @@ function settings(config){
  const fitPolicy=config.fitPolicy??'safe-fit',reserves=fitReserves(fitPolicy,{minRamBytes:l.minRamBytes,minVramBytes:l.minVramBytes});
  return {
   maxModelBytes:number(l.maxModelBytes,16*GIB,1024,512*GIB,'maxModelBytes'),
+  maxMemoryBytes:integer(l.maxMemoryBytes,DEFAULT_MAX_MEMORY_BYTES,256*2**20,1024*GIB,'maxMemoryBytes'),
   minDiskBytes:number(l.minDiskBytes,2*GIB,0,1024*GIB,'minDiskBytes'),
   fitPolicy,
   minRamBytes:number(reserves.ramReserveBytes,2*GIB,512*2**20,256*GIB,'minRamBytes'),
@@ -115,8 +129,10 @@ async function preflightDefault(c,info,config,s,home){
  if(!s.allowBattery&&await onAc()!==true)return {allowed:false,reason:'Battery operation or unknown AC state'};
  const load=os.loadavg()[0]/Math.max(1,os.availableParallelism());
  if(!Number.isFinite(load)||load>s.maxHostLoad)return {allowed:false,reason:'Host load above configured margin'};
- if(!Number.isFinite(hw.disk?.freeBytes)||hw.disk.freeBytes<s.minDiskBytes)return {allowed:false,reason:'Insufficient disk headroom'};
- if(!Number.isFinite(hw.memory?.availableBytes)||hw.memory.availableBytes<s.minRamBytes)return {allowed:false,reason:'Insufficient host RAM headroom'};
+ if(!Number.isFinite(hw.disk?.freeBytes)||hw.disk.freeBytes<s.minDiskBytes+(c.backend.optimization?.maxBytes??0))return {allowed:false,reason:'Insufficient disk headroom including opted-in SSD optimization budget'};
+ const cacheBudget=c.backend.optimization?.maxBytes??0;
+ if(!Number.isFinite(hw.memory?.availableBytes)||hw.memory.availableBytes<s.minRamBytes+cacheBudget)return {allowed:false,reason:'Insufficient host RAM headroom including opted-in SSD lookup cache budget'};
+ if(cacheBudget>s.maxMemoryBytes)return {allowed:false,reason:'SSD lookup cache budget exceeds configured host memory ceiling'};
  let modelBudget=info.size*1.2+GIB; // safe-fit conservative coarse gate
  let fit=null;
  if(s.fitPolicy==='maximum-capacity'){
@@ -128,6 +144,8 @@ async function preflightDefault(c,info,config,s,home){
   if(!fit.allowed)return {allowed:false,reason:fit.reason};
   modelBudget=fit.requiredBytes;
  }
+ if(c.backend.kind!=='llama.cpp-cuda')modelBudget+=cacheBudget;
+ if(modelBudget>s.maxMemoryBytes)return {allowed:false,reason:'Estimated runtime allocation including memory-resident lookup cache exceeds configured memory ceiling'};
  if(c.backend.kind==='llama.cpp-cuda'){
   const nv=hw.gpus?.filter(g=>g.vendor==='nvidia')??[];
   if(nv.length!==1)return {allowed:false,reason:'Automatic CUDA guard supports one detected NVIDIA GPU only'};
@@ -199,12 +217,19 @@ function normalizedPlan(plan,candidates){
  * is an owned private runtime and raw result records remain in the configured private store. */
 export async function runScheduledWorkflow({config={},home,store,signal,dryRun=true,
  backendFactory=createBackend,suite=runSuite,perf=benchmarkBackend,preflight=preflightDefault,thermal=thermalDefault,
- sandboxFactory=image=>new PodmanSandbox({image}),now=Date.now}={}){
+ sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now}={}){
  if(!home||typeof home!=='string')throw Error('Private home required');
  // Preserve original preview interface (no backend mutation and no model access).
  if(dryRun&&config.plan&&(!config.candidates||config.candidates.length===0))return runScheduled({plan:config.plan,profile:config.profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
  if(!Array.isArray(config.candidates)||!config.candidates.length||config.candidates.length>100)throw Error('Supply 1–100 explicit local GGUF candidates');
  const s=settings(config),candidates=config.candidates.map(candidate),{plan,byKey}=normalizedPlan(config.plan,candidates);
+ for(const c of candidates){
+  if(c.backend.optimization&&path.resolve(c.backend.optimization.directory)!==path.resolve(home))throw Error('SSD optimization directory must be the private workflow home');
+  if(c.backend.engineProfile||c.backend.optimization){
+   const {validateEngineProfile}=await import('./engine-profile.js');
+   validateEngineProfile(c.backend.kind,c.backend.engineProfile,c.backend.optimization,{managed:true});
+  }
+ }
  const mode=config.benchmarkMode??'agent';if(!['agent','inference'].includes(mode))throw Error('Invalid benchmark mode');
  const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1',settings:s,sandboxImage:config.sandboxImage??null};
  if(dryRun)return runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
@@ -226,7 +251,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   const c=byKey.get(id),p=prepared.get(id),start=now();
   if(!c||!p)return {completed:false};
   const reportIds=[],runId=randomUUID();
-  const m=monitor(c,s,signal,thermal);let backend,completed=false,stage='artifact-verification',failure=null;
+  const m=monitor(c,s,signal,thermal);let backend,watchdog,completed=false,stage='artifact-verification',failure=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null;
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
    await verifyArtifact(p.info,c,m.signal);
@@ -236,30 +261,46 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const fresh=await fs.stat(p.info.actual);if(fresh.size!==p.info.size||fresh.ino!==p.info.ino||fresh.mtimeMs!==p.info.mtimeMs)throw Error('Artifact metadata changed after checksum verification');
    if(m.signal.aborted)return {completed:false};
    const launchConfig={...c.backend.config,contextTokens:s.contextTokens,...(s.fitPolicy==='maximum-capacity'?{gpuLayers:c.backend.kind==='llama.cpp-cpu'?0:10000,microbatchSize:c.backend.config.microbatchSize??512,cacheTypeK:c.backend.config.cacheTypeK??'f16',cacheTypeV:c.backend.config.cacheTypeV??'f16'}:{})};
-   backend=backendFactory({...c.backend,config:launchConfig,modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.min(120000,maxRunMs)});
+   // Always full discrete GPU offload for scheduled CUDA; runtime verifies logs and
+   // actual CUDA device/KV placement. The watchdog independently samples live memory.
+   if(c.backend.kind==='llama.cpp-cuda')launchConfig.gpuLayers=10000;
+   stage='memory-prelaunch';
+   const guardedSample=async(args)=>{
+    // Native independent memory/host counters and runtime placement/SSD logs are
+    // separate evidence. Runtime stats are local metadata, not a memory substitute.
+    const [native,status]=await Promise.all([memorySample(args),args.pid&&typeof backend?.stats==='function'?backend.stats():null]);
+    return {...native,runtimeStatus:status};
+   };
+   watchdog=memoryWatchdogFactory({kind:c.backend.kind,limits:s,getChild:()=>backend?.child??null,signal:m.signal,sample:guardedSample,intervalMs:memoryIntervalMs,sampleTimeoutMs:memorySampleTimeoutMs,optimization:c.backend.optimization});
+   if(!await watchdog.arm()){failure=watchdog.reason()??'Memory guard could not be armed';return {completed:false}}
+   backend=backendFactory({...c.backend,config:launchConfig,strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>watchdog.childStarted(child),modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
    stage='load';
-   const load=await backend.load(backend.model,launchConfig,{signal:m.signal});
+   const load=await backend.load(backend.model,launchConfig,{signal:watchdog.signal});
    if(!load?.managed)throw Error('Scheduled workflow refuses externally owned runtime');
+   engineEvidence=load.engine??null;optimizationEvidence=load.optimization?{load:load.optimization}:null;
+   if(c.backend.optimization&&!load.optimization)throw Error('Opted-in SSD optimization did not provide runtime evidence');
+   if(!await watchdog.verifyLoaded(load)){failure=watchdog.reason()??'Memory or residency safety check failed';return {completed:false}}
+
    const adapter=backendAdapter(backend);
    const budget={context:s.contextTokens,maxTokens:s.maxTokens,timeoutMs:s.taskTimeoutMs,requestTimeoutMs:s.requestTimeoutMs};
-   const profileConfig={runtimeKind:c.backend.kind,launchConfig,budget,seed:s.seed};
+   const profileConfig={runtimeKind:c.backend.kind,launchConfig,budget,seed:s.seed,maxMemoryBytes:s.maxMemoryBytes,strictGpu:c.backend.kind==='llama.cpp-cuda',...(c.backend.engineProfile?{engineProfile:c.backend.engineProfile}:{}),...(c.backend.optimization?{optimization:c.backend.optimization}: {})};
    stage='performance';
    const maxOutput=Math.min(s.maxTokens,128);
-   const perfResult=await perf(backend,{...(mode==='inference'?{prompts:INFERENCE_PROMPTS}:{}),load:false,unload:false,repetitions:1,warmups:mode==='inference'?1:0,maxTokens:maxOutput,timeoutMs:s.requestTimeoutMs,seed:s.seed,signal:m.signal,requestSettings:{temperature:.2,top_p:.95,top_k:20,thinking:false},
+   const perfResult=await perf(backend,{...(mode==='inference'?{prompts:INFERENCE_PROMPTS}:{}),load:false,unload:false,repetitions:1,warmups:mode==='inference'?1:0,maxTokens:maxOutput,timeoutMs:s.requestTimeoutMs,seed:s.seed,signal:watchdog.signal,requestSettings:{temperature:.2,top_p:.95,top_k:20,thinking:false},
      onTrial:trial=>record('performance',{kind:'trial',runId,backend:c.backend.kind,trial})});
    const comparable=mode==='inference'&&perfResult.trials?.length===INFERENCE_PROMPTS.length&&perfResult.trials.every(t=>t.status==='ok'&&t.usage?.outputTokens===maxOutput&&Number.isFinite(t.metrics?.generationTokensPerSecond));
    reportIds.push(record('performance',{...perfResult,kind:'run',runId,backend:c.backend.kind,profileConfig,...(mode==='inference'?{benchmarkVersion:'automation-inference-v1',comparable,matchedGenerationLength:maxOutput,qualityEvaluated:false}:{} )}));
-   if(m.signal.aborted||perfResult.loadFailure||perfResult.cleanupFailure||perfResult.summary?.infrastructureFailures)return {completed:false};
+   if(watchdog.signal.aborted||perfResult.loadFailure||perfResult.cleanupFailure||perfResult.summary?.infrastructureFailures)return {completed:false};
    if(mode==='inference'){
     stage='inference-only';
-    completed=perfResult.summary?.completed===INFERENCE_PROMPTS.length&&!m.signal.aborted;
+    completed=perfResult.summary?.completed===INFERENCE_PROMPTS.length&&!watchdog.signal.aborted;
     if(!completed)failure='Inference-only workload incomplete';
     return {completed};
    }
    const quickCases=buildCases('quick',s.seed);
    const runAgent=async(level,cases)=>{
     const agentRunId=randomUUID();
-    const result=await suite({level,cases,adapter,sandbox:p.sandbox,signal:m.signal,budget,
+    const result=await suite({level,cases,adapter,sandbox:p.sandbox,signal:watchdog.signal,budget,
       onResult:trial=>record('agent',{kind:'trial',runId:agentRunId,level,trial})});
     const {results,...rest}=result;
     const recordId=record('agent',{...rest,kind:'run',runId:agentRunId,runtimeKind:c.backend.kind,profileConfig,requestedCases:cases.length,completedCases:results.length,caseIds:cases.map(x=>x.id)});
@@ -267,7 +308,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    };
    stage='quick';
    const quick=await runAgent('quick',quickCases);
-   if(quick.results.length!==quickCases.length||quick.summary?.infrastructureFailures||quick.summary?.disabled||m.signal.aborted)return {completed:false};
+   if(quick.results.length!==quickCases.length||quick.summary?.infrastructureFailures||quick.summary?.disabled||watchdog.signal.aborted)return {completed:false};
    let promotion='not-requested';
    if(s.promote){
     if(!eligible(quick,'quick',quickCases.length,s))promotion='quick-screening-threshold-not-met';
@@ -278,20 +319,38 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
      if(!cases.length)throw Error('No held-out standard cases');
      const level=cases.length===pool.length?'standard-heldout':'standard-heldout-screening';
      const standard=await runAgent(level,cases);
-     promotion=standard.results.length===cases.length&&!standard.summary?.infrastructureFailures&&!standard.summary?.disabled&&!standard.summary?.cancelled&&!m.signal.aborted?'completed':'incomplete';
+     promotion=standard.results.length===cases.length&&!standard.summary?.infrastructureFailures&&!standard.summary?.disabled&&!standard.summary?.cancelled&&!watchdog.signal.aborted?'completed':'incomplete';
     }
    }
-   completed=!m.signal.aborted&&promotion!=='incomplete';
+   completed=!watchdog.signal.aborted&&promotion!=='incomplete';
    reportIds.push(record('plan',{kind:'scheduled-promotion',runId,stage:'quick-to-standard',promotion,requestedPromotion:s.promote,quickSuccess:quick.summary?.strictSuccessRate??null,quickCorrectTasksPerMinute:quick.summary?.correctTasksPerMinute??null,thresholds:{minSuccess:s.minQuickSuccess,minCorrectTasksPerMinute:s.minQuickCorrectPerMinute,minRemainingMs:s.minRemainingMs},reportIds:[...reportIds]}));
   }catch(e){failure=e.message}
   finally{
+   // Final high-water sample before unloading. A breach kills only the owned child
+   // and cannot be mistaken for a successful run even if inference returned normally.
+   if(watchdog){try{await watchdog.close()}catch{failure='Memory watchdog cleanup or final sample failed';completed=false}}
    await m.close();
-   if(backend){try{const stopped=await backend.unload();if(stopped?.ok!==true){failure='Owned backend cleanup did not confirm';completed=false}}catch{failure='Owned backend cleanup failed';completed=false}}
+   if(backend){
+    cleanup.attempted=true;
+    try{
+     if(c.backend.optimization&&typeof backend.stats==='function'){const x=await backend.stats();optimizationEvidence={...optimizationEvidence,last:x?.optimization??null};}
+     const stopped=await backend.unload();
+     cleanup.confirmed=stopped?.ok===true&&!backend.child;
+     if(c.backend.optimization){
+      const o=stopped?.optimization;
+      optimizationEvidence={...optimizationEvidence,cleanup:o??null};
+      if(!o||o.valid!==true||o.peakBytes>c.backend.optimization.maxBytes){failure='SSD cache cleanup or cap evidence did not confirm';completed=false;}
+     }
+     if(!cleanup.confirmed){failure='Owned backend cleanup did not confirm';completed=false}
+    }catch{failure='Owned backend cleanup failed';completed=false}
+   }
    if(m.reason()){failure=m.reason();completed=false}
-   if(signal.aborted)completed=false;
-   const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds});
+   if(watchdog?.reason()){failure=watchdog.reason();completed=false;guardStops.push({id,reason:failure,memorySafety:true})}
+   if(signal.aborted||watchdog?.signal.aborted)completed=false;
+   const memorySafety=watchdog?.report(cleanup)??null;
+   const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence});
    // Abort and early-return branches still preserve a lifecycle record in finally.
-   if(completed)return {completed:true,recordId};
+   return {completed,recordId};
   }
   return {completed:false};
  };

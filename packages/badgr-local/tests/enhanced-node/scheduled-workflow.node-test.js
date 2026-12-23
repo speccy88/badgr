@@ -22,6 +22,8 @@ async function fixture(){
 }
 const clean=async f=>{f.store.close();await fs.rm(f.dir,{recursive:true,force:true})};
 const safePreflight=async()=>({allowed:true,hardware:{source:'TEST ONLY'}}),safeThermal=async()=>true;
+// Explicit synthetic telemetry for protocol fixtures only; real workflow defaults to native watchdog.
+const safeMemory=async({pid,platform})=>({hostAvailableBytes:32*2**30,swapouts:100,...(platform==='darwin'?{pressureFreePercent:60,pageouts:50,...(pid?{physicalFootprintBytes:2**20,peakPhysicalFootprintBytes:2**20}:{physicalProbeVerified:true})}:pid?{rssBytes:2**20,peakRssBytes:2**20,swapBytes:0}:{})});
 const sandboxFactory=()=>({verify:async()=>({verified:true,adapter:'test-double-not-real-isolation'}),async createWorkspace(fixtures){
  const p=await fs.mkdtemp(path.join(tmpdir(),'badgr-workflow-fake-sandbox-'));
  for(const [name,value] of Object.entries(fixtures)){const f=path.join(p,name);await fs.mkdir(path.dirname(f),{recursive:true});await fs.writeFile(f,value)}
@@ -42,7 +44,7 @@ test('owned private process + actual runtime protocol + actual evaluator + SQLit
  const f=await fixture();let owned;
  const factory=opts=>(owned=createBackend(opts));
  try{
-  const r=await runScheduledWorkflow({config:{...f.config,promotion:{enabled:true,minRemainingMs:1000}},home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,sandboxFactory,backendFactory:factory});
+  const r=await runScheduledWorkflow({config:{...f.config,promotion:{enabled:true,minRemainingMs:1000}},home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory:factory});
   assert.equal(r.executed,1);assert.equal(r.results[0].status,'completed');
   assert.equal(owned.child,null);
   const all=f.store.list({limit:100});
@@ -51,17 +53,17 @@ test('owned private process + actual runtime protocol + actual evaluator + SQLit
   assert.equal(all.filter(x=>x.kind==='agent'&&x.payload.kind==='run').length,1);
   assert.equal(all.find(x=>x.payload.kind==='scheduled-promotion').payload.promotion,'quick-screening-threshold-not-met');
   assert.ok(all.every(x=>x.payload.artifactId==='sha256:'+sha256));
-  const again=await runScheduledWorkflow({config:{...f.config,promotion:{enabled:true,minRemainingMs:1000}},home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,sandboxFactory,backendFactory:()=>{throw Error('must not duplicate benchmark')}});
+  const again=await runScheduledWorkflow({config:{...f.config,promotion:{enabled:true,minRemainingMs:1000}},home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory:()=>{throw Error('must not duplicate benchmark')}});
   assert.equal(again.executed,0);
  }finally{await owned?.unload();await clean(f)}
 });
 test('matched screening promotion uses distinct held-out IDs and bounded standard case count',async()=>{
  const f=await fixture();let stageCalls=[],ownedLoads=0,ownedUnloads=0;
- const backendFactory=()=>({model:'fixture',kind:'fixture',load:async()=>{ownedLoads++;return {managed:true}},unload:async()=>{ownedUnloads++;return {ok:true}},generate:async()=>{throw Error('mock suite uses deterministic answers')}});
+ const backendFactory=()=>{const b={model:'fixture',kind:'fixture',child:null,load:async()=>{ownedLoads++;b.child={pid:123,exitCode:null,signalCode:null,kill(){throw Error('unexpected fixture termination')}};return {managed:true}},unload:async()=>{ownedUnloads++;b.child=null;return {ok:true}},generate:async()=>{throw Error('mock suite uses deterministic answers')}};return b};
  const perf=async()=>({summary:{infrastructureFailures:0},trials:[]});
  const suite=async({level,cases,onResult})=>{stageCalls.push({level,cases});const results=cases.map(c=>({id:c.id,strictSuccess:true,status:'completed'}));for(const x of results)await onResult(x);return {results,summary:{measured:results.length,strictSuccessRate:1,correctTasksPerMinute:20,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}}};
  try{
-  const r=await runScheduledWorkflow({config:{...f.config,promotion:{enabled:true,maxStandardCases:3,minRemainingMs:1000}},home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,sandboxFactory,backendFactory,perf,suite});
+  const r=await runScheduledWorkflow({config:{...f.config,promotion:{enabled:true,maxStandardCases:3,minRemainingMs:1000}},home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory,perf,suite});
   assert.equal(r.results[0].status,'completed');assert.equal(ownedLoads,1);assert.equal(ownedUnloads,1);
   assert.deepEqual(stageCalls.map(x=>[x.level,x.cases.length]),[['quick',4],['standard-heldout-screening',3]]);
   const ids=new Set(stageCalls[0].cases.map(x=>x.id));assert.ok(stageCalls[1].cases.every(x=>!ids.has(x.id)));
@@ -71,10 +73,10 @@ test('matched screening promotion uses distinct held-out IDs and bounded standar
 test('bad checksum and guard denial prevent runtime launch; download opt-in explicitly rejected',async()=>{
  const f=await fixture();const backendFactory=()=>{throw Error('must not launch backend')};
  try{
-  const guard=await runScheduledWorkflow({config:f.config,home:f.home,store:f.store,dryRun:false,preflight:async()=>({allowed:false,reason:'GPU busy'}),thermal:safeThermal,sandboxFactory,backendFactory});
+  const guard=await runScheduledWorkflow({config:f.config,home:f.home,store:f.store,dryRun:false,preflight:async()=>({allowed:false,reason:'GPU busy'}),thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory});
   assert.equal(guard.executed,0);assert.equal(guard.guardStops[0].reason,'GPU busy');
   await fs.appendFile(f.config.candidates[0].modelPath,'changed bytes');
-  const verification=await runScheduledWorkflow({config:f.config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,sandboxFactory,backendFactory});
+  const verification=await runScheduledWorkflow({config:f.config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory});
   assert.equal(verification.results[0].status,'failed');
   assert.match(f.store.list().find(x=>x.payload.kind==='scheduled-result').payload.failure,/SHA/);
   await assert.rejects(runScheduledWorkflow({config:{...f.config,allowDownloads:true},home:f.home,store:f.store,dryRun:false}),/download is not implemented/);
@@ -91,10 +93,47 @@ test('inference-only workflow owns process and archives observed speed without c
  const f=await fixture();let owned;
  try{
   const config={...f.config,benchmarkMode:'inference',sandboxImage:undefined};
-  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,backendFactory:opts=>(owned=createBackend(opts)),sandboxFactory:()=>{throw Error('must not create sandbox')},suite:()=>{throw Error('must not run agent suite')}});
+  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,backendFactory:opts=>(owned=createBackend(opts)),sandboxFactory:()=>{throw Error('must not create sandbox')},suite:()=>{throw Error('must not run agent suite')}});
   assert.equal(r.results[0].status,'completed');assert.equal(owned.child,null);
   const row=f.store.list({kind:'performance'}).find(r=>r.payload.kind==='run');
   assert.equal(row.payload.benchmarkMode,'inference');assert.equal(row.payload.qualityEvaluated,false);assert.equal(row.payload.summary.completed,3);assert.equal(row.payload.comparable,false);
   assert.equal(f.store.list({kind:'agent'}).length,0);
  }finally{await owned?.unload();await clean(f);}
+});
+test('load-time memory breach kills owned child and archives high water and cleanup proof',async()=>{
+ const f=await fixture();let owned;
+ const backendFactory=opts=>{
+  const b={child:null,model:'fixture',kind:'llama.cpp',async load(_m,_cfg,{signal}){
+   b.child={pid:777,exitCode:null,signalCode:null,kills:[],kill(sig){this.kills.push(sig);this.signalCode=sig;return true}};
+   b.lastChild=b.child;opts.onChildSpawn(b.child);
+   await new Promise((resolve,reject)=>{if(signal.aborted)reject(Error('load cancelled'));else signal.addEventListener('abort',()=>reject(Error('load cancelled')),{once:true})});
+   return {managed:true};
+  },async unload(){b.child=null;return {ok:true}}};owned=b;return b;
+ };
+ const memorySample=async p=>({...await safeMemory(p),...(p.pid?(p.platform==='darwin'?{physicalFootprintBytes:9*2**30,peakPhysicalFootprintBytes:9*2**30}:{peakRssBytes:9*2**30}):{})});
+ try{
+  const r=await runScheduledWorkflow({config:f.config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,sandboxFactory,backendFactory,memorySample,perf:()=>{throw Error('must not run inference')}});
+  assert.equal(r.results[0].status,'failed');assert.ok(r.results[0].resultId);
+  const result=f.store.get(r.results[0].resultId).payload;
+  assert.equal(result.completed,false);assert.equal(result.memorySafety.breach.code,'memory_ceiling');assert.equal(result.memorySafety.devicePeakBytes,9*2**30);
+  assert.equal(result.memorySafety.cleanup.confirmed,true);assert.deepEqual(owned.lastChild.kills,['SIGKILL']);assert.equal(owned.child,null);
+  assert.ok(r.guardStops.some(x=>x.memorySafety));
+ }finally{await clean(f)}
+});
+test('final memory sample overrides earlier completed inference, never advertises a successful run',async()=>{
+ const f=await fixture();let finishedPerf=false,owned;
+ const backendFactory=opts=>{
+  const b={child:null,model:'fixture',kind:'fixture',async load(){
+    b.child={pid:778,exitCode:null,signalCode:null,kill(sig){this.signalCode=sig;return true}};
+    opts.onChildSpawn(b.child);return {managed:true};
+  },unload:async()=>{b.child=null;return {ok:true}}};owned=b;return b;
+ };
+ const memorySample=async p=>({...await safeMemory(p),...(p.pid&&finishedPerf?(p.platform==='darwin'?{physicalFootprintBytes:9*2**30,peakPhysicalFootprintBytes:9*2**30}:{peakRssBytes:9*2**30}):{})});
+ const perf=async()=>{finishedPerf=true;return {summary:{completed:3,infrastructureFailures:0},trials:[]}};
+ try{
+  const r=await runScheduledWorkflow({config:{...f.config,benchmarkMode:'inference',sandboxImage:undefined},home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,backendFactory,memorySample,perf});
+  assert.equal(r.results[0].status,'failed');const result=f.store.get(r.results[0].resultId).payload;
+  assert.equal(result.completed,false);assert.equal(result.memorySafety.breach.code,'memory_ceiling');
+  assert.equal(result.memorySafety.cleanup.confirmed,true);assert.equal(owned.child,null);
+ }finally{await clean(f)}
 });

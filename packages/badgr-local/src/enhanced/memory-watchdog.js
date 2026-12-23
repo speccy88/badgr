@@ -1,0 +1,286 @@
+// Independent sampled memory safety guard for owned local inference processes.
+// SPDX-License-Identifier: Apache-2.0
+import {readFile} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {performance} from 'node:perf_hooks';
+const exec=promisify(execFile),MIB=2**20,GIB=2**30;
+const finiteBytes=x=>Number.isSafeInteger(x)&&x>=0;
+const live=c=>Boolean(c&&Number.isSafeInteger(c.pid)&&c.pid>0&&c.exitCode===null&&c.signalCode===null&&typeof c.kill==='function');
+export const DEFAULT_MAX_MEMORY_BYTES=8*GIB;
+
+// Require actual availability counters; no fallback to RSS, os.freemem or guessed pages.
+export function linuxAvailable(text){
+ const m=/^MemAvailable:\s+(\d+)\s+kB\s*$/m.exec(String(text));
+ return m?Number(m[1])*1024:null;
+}
+export function darwinAvailable(text){
+ const s=String(text),page=Number(/page size of (\d+) bytes/.exec(s)?.[1]);
+ if(!Number.isSafeInteger(page)||page<=0)return null;
+ const vals=['Pages free','Pages inactive','Pages speculative'].map(k=>Number(new RegExp('^'+k+':\\s+(\\d+)\\.?\\s*$','m').exec(s)?.[1]));
+ if(vals.some(v=>!Number.isSafeInteger(v)||v<0))return null;
+ return vals.reduce((a,b)=>a+b,0)*page;
+}
+export function darwinSwapCounters(text){
+ const s=String(text);
+ const n=k=>{const m=new RegExp('^'+k+':\\s+(\\d+)\\.?\\s*$','m').exec(s);return m?Number(m[1]):null;};
+ return {swapouts:n('Swapouts'),pageouts:n('Pageouts')};
+}
+export function darwinPressureFree(text){const m=/System-wide memory free percentage:\s*(\d+)%/i.exec(String(text));const n=m?Number(m[1]):null;return Number.isInteger(n)&&n>=0&&n<=100?n:null;}
+export function linuxSwapCounters(text){
+ const s=String(text),m=/^pswpout\s+(\d+)\s*$/m.exec(s);return {swapouts:m?Number(m[1]):null};
+}
+export function linuxProcessMemory(text){
+ const s=String(text);
+ const val=k=>{const m=new RegExp('^'+k+':\\s+(\\d+)\\s+kB\\s*$','m').exec(s);return m?Number(m[1])*1024:null;};
+ return {rssBytes:val('VmRSS'),peakRssBytes:val('VmHWM'),swapBytes:val('VmSwap')};
+}
+export function parseGpuMemory(text){
+ const lines=String(text).trim().split(/\r?\n/).filter(Boolean);
+ if(lines.length!==1)return null; // one discrete GPU is the only guarded CUDA topology today
+ const m=/^\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$/.exec(lines[0]);
+ if(!m)return null;
+ const [total,used,free]=m.slice(1).map(n=>Number(n)*MIB);
+ if(![total,used,free].every(finiteBytes)||total===0||used>total||free>total)return null;
+ return {gpuTotalBytes:total,gpuGlobalUsedBytes:used,gpuFreeBytes:free};
+}
+export function parseGpuProcesses(text,pid){
+ const s=String(text).trim();
+ if(!s||/^No running processes found\.?$/i.test(s))return {gpuProcessPresent:false,gpuProcessBytes:0};
+ let found=false,total=0;
+ for(const line of s.split(/\r?\n/)){
+  // Unknown/N/A telemetry is not treated as a free GPU.
+  const m=/^\s*(\d+)\s*,\s*(\d+)\s*$/.exec(line);
+  if(!m)return null;
+  if(Number(m[1])===pid){found=true;total+=Number(m[2])*MIB;}
+ }
+ return {gpuProcessPresent:found,gpuProcessBytes:total};
+}
+
+// Darwin proc_pid_rusage(RUSAGE_INFO_V4), based on Apple XNU bsd/sys/resource.h:
+// ri_phys_footprint and ri_lifetime_max_phys_footprint, not virtual address size or RSS.
+// https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h
+// Use the OS's native accounting through standard-library ctypes; no package install or root.
+const darwinProbe=String.raw`
+import ctypes, json, sys
+from ctypes import c_uint8, c_uint64, c_int, c_void_p
+class RusageV4(ctypes.Structure):
+    _fields_=[("ri_uuid",c_uint8*16)]+[(name,c_uint64) for name in (
+        "ri_user_time","ri_system_time","ri_pkg_idle_wkups","ri_interrupt_wkups",
+        "ri_pageins","ri_wired_size","ri_resident_size","ri_phys_footprint","ri_proc_start_abstime","ri_proc_exit_abstime",
+        "ri_child_user_time","ri_child_system_time","ri_child_pkg_idle_wkups","ri_child_interrupt_wkups","ri_child_pageins","ri_child_elapsed_abstime",
+        "ri_diskio_bytesread","ri_diskio_byteswritten","ri_cpu_time_qos_default","ri_cpu_time_qos_maintenance","ri_cpu_time_qos_background",
+        "ri_cpu_time_qos_utility","ri_cpu_time_qos_legacy","ri_cpu_time_qos_user_initiated","ri_cpu_time_qos_user_interactive",
+        "ri_billed_system_time","ri_serviced_system_time","ri_logical_writes","ri_lifetime_max_phys_footprint",
+        "ri_instructions","ri_cycles","ri_billed_energy","ri_serviced_energy","ri_interval_max_phys_footprint","ri_runnable_time")]
+lib=ctypes.CDLL("/usr/lib/libproc.dylib",use_errno=True)
+f=lib.proc_pid_rusage
+f.argtypes=[c_int,c_int,c_void_p]; f.restype=c_int
+r=RusageV4()
+if f(int(sys.argv[1]),4,ctypes.byref(r))!=0: raise OSError(ctypes.get_errno(),"proc_pid_rusage inaccessible")
+if not r.ri_phys_footprint: raise ValueError("Physical footprint unavailable")
+print(json.dumps({"physicalFootprintBytes":r.ri_phys_footprint,"peakPhysicalFootprintBytes":r.ri_lifetime_max_phys_footprint,"physicalSource":"darwin proc_pid_rusage V4"}))
+`;
+export async function sampleMemoryTelemetry({kind,pid,signal,platform=process.platform,readImpl=readFile,execImpl=exec,python='python3'}={}){
+ const opts={timeout:900,signal,maxBuffer:256*1024,windowsHide:true};
+ let hostAvailableBytes=null,counters={},pressureFreePercent=null;
+ if(platform==='linux'){hostAvailableBytes=linuxAvailable(await readImpl('/proc/meminfo','utf8'));counters=linuxSwapCounters(await readImpl('/proc/vmstat','utf8'));}
+ else if(platform==='darwin'){
+  const [vm,pressure]=await Promise.all([execImpl('vm_stat',[],opts),execImpl('memory_pressure',['-Q'],opts)]);
+  hostAvailableBytes=darwinAvailable(vm.stdout);counters=darwinSwapCounters(vm.stdout);
+  pressureFreePercent=darwinPressureFree(pressure.stdout);
+ }
+ else throw Error('No verified host memory telemetry for this platform');
+ if(!finiteBytes(hostAvailableBytes))throw Error('Host available memory counter unavailable');
+ const result={hostAvailableBytes,...counters,pressureFreePercent,hostSource:platform==='linux'?'/proc/meminfo MemAvailable':'vm_stat free+inactive+speculative'};
+ if(platform==='darwin'){
+  // Test same-UID physical-footprint access before spawning the heavyweight child.
+  const p=pid??process.pid;
+  const body=JSON.parse((await execImpl(python,['-c',darwinProbe,String(p)],opts)).stdout);
+  if(!finiteBytes(body.physicalFootprintBytes)||body.physicalFootprintBytes===0||!finiteBytes(body.peakPhysicalFootprintBytes)||body.peakPhysicalFootprintBytes<body.physicalFootprintBytes)throw Error('Darwin physical-footprint ledger unavailable');
+  if(pid!==null&&pid!==undefined)Object.assign(result,body);
+  else result.physicalProbeVerified=true;
+ }else if(pid!==null&&pid!==undefined)Object.assign(result,linuxProcessMemory(await readImpl('/proc/'+pid+'/status','utf8')));
+ if(kind==='llama.cpp-cuda'){
+  const [g,p]=await Promise.all([
+   execImpl('nvidia-smi',['--query-gpu=memory.total,memory.used,memory.free','--format=csv,noheader,nounits'],opts),
+   execImpl('nvidia-smi',['--query-compute-apps=pid,used_gpu_memory','--format=csv,noheader,nounits'],opts)
+  ]);
+  const gpu=parseGpuMemory(g.stdout),processes=parseGpuProcesses(p.stdout,pid);
+  if(!gpu||!processes)throw Error('NVIDIA global or per-process memory telemetry unavailable');
+  Object.assign(result,gpu,processes,{gpuSource:'nvidia-smi memory and process queries'});
+ }
+ return result;
+}
+const lower=(a,b)=>a===null?b:Math.min(a,b);
+const higher=(a,b)=>a===null?b:Math.max(a,b);
+export class MemoryGuardError extends Error{
+ constructor(code,message){super(message);this.name='MemoryGuardError';this.code=code;}
+}
+function budgetNumber(n,name){if(!Number.isSafeInteger(n)||n<=0)throw new Error('Invalid '+name);return n;}
+/** This watchdog is independent of the runtime's HTTP requests and thermal poller.
+ * It is a reactive sampled stop, not a kernel hard allocation limit. Kernel lifetime
+ * high-water accounting covers between-sample CPU/macOS spikes when available.
+ * No detached PID is signalled: only the original live child object owned by Badgr.
+ */
+export function createMemoryWatchdog({
+ kind,limits={},getChild,sample=sampleMemoryTelemetry,signal,onBreach,optimization,
+ platform=process.platform,intervalMs=200,sampleTimeoutMs=1400,now=()=>performance.now()
+}={}){
+ if(!['llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'].includes(kind))throw new Error('Unsupported watchdog runtime');
+ if(typeof getChild!=='function'||typeof sample!=='function')throw new Error('Watchdog requires child and telemetry providers');
+ const cap=budgetNumber(limits.maxMemoryBytes??DEFAULT_MAX_MEMORY_BYTES,'maxMemoryBytes');
+ const ramReserve=budgetNumber(limits.minRamBytes??2*GIB,'minRamBytes');
+ const gpuReserve=budgetNumber(limits.minVramBytes??768*MIB,'minVramBytes');
+ if(!Number.isInteger(intervalMs)||intervalMs<50||intervalMs>2000||!Number.isInteger(sampleTimeoutMs)||sampleTimeoutMs<100||sampleTimeoutMs>5000)throw new Error('Invalid watchdog sample bounds');
+ const controller=new AbortController();
+ const combined=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+ const stats={schema:1,kind,ceilingBytes:cap,hostReserveBytes:ramReserve,gpuReserveBytes:kind==='llama.cpp-cuda'?gpuReserve:null,
+   sampleIntervalMs:intervalMs,sampleTimeoutMs,samples:0,processSamples:0,maxObservedSampleGapMs:null,maxObservedSampleDurationMs:null,
+   minHostAvailableBytes:null,minGpuFreeBytes:null,peakGpuProcessBytes:null,peakGpuGlobalUsedBytes:null,
+   peakRssBytes:null,peakPhysicalFootprintBytes:null,peakSwapBytes:null,devicePeakBytes:null,
+   baselineSwapouts:null,swapoutDelta:0,baselinePageouts:null,pageoutDelta:0,minPressureFreePercent:null,pressureFreeFloorPercent:platform==='darwin'?10:null,
+   sources:{},residency:null,strictCudaEvidence:null,optimization:null,breach:null,killRequested:false,killAccepted:null,cleanup:null,
+   scope:'owned runtime process; GPU device or host physical footprint; independent host/GPU reserves; reactive sampled guard'};
+ const started=now();
+ let active=false,timer=null,inflight=null,phase='prelaunch',owned=null,closed=false,last=null,lastSampleStart=null;
+ function updateSource(k,v){if(typeof v==='string')stats.sources[k]=v;}
+ function terminate(c){
+  if(!live(c)||stats.killRequested)return;
+  if(owned&&owned!==c)return; // never signal another process after identity changes
+  owned??=c;
+  stats.killRequested=true;
+  try{stats.killAccepted=c.kill('SIGKILL')===true;}catch{stats.killAccepted=false;}
+ }
+ function breach(code,message,c=getChild()){
+  if(!stats.breach){stats.breach={code,reason:message,phase,at:new Date().toISOString(),elapsedMs:now()-started};controller.abort(new MemoryGuardError(code,message));try{onBreach?.(stats.breach);}catch{}}
+  terminate(c);
+  clearTimeout(timer);
+  return false;
+ }
+ function validate(x,c){
+  if(!x||!finiteBytes(x.hostAvailableBytes))return breach('telemetry_unavailable','Host available memory telemetry missing',c);
+  stats.samples++;last=x;stats.minHostAvailableBytes=lower(stats.minHostAvailableBytes,x.hostAvailableBytes);updateSource('host',x.hostSource);
+  if(x.hostAvailableBytes<ramReserve)return breach('host_reserve','Host available memory below configured reserve',c);
+  if(!finiteBytes(x.swapouts))return breach('telemetry_unavailable','Host swap-out counter missing',c);
+  stats.baselineSwapouts??=x.swapouts;
+  if(x.swapouts<stats.baselineSwapouts)return breach('telemetry_unavailable','Host swap-out counter reset or inconsistent',c);
+  stats.swapoutDelta=Math.max(stats.swapoutDelta,x.swapouts-stats.baselineSwapouts);
+  if(stats.swapoutDelta>0)return breach('host_swap_pressure','Host swap-outs increased during guarded workflow',c);
+  if(platform==='darwin'){
+   if(!finiteBytes(x.pageouts)||!Number.isInteger(x.pressureFreePercent)||x.pressureFreePercent<0||x.pressureFreePercent>100)return breach('telemetry_unavailable','macOS memory-pressure or page-out counters missing',c);
+   stats.minPressureFreePercent=lower(stats.minPressureFreePercent,x.pressureFreePercent);
+   stats.baselinePageouts??=x.pageouts;
+   if(x.pageouts<stats.baselinePageouts)return breach('telemetry_unavailable','Host page-out counter reset or inconsistent',c);
+   stats.pageoutDelta=Math.max(stats.pageoutDelta,x.pageouts-stats.baselinePageouts);
+   if(x.pressureFreePercent<stats.pressureFreeFloorPercent||stats.pageoutDelta>0)return breach('host_memory_pressure','macOS memory-pressure free percentage below 10%, or host page-outs increased',c);
+  }
+  if(kind==='llama.cpp-cuda'){
+   if(!finiteBytes(x.gpuFreeBytes)||!finiteBytes(x.gpuTotalBytes)||!finiteBytes(x.gpuGlobalUsedBytes)||typeof x.gpuProcessPresent!=='boolean'||!finiteBytes(x.gpuProcessBytes))return breach('telemetry_unavailable','NVIDIA global/per-process memory counters missing',c);
+   stats.minGpuFreeBytes=lower(stats.minGpuFreeBytes,x.gpuFreeBytes);stats.peakGpuGlobalUsedBytes=higher(stats.peakGpuGlobalUsedBytes,x.gpuGlobalUsedBytes);updateSource('gpu',x.gpuSource);
+   if(x.gpuFreeBytes<gpuReserve)return breach('gpu_reserve','Free GPU memory below configured reserve',c);
+  }
+  if(!c){
+   if(platform==='darwin'&&x.physicalProbeVerified!==true)return breach('telemetry_unavailable','Cannot verify macOS physical-footprint accounting before launch',c);
+   return true;
+  }
+  stats.processSamples++;
+  const runtime=x.runtimeStatus;
+  if(kind==='llama.cpp-cuda'&&runtime){
+   const evidence=runtime.strictCudaEvidence;
+   if(evidence){stats.strictCudaEvidence=evidence;if(evidence.state==='rejected')return breach('gpu_residency_unverified','Runtime reported unsafe CUDA fallback or host-resident buffers',c);}
+   if(phase==='inference'&&(runtime.residency!=='gpu-reported-full'||runtime.strictGpu===false))return breach('gpu_residency_unverified','Runtime no longer reports full strict CUDA residency',c);
+  }
+  if(optimization?.mode==='ngram-cache'){
+   const o=runtime?.optimization;
+   if(!o||o.valid!==true||o.maxBytes!==optimization.maxBytes||!finiteBytes(o.bytes)||!finiteBytes(o.peakBytes))return breach('ssd_telemetry_unavailable','Opted-in SSD lookup cache telemetry unavailable or invalid',c);
+   stats.optimization={mode:o.mode,bytes:o.bytes,peakBytes:o.peakBytes,maxBytes:o.maxBytes,sourceSha256:o.sourceSha256??null,ramResidentLookup:o.ramResidentLookup===true,valid:o.valid};
+   if(o.bytes>o.maxBytes||o.peakBytes>o.maxBytes)return breach('ssd_cache_ceiling','SSD lookup cache exceeded its byte ceiling',c);
+   if(optimization.staticSha256&&o.sourceSha256!==optimization.staticSha256.toLowerCase())return breach('ssd_identity_unverified','Static SSD lookup cache SHA-256 evidence missing or mismatched',c);
+  }
+  if(platform==='darwin'){
+   if(!finiteBytes(x.physicalFootprintBytes)||!finiteBytes(x.peakPhysicalFootprintBytes)||x.physicalFootprintBytes===0||x.peakPhysicalFootprintBytes<x.physicalFootprintBytes)return breach('telemetry_unavailable','macOS process physical-footprint ledger missing; RSS substitution prohibited',c);
+   stats.peakPhysicalFootprintBytes=higher(stats.peakPhysicalFootprintBytes,x.peakPhysicalFootprintBytes);stats.devicePeakBytes=stats.peakPhysicalFootprintBytes;updateSource('process',x.physicalSource);
+   if(x.peakPhysicalFootprintBytes>cap)return breach('memory_ceiling','Owned process physical-footprint high water exceeds configured ceiling',c);
+  }else{
+   if(!finiteBytes(x.rssBytes)||!finiteBytes(x.peakRssBytes)||!finiteBytes(x.swapBytes)||x.peakRssBytes<x.rssBytes)return breach('telemetry_unavailable','Linux process RSS/high-water/swap counters missing',c);
+   stats.peakRssBytes=higher(stats.peakRssBytes,x.peakRssBytes);stats.peakSwapBytes=higher(stats.peakSwapBytes,x.swapBytes);updateSource('process','/proc/PID/status VmRSS VmHWM VmSwap');
+   if(x.swapBytes>0)return breach('host_swap','Owned inference process began swapping to host disk',c);
+   if(kind==='llama.cpp-cuda'){
+    // Successful query can show no CUDA context yet during early startup. Once the
+    // load is verified the owned process must remain listed; N/A never means zero.
+    if(phase==='inference'&&(!x.gpuProcessPresent||x.gpuProcessBytes<=0))return breach('gpu_residency_unverified','Owned CUDA process no longer has observable GPU memory',c);
+    stats.peakGpuProcessBytes=higher(stats.peakGpuProcessBytes,x.gpuProcessBytes);stats.devicePeakBytes=stats.peakGpuProcessBytes;
+    if(x.gpuProcessBytes>cap)return breach('memory_ceiling','Owned CUDA VRAM allocation exceeds configured ceiling',c);
+    // Host RAM cap is independently enforced as well: no huge fallback allocations.
+    if(x.peakRssBytes>cap)return breach('host_memory_ceiling','Owned CUDA host RSS high water exceeds configured ceiling',c);
+   }else{
+    stats.devicePeakBytes=stats.peakRssBytes;
+    if(x.peakRssBytes>cap)return breach('memory_ceiling','Owned CPU RSS high water exceeds configured ceiling',c);
+   }
+  }
+  return true;
+ }
+ async function check(){
+  if(inflight)return inflight;
+  if(closed||combined.aborted){if(stats.breach)terminate(getChild());return false;}
+  const child=getChild(),c=live(child)?child:null;
+  if(c&&owned&&c!==owned)return breach('process_identity_changed','Owned runtime child identity changed unexpectedly',owned);
+  if(c)owned??=c;
+  if(owned&&!c&&phase==='inference')return breach('process_disappeared','Owned runtime process exited during benchmark',owned);
+  const t=now();
+  if(lastSampleStart!==null){
+   const gap=t-lastSampleStart;stats.maxObservedSampleGapMs=higher(stats.maxObservedSampleGapMs,gap);
+   if(c&&gap>sampleTimeoutMs+intervalMs+250)return breach('telemetry_stale','Independent memory sampling missed its bounded interval',c);
+  }
+  lastSampleStart=t;
+  const timeout=new AbortController();let alarm;
+  const bounded=AbortSignal.any([combined,timeout.signal]);
+  const task=Promise.resolve().then(()=>sample({kind,pid:c?.pid??null,phase,signal:bounded,platform}));
+  inflight=Promise.race([task,new Promise((_,reject)=>{alarm=setTimeout(()=>{timeout.abort();reject(new Error('Memory telemetry timed out'));},sampleTimeoutMs);})])
+   .then(x=>{if(combined.aborted)return false;if(c&&!live(c)){if(phase==='inference')return breach('process_disappeared','Runtime exited while collecting memory telemetry',c);return true;}return validate(x,c);})
+   .catch(e=>combined.aborted&&!stats.breach?false:breach('telemetry_unavailable','Required memory telemetry failed: '+String(e?.message??'unknown').slice(0,240),c??getChild()))
+   .finally(()=>{stats.maxObservedSampleDurationMs=higher(stats.maxObservedSampleDurationMs,now()-t);clearTimeout(alarm);inflight=null;});
+  return inflight;
+ }
+ function loop(){if(!active||closed||combined.aborted)return;void check().finally(()=>{if(active&&!closed&&!combined.aborted){timer=setTimeout(loop,intervalMs);timer.unref?.();}});}
+ async function arm(){
+  if(active||closed)throw new Error('Memory watchdog already armed or closed');
+  if(!await check())return false;
+  active=true;phase='loading';timer=setTimeout(loop,intervalMs);timer.unref?.();return true;
+ }
+ /** Runtime may call after spawn to minimize the first sample latency. Polling remains independent. */
+ function childStarted(c){
+  if(!live(c)||stats.killRequested)return;
+  if(owned&&owned!==c){breach('process_identity_changed','Owned process identity changed',owned);return;}
+  owned=c;
+  if(combined.aborted){terminate(c);return;}
+  void check();
+ }
+ async function verifyLoaded(load){
+  if(combined.aborted)return false;
+  const c=getChild();
+  if(!live(c)||!load?.managed)return breach('ownership_unverified','Managed load did not provide a live owned runtime child',c);
+  owned??=c;
+  stats.residency=load.residency??null;
+  if(kind==='llama.cpp-cuda'&&load.residency!=='gpu-reported-full')return breach('gpu_residency_unverified','CUDA runtime did not prove full model-layer GPU residency; partial offload/fallback prohibited',c);
+  if(inflight)await inflight;
+  phase='inference';
+  if(!await check())return false;
+  // A fresh required PID sample after load, independent of startup telemetry.
+  if(!stats.processSamples||!last)return breach('telemetry_unavailable','No owned process memory sample after load',c);
+  return !combined.aborted;
+ }
+ async function close({sampleFinal=true}={}){
+  active=false;clearTimeout(timer);
+  if(inflight)await inflight;
+  if(sampleFinal&&!combined.aborted&&live(getChild()))await check();
+  closed=true;clearTimeout(timer);
+  return stats;
+ }
+ function report(cleanup){
+  if(cleanup!==undefined)stats.cleanup=cleanup;
+  return JSON.parse(JSON.stringify(stats));
+ }
+ return {signal:combined,arm,childStarted,verifyLoaded,check,close,report,reason:()=>stats.breach?.reason??null};
+}
