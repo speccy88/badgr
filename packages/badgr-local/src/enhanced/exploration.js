@@ -1,0 +1,167 @@
+/** Quality-aware, bounded catalog exploration. Metadata only; does not grant load/download.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+import {stableHash} from './store.js';
+const GIB=2**30, SHA=/^[a-f0-9]{64}$/i;
+const finite=n=>typeof n==='number'&&Number.isFinite(n);
+const clamp=(n,min=0,max=1)=>Math.max(min,Math.min(max,n));
+const clean=s=>String(s??'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+const ORDER=['lastModified','downloads'];
+const MAX_CURSOR=16000;
+const positive=n=>finite(n)&&n>0;
+const normDate=s=>{const t=Date.parse(s??'');return Number.isFinite(t)?t:null;};
+function familyFor(v){
+ const explicit=typeof v.baseModel==='string'?v.baseModel:Array.isArray(v.baseModel)&&v.baseModel.length===1?v.baseModel[0]:null;
+ const name=String(explicit??v.repo??v.model??v.id??'').split('/').at(-1);
+ // Names are labels, not evidence of lineage. Keep known base-model revision variants
+ // together, without collapsing different explicit source model generations.
+ const stripped=clean(name.replace(/\.gguf$/i,'').replace(/(?:[-_.](?:gguf|q[1-8](?:[-_]\w+)*|iq[1-8](?:[-_]\w+)*|f16|bf16))(?:$|[-_.])/i,' '));
+ return stripped||(clean(v.shape?.architecture)||'unknown');
+}
+export function artifactIdentity(v){
+ const f=v?.files?.[0];
+ if(v?.files?.length!==1||!f)return null;
+ // A publisher SHA is a promise about the downloaded artifact, verified again before use.
+ // A local filename or blob filename alone is not proof of content.
+ if(SHA.test(f.sha256??'')&&(v.source==='huggingface'||f.checksumVerified===true))return 'sha256:'+f.sha256.toLowerCase();
+ return null;
+}
+export function discoveryLanes(settings={}){
+ const query=String(settings.query??'').trim();
+ // Search vocabulary, never named/hand-selected models or publishers. The
+ // parameter-band queries are complementary words, not compatibility assertions.
+ const max=positive(settings.maxModelGiB)?settings.maxModelGiB:8;
+ const sizeBands=[1,2,3,4,7,8,9,12,14,20,24,27,32,70].filter(b=>b>=Math.max(1,max*.55)&&b<=max*4.5);
+ const terms=query?[query]:['','instruct','reasoning','coder','tool','chat','agent','MoE',...sizeBands.map(b=>b+'B')];
+ return [...new Set(terms)].flatMap(q=>ORDER.map(sort=>({key:sort+'|'+q,query:q,sort})));
+}
+export function planExploration(settings={},prior=null){
+ const lanes=discoveryLanes(settings);
+ const maxRepos=Math.max(1,Math.min(100,Math.floor(settings.discoveryRepos??12)));
+ const laneCount=Math.min(2,maxRepos,lanes.length);
+ const pages=Math.max(1,Math.min(settings.discoveryPages??1,Math.floor(maxRepos/laneCount)));
+ const pageSize=Math.max(1,Math.min(40,Math.floor(maxRepos/(laneCount*pages))));
+ const key=stableHash({lanes:lanes.map(x=>x.key),pages,pageSize}),same=prior?.schema===1&&prior.planKey===key;
+ const offset=same&&Number.isSafeInteger(prior.nextLane)?((prior.nextLane%lanes.length)+lanes.length)%lanes.length:0;
+ const cursors=same?prior.cursors??{}:{};
+ const selected=Array.from({length:laneCount},(_,i)=>lanes[(offset+i)%lanes.length]).map(x=>({...x,
+    cursor:typeof cursors[x.key]==='string'&&cursors[x.key].length<=MAX_CURSOR?cursors[x.key]:null,maxPages:pages,pageSize}));
+ return {schema:1,planKey:key,laneCount:lanes.length,selected,nextLane:(offset+laneCount)%lanes.length,
+    cursors:Object.fromEntries(lanes.flatMap(({key})=>typeof cursors[key]==='string'&&cursors[key].length<=MAX_CURSOR?[[key,cursors[key]]]:[])),
+    budget:{maxRepos,pageSize,pages,listingRows:laneCount*pages*pageSize}};
+}
+export function advanceExploration(plan,data={}){
+ const cursors={...plan.cursors},visits=[];
+ for(const lane of plan.selected){
+  const p=data.pagination?.find(x=>x.laneKey===lane.key);
+  // Do not leap over unprocessed rows or lost metadata, even if a listing cursor exists.
+  const safe=p&&p.processed===true&&p.failed!==true;
+  if(safe){
+    if(typeof p.nextCursor==='string'&&p.nextCursor.length<=MAX_CURSOR)cursors[lane.key]=p.nextCursor;
+    else delete cursors[lane.key]; // exhausted: next rotation rechecks day-zero releases
+  }else if(p?.invalidCursor===true)delete cursors[lane.key];
+  visits.push({key:lane.key,processed:safe===true,continued:safe&&!!p.nextCursor,reset:p?.invalidCursor===true});
+ }
+ return {schema:1,planKey:plan.planKey,nextLane:plan.nextLane,cursors,visits,budget:plan.budget};
+}
+function evidenceFor(v,fit,{now=Date.now(),attempts=[],benchmarkMode='agent'}={}){
+ const baseFamily=familyFor(v),id=artifactIdentity(v);
+ const q=String(v.quantization??'').toUpperCase();
+ const bits=q==='F32'||q==='FP32'?32:/^(?:B?F16|FP16)$/.test(q)?16:/^MXFP4/.test(q)?4:Number(/(?:^|[_-])(?:I?Q)([1-8])(?:_|$)/.exec(q)?.[1]??/^Q([1-8])/.exec(q)?.[1])||null;
+ const declared=v.totalParameters??v.shape?.totalParameters;
+ const params=positive(declared)?declared:bits&&positive(v.weightBytes)?v.weightBytes*8/(bits+.35):null;
+ const capacity=params?Math.log1p(params/1e9):0;
+ const precision=bits?Math.min(1.1,Math.sqrt(bits/4)):.65;
+ const capacityScore=capacity*precision;
+ const label=clean([v.baseModel,v.repo,v.stem].filter(Boolean).join(' '));
+ const evidence=[];
+ let relevance=0;
+ if(/\b(?:instruct|chat|assistant|agent)\b/.test(label)){relevance+=.12;evidence.push('repository/model label suggests instruction tuning (unverified)');}
+ if(benchmarkMode==='agent'&&/\b(?:reasoning|reason|think|tool|function|coder|coding|agent)\b/.test(label)){relevance+=.11;evidence.push('repository/model label suggests reasoning/tool/coding relevance (unverified)');}
+ if(v.toolCalling==='declared'){relevance+=.22;evidence.push('repository declares tool calling (not measured)');}
+ if(v.reasoning==='declared'){relevance+=.10;evidence.push('repository declares reasoning (not measured)');}
+ if(v.chatTemplate==='declared'||v.shape?.chatTemplate==='declared'){relevance+=.08;evidence.push('model metadata declares chat template');}
+ const date=normDate(v.modifiedAt??v.updatedAt??v.createdAt);
+ const ageDays=date===null?null:Math.max(0,(now-date)/86400000);
+ const freshness=ageDays===null?.25:Math.exp(-ageDays/90);
+ const popularity=Math.log10(1+Math.max(0,v.downloads??0));
+ const popularityHint=clamp(popularity/6);
+ const utilization=positive(fit?.requiredBytes)&&positive(fit?.usableBytes)?fit.requiredBytes/fit.usableBytes:null;
+ // Reward use of the actual available memory pool, but do not reward crossing it.
+ const nearCapacity=utilization===null?0:clamp(1-Math.abs(utilization-.88)/.88);
+ const sameFamily=attempts.filter(a=>a.selection?.baseFamily===baseFamily);
+ const completed=sameFamily.filter(a=>a.status==='completed');
+ const failed=sameFamily.filter(a=>a.status==='failed');
+ const priorScores=benchmarkMode==='agent'?completed.map(a=>a.strictSuccessRate).filter(x=>finite(x)&&x>=0&&x<=1):[];
+ const measuredFamilyHint=priorScores.length?((1+priorScores.reduce((n,x)=>n+x,0))/(2+priorScores.length)-.5):0;
+ // Family diversity is a mild exploration preference, not exclusion.
+ const novelty=1/Math.sqrt(1+completed.length+failed.length*.5);
+ const explorationScore=capacityScore+(.65*nearCapacity)+relevance+.19*freshness+.08*popularityHint+.35*novelty+.35*measuredFamilyHint;
+ return {policy:'quality-aware-capacity-exploration-v2',artifactIdentity:id,baseFamily,estimatedParameters:params,
+   parameterSource:positive(declared)?'declared metadata':params?'estimated from artifact bytes/quantization':'unavailable',quantizationBits:bits,
+   capacityScore,popularityHint,nearCapacity,utilization,ageDays,metadataRelevance:relevance,diversityHint:novelty,
+   familyCompleted:completed.length,familyFailed:failed.length,measuredFamilyHint:priorScores.length?measuredFamilyHint:null,
+   explorationScore,evidence,warning:'Uncertain metadata priors, not a capability/quality score; only matched measured results establish model quality'};
+}
+export function selectionEvidence(v,fit,options){return evidenceFor(v,fit,options);}
+export function rankCandidates(rows,{attempts={},scope,now=Date.now(),benchmarkMode='agent'}={}){
+ const scoped=Object.values(attempts).filter(a=>a.scope===scope||a.workloadScope===scope);
+ const known=new Map(scoped.filter(a=>SHA.test(a.sha256??'')).map(a=>['sha256:'+a.sha256.toLowerCase(),a]));
+ const result=rows.map(c=>{
+   const selection=evidenceFor(c.variant,c.fit,{now,attempts:scoped,benchmarkMode});
+   const existing=known.get(selection.artifactIdentity);
+   selection.backoffActive=!!(existing?.retryAt&&normDate(existing.retryAt)>now);
+   selection.retryAt=selection.backoffActive?existing.retryAt:null;
+   // Configuration research owns retry/completion identity at the config level.
+   if(c.configurations?.length)selection.backoffActive=c.configurations.every(x=>!x.eligible);
+   return {...c,selection};
+ });
+ const capacities=result.filter(c=>c.eligible&&!c.selection.backoffActive).map(c=>c.selection.capacityScore);
+ const max=Math.max(0,...capacities),min=Math.min(...capacities,max);
+ for(const c of result){const relative=max>min?clamp((c.selection.capacityScore-min)/(max-min)):0;
+  c.selection.relativeCapacity=relative;c.selection.explorationScore+=.8*relative;}
+ result.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||Number(a.selection.backoffActive)-Number(b.selection.backoffActive)||
+   b.selection.explorationScore-a.selection.explorationScore||b.selection.capacityScore-a.selection.capacityScore||
+   Number(b.installed)-Number(a.installed)||String(a.id).localeCompare(String(b.id)));
+ // Deduplicate *only* exact publisher-checksummed or locally verified artifact identities.
+ // Keep duplicate rows visible for audit and explicit manual requests, but never acquire twice.
+ const seen=new Set();
+ for(const c of result){
+   const identity=c.selection.artifactIdentity;
+   if(!identity||!c.eligible||c.selection.backoffActive)continue;
+   if(seen.has(identity)){c.eligible=false;c.reason='Duplicate immutable artifact already represented by a higher-priority candidate';}
+   else seen.add(identity);
+ }
+ return result;
+}
+
+/** Review only. An old benchmark/other context, partial offload, or unguarded
+ * telemetry is not an exact capacity calibration. Never changes fit.allowed.
+ * The caller must derive identity values from verified artifact/runtime/physical
+ * hardware and exact effective launch config; do not fabricate identifiers.
+ */
+export function exactGuardedFitReview({scope,observations=[],fit}={}){
+ const reject=reason=>({status:'unavailable',reason,admissionOverride:false});
+ if(!scope||!SHA.test(scope.artifactSha256??'')||!SHA.test(scope.runtimeBinarySha256??'')||
+    !SHA.test(scope.hardwareFingerprint??'')||scope.runtime!=='llama.cpp-cuda'||typeof scope.runtimeVersion!=='string'||
+    !scope.launchConfig||!Number.isSafeInteger(scope.launchConfig.contextTokens)||scope.launchConfig.contextTokens<1)return reject('Exact artifact, binary, hardware, and effective launch context identities required');
+ const scopeId=stableHash(scope),seen=new Set(),rows=[];
+ for(const observation of observations){
+   if(!observation?.scope||stableHash(observation.scope)!==scopeId||typeof observation.runId!=='string'||seen.has(observation.runId))continue;
+   const m=observation.memorySafety;
+   if(observation.completed!==true||m?.kind!=='llama.cpp-cuda'||m.breach!==null||m.cleanup?.confirmed!==true||m.residency!=='gpu-reported-full'||m.strictCudaEvidence?.state!=='verified'||
+      !positive(m.peakGpuProcessBytes)||m.devicePeakBytes!==m.peakGpuProcessBytes||!positive(m.processSamples)||m.processSamples<3||
+      m.swapoutDelta!==0||!positive(m.minHostAvailableBytes)||m.minHostAvailableBytes<m.hostReserveBytes||!positive(m.minGpuFreeBytes)||m.minGpuFreeBytes<m.gpuReserveBytes||
+      !positive(m.ceilingBytes)||m.devicePeakBytes>m.ceilingBytes)continue;
+   seen.add(observation.runId);rows.push({runId:observation.runId,peakBytes:m.peakGpuProcessBytes,processSamples:m.processSamples,gpuReserveBytes:m.gpuReserveBytes,hostReserveBytes:m.hostReserveBytes});
+ }
+ if(rows.length<2)return reject('At least two independent exact full-GPU watchdog-completed observations required');
+ const observedPeakBytes=Math.max(...rows.map(r=>r.peakBytes));
+ // Reactive telemetry may miss between-sample peaks. Reserve an additional
+ // margin without ever relaxing configured host/device reserves.
+ const paddedPeakBytes=Math.ceil(observedPeakBytes+Math.max(.15*observedPeakBytes,256*2**20));
+ return {status:'diagnostic-only',source:'repeated matched guarded observations',scopeId,observations:rows.length,observedPeakBytes,paddedPeakBytes,
+   requiredBytes:fit?.requiredBytes??null,usableBytes:fit?.usableBytes??null,
+   evidenceWithinCurrentBudget:positive(fit?.usableBytes)&&paddedPeakBytes<=fit.usableBytes,admissionOverride:false,
+   warning:'Do not bypass current fit policy or strict GPU watchdog; sampled peak is a lower bound and a different launch context is not comparable'};
+}

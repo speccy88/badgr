@@ -10,6 +10,8 @@ import {promisify} from 'node:util';
 import {acquireLock,atomicPrivateJson,envelope,stableHash} from './store.js';
 import {detectHardware} from './hardware.js';
 import {discoverModels} from './discovery.js';
+import {planExploration,advanceExploration,rankCandidates,selectionEvidence} from './exploration.js';
+export {selectionEvidence} from './exploration.js';
 import {evaluateFitPolicy,FIT_POLICIES} from './fit-policy.js';
 import {downloadHfGguf} from './hf-download.js';
 import {runScheduledWorkflow} from './scheduled-workflow.js';
@@ -61,25 +63,20 @@ function rootsFor(p,home){
 }
 function add(store,kind,payload){const row=envelope(kind,redact(payload));store.add(row);return row.id;}
 const artifactKey=(scope,sha)=>stableHash({scope,sha:sha.toLowerCase()});
-// Capacity is a transparent screening heuristic for *unmeasured* candidates,
- // not a prediction of task accuracy or a replacement for benchmark results.
-export function selectionEvidence(v){
- const q=String(v.quantization??'').toUpperCase();
- const bits=q==='F32'?32:q==='F16'||q==='BF16'?16:Number(/(?:^|[_-])(?:I?Q|Q)([1-8])(?:_|$)/.exec(q)?.[1]??/^Q([1-8])/.exec(q)?.[1])||null;
- const declared=v.totalParameters??v.shape?.totalParameters;
- const params=Number.isFinite(declared)&&declared>0?declared:(bits&&Number.isFinite(v.weightBytes)?v.weightBytes*8/(bits+.35):null);
- const precision=bits?Math.min(1.12,bits/4):.65;
- const capacity=params?Math.log1p(params/1e9)*precision:0;
- const popularity=Math.log10(1+Math.max(0,v.downloads??0));
- return {policy:'capacity-and-precision-v1',estimatedParameters:params,parameterSource:declared>0?'declared metadata':params?'estimated from artifact bytes/quantization':'unavailable',quantizationBits:bits,capacityScore:capacity,popularityHint:popularity,warning:'Screening heuristic only; actual quality or speed is not known until tested'};
-}
-function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null){
+function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=null){
  const f=v.files?.[0],installed=v.installed===true&&v.source==='local',bytes=v.weightBytes;
  const sha=HASH.test(f?.sha256??'')?f.sha256.toLowerCase():null;
  let reason='';
- const fit=evaluateFitPolicy(v,h,{runtime:r,contextTokens:p.contextTokens,fitPolicy:p.fitPolicy,maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)});
+ const baselineFit=evaluateFitPolicy(v,h,{runtime:r,contextTokens:p.contextTokens,fitPolicy:p.fitPolicy,maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)});
+ let configurations=null,researchChoice=null;
+ if(research&&r){
+   configurations=research.planConfigurations({model:v,hardware:h,runtime:r,help:research.help,settings:p,baseConfig:research.baseLaunchConfig(r,p)});
+   researchChoice=research.selectConfiguration({configurations,baseScope:scope,artifactSha:sha,settings:p,hardware:h,runtime:r,attempts:state.attempts,store:research.store,manual:false,force:false});
+ }
+ const chosen=researchChoice?.configuration??researchChoice;
+ const fit=chosen?.fit??baselineFit;
  const estimate=fit.estimate;
- const selection=selectionEvidence(v);
+ const selection=selectionEvidence(v,fit);
  const declared=v.totalParameters??v.shape?.totalParameters;
  if(v.format!=='gguf'||v.complete!==true||v.files?.length!==1||!f?.path?.endsWith('.gguf'))reason='Requires a complete single-file GGUF';
  else if(/(?:^|[-_.\/])(?:imatrix|mmproj|projector|tokenizer|vocab|adapter|lora)(?:[-_.\/]|$)/i.test(f.path))reason='Auxiliary file, not language-model weights';
@@ -90,12 +87,14 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null){
  else if(v.pipeline&&!['text-generation','text2text-generation','conversational'].includes(v.pipeline))reason='Not a declared text-generation language model';
  else if(p.ssdMode!=='off'&&((r==='llama.cpp-cuda'&&h.memory?.availableBytes<fit.hostReserveBytes+ssdBytes)||(r!=='llama.cpp-cuda'&&fit.requiredBytes+ssdBytes>fit.usableBytes)))reason='Insufficient headroom for opted-in n-gram cache';
  else if(!fit.allowed)reason=fit.reason??'Insufficient verified memory/architecture information or fit';
+ else if(research&&!chosen)reason='No untested compatible configuration available in bounded research mode';
  else if(!installed&&(v.source!=='huggingface'||v.gated===true||!REV.test(v.revision??'')||!sha))reason='Public immutable revision and publisher SHA-256 required';
  else if(!installed&&!p.allowDownloads)reason='Automatic downloads disabled; enable bounded verified downloads';
  else if(!installed&&bytes>p.maxDownloadGiB*GIB)reason='Outside download budget';
+ else if(!installed&&(!Number.isFinite(h.disk?.freeBytes)||h.disk.freeBytes<bytes+2*GIB))reason='Outside guarded disk headroom (2 GiB reserve; downloader rechecks actual disk and resumable bytes)';
  const known=sha&&!installed?state.attempts[artifactKey(scope,sha)]:null;
- if(!reason&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
- return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v};
+ if(!reason&&!research&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
+ return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v,...(research?{configurations,researchChoice,baselineFit}:{})};
 }
 async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home)}){
  const detect=deps.detect??detectHardware,discover=deps.discover??discoverModels;
@@ -120,14 +119,28 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
  }
  let row=store.list({kind:'catalog',limit:100}).find(x=>x.payload.automationCatalog===true);
  let catalogId=row?.id??null;
+ let research=null;
+ if(settings.researchMode==='balanced'&&runtime){
+   const module=deps.configResearch??await import('./config-research.js');
+   const help=deps.researchHelp?await deps.researchHelp(settings.binary):await (await import('./runtime.js')).inspectExecutable(settings.binary);
+   research={...module,help,store};
+ }
  if(refresh){
   if(signal?.aborted)throw Error('Discovery cancelled');
-  const data=await discover({huggingFace:!settings.localOnly,query:settings.query,sort:'auto',pipelineTag:'text-generation',formats:['gguf'],maxPages:settings.discoveryPages,pageSize:40,maxRepos:settings.discoveryRepos,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
+  const prior=row?.payload.exploration??null,plan=planExploration(settings,prior);
+  const gpuFree=Math.max(0,...(h.gpus??[]).filter(g=>g.vendor==='nvidia').map(g=>Number(g.freeBytes)||0));
+  const memoryCeiling=Math.min(settings.maxMemoryGiB*GIB,runtime==='llama.cpp-cuda'?Math.max(0,gpuFree-256*2**20):h.memory?.availableBytes??0);
+  const headerCeilingBytes=Math.max(1,Math.min(settings.maxModelGiB*GIB,memoryCeiling));
+  const headerTargetBytes=Math.max(1,headerCeilingBytes*.86); // leave rough context/runtime overhead; not an admission gate
+  const data=await discover({huggingFace:!settings.localOnly,query:settings.query,sort:'auto',pipelineTag:'text-generation',formats:['gguf'],maxPages:settings.discoveryPages,pageSize:plan.budget.pageSize,maxRepos:settings.discoveryRepos,
+    searchLanes:plan.selected,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,headerTargetBytes,headerCeilingBytes,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
+  const pagination=data.sources?.find(x=>x.source==='huggingface')?.pagination??data.pagination??[];
+  data.exploration=settings.localOnly?prior:advanceExploration(plan,{pagination});
   if(persist){add(store,'hardware',h);catalogId=add(store,'catalog',{...data,automationCatalog:true});}else catalogId=null;row={id:catalogId,payload:data};
  }
- const candidates=(row?.payload.variants??[]).slice(0,1500).map(v=>candidateView(v,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker));
- candidates.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||b.selection.capacityScore-a.selection.capacityScore||b.selection.popularityHint-a.selection.popularityHint||Number(b.installed)-Number(a.installed)||String(b.variant.modifiedAt??b.variant.updatedAt??b.variant.lastModified??'').localeCompare(String(a.variant.modifiedAt??a.variant.updatedAt??a.variant.lastModified??''))||a.id.localeCompare(b.id));
- return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
+ const candidates=rankCandidates((row?.payload.variants??[]).slice(0,1500).map(v=>candidateView(v,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker,research)),
+   {attempts:state.attempts,scope,benchmarkMode:settings.benchmarkMode});
+ return {schema:1,settings,hardware:h,runtime,scope,catalogId,candidates,exploration:row?.payload.exploration??null,ssdCacheSha256:ssdCache?.sha256??null,errors:row?.payload.errors??[],incomplete:row?.payload.incomplete??false};
 }
 export async function previewAutomation({home,store,refresh=false,signal,deps={}}){
  if(!refresh)return preview({home,store,refresh,signal,deps});

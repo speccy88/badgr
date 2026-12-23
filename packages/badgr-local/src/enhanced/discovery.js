@@ -133,10 +133,14 @@ export async function discoverHfRepo(repo,opts={}){
  const shape=shapeFromHub(info,config);if(config?._metadataSource)shape.metadataSource=config._metadataSource;
  const variants=groupWeightFiles(files,{repo,config:config??info.config,tags:info.tags,treeComplete});
  const enriched=[];let headerProbes=0;
+ const headerTarget=Number.isFinite(opts.headerTargetBytes)&&opts.headerTargetBytes>0?opts.headerTargetBytes:null;
+ const probeOrder=headerTarget?variants.filter(v=>v.format==='gguf'&&v.complete&&v.files?.length===1&&v.weightBytes<=(opts.headerCeilingBytes??headerTarget))
+    .sort((a,b)=>Math.abs(Math.log(a.weightBytes/headerTarget))-Math.abs(Math.log(b.weightBytes/headerTarget))||String(a.stem).localeCompare(String(b.stem))):variants;
+ const probeSet=new Set(probeOrder.filter(v=>v.format==='gguf'&&v.complete).slice(0,opts.maxHeaderProbes??probeOrder.length));
  // GGUF headers, optional and explicitly bounded. Never downloads an entire model.
  for(const v of variants){
   let vshape=shape;
-  if(opts.enrichGgufHeaders===true&&headerProbes<(opts.maxHeaderProbes??Infinity)&&v.format==='gguf'&&revision&&v.complete&&!info.gated&&!info.private&&v.files[0]?.path){
+  if(opts.enrichGgufHeaders===true&&probeSet.has(v)&&headerProbes<(opts.maxHeaderProbes??Infinity)&&v.format==='gguf'&&revision&&v.complete&&!info.gated&&!info.private&&v.files[0]?.path){
    headerProbes++;try{const header=await fetchRemoteGgufHeader(repo,revision,v.files[0].path,opts);vshape={...shape,...Object.fromEntries(Object.entries(fromGguf(header)).filter(([,val])=>val!==null&&val!==undefined))};}catch{/* repository metadata survives unavailable header */}
   }
   enriched.push({...v,shape:vshape});
@@ -154,16 +158,25 @@ export async function discoverHfRepo(repo,opts={}){
 }
 export async function discoverHuggingFace(opts={}){
  const {query='',maxPages=3,pageSize=100,maxRepos=25,sort='lastModified',formats=['gguf','mlx'],repositories=[],since=null,pipelineTag=null}=opts;
- const byId=new Map(),pagination=[],errors=[];
+ const byId=new Map(),pagination=[],errors=[],laneRepos=new Map();
  for(const repo of repositories){if(REPO.test(repo))byId.set(repo,{id:repo});}
  for(const format of formats){
   if(!['gguf','mlx','safetensors'].includes(format))continue;
   const orders=sort==='auto'?['lastModified','downloads']:[sort],lists=[];
-  for(const order of orders){
-   const p=new URLSearchParams({filter:format,sort:order,direction:'-1',limit:String(boundedInt(pageSize,100,1000))});if(query)p.set('search',query);if(pipelineTag)p.set('pipeline_tag',pipelineTag);
-   try{const result=await paginate(HUB+'/api/models?'+p,opts,boundedInt(maxPages,3,100));
-    pagination.push({format,sort:order,pages:result.pages,complete:result.complete,next:result.next});lists.push(result.rows);
-   }catch(e){errors.push({provider:'huggingface',format,sort:order,error:e.message});}
+  const lanes=Array.isArray(opts.searchLanes)&&opts.searchLanes.length>0?opts.searchLanes.slice(0,10):orders.map(sort=>({sort,query,pageSize,maxPages}));
+  for(const lane of lanes){
+   const order=lane.sort,q=lane.query??query,laneKey=typeof lane.key==='string'?lane.key:null;
+   if(!['lastModified','downloads','likes','trendingScore','createdAt'].includes(order)||typeof q!=='string'||q.length>160){errors.push({provider:'huggingface',format,error:'invalid search lane'});continue;}
+   const p=new URLSearchParams({filter:format,sort:order,direction:'-1',limit:String(boundedInt(lane.pageSize,100,1000))});if(q)p.set('search',q);if(pipelineTag)p.set('pipeline_tag',pipelineTag);
+   if(typeof lane.cursor==='string'&&lane.cursor.length<=16000)p.set('cursor',lane.cursor);
+   try{const result=await paginate(HUB+'/api/models?'+p,opts,boundedInt(lane.maxPages,3,100));
+    const nextCursor=result.next?new URL(result.next).searchParams.get('cursor'):null;
+    const repos=result.rows.map(m=>m.id??m.modelId).filter(repo=>REPO.test(repo??''));
+    if(laneKey)laneRepos.set(laneKey,repos);
+    pagination.push({format,sort:order,query:q,laneKey,pages:result.pages,complete:result.complete,next:result.next,nextCursor});lists.push(result.rows);
+   }catch(e){errors.push({provider:'huggingface',format,sort:order,query:q,laneKey,error:e.message});
+    pagination.push({format,sort:order,query:q,laneKey,failed:true,invalidCursor:!!lane.cursor&&/HTTP (400|404|422)/.test(e.message)});
+   }
   }
   // Round-robin preserves fresh releases and well-used repositories within the same cap.
   const max=Math.max(0,...lists.map(x=>x.length));
@@ -174,6 +187,10 @@ export async function discoverHuggingFace(opts={}){
  for(let i=0;i<ids.length;i+=4){
   const batch=await Promise.allSettled(ids.slice(i,i+4).map(id=>discoverHfRepo(id,opts)));batch.forEach((b,j)=>{if(b.status==='fulfilled')repos.push(b.value);else errors.push({repo:ids[i+j],error:b.reason.message});});
  }
+ const success=new Set(repos.map(r=>r.repo));
+ for(const p of pagination){if(p.laneKey&&!p.failed){const listed=laneRepos.get(p.laneKey)??[];
+    // Skip only known filtering decisions; failed or unprocessed relevant repos must not be lost.
+    p.processed=listed.every(id=>!byId.has(id)||success.has(id));}}
  return {repositories:repos,variants:repos.flatMap(r=>r.variants),pagination,discoveredRepositories:byId.size,processedRepositories:ids.length,incomplete:ids.length<byId.size||pagination.some(p=>!p.complete)||errors.length>0,errors};
 }
 async function localScan(root,{maxFiles=20000,maxDepth=12}={}){
