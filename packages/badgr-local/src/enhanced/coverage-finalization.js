@@ -76,6 +76,16 @@ export async function finalizeCoverageBatch({store,batchId,lifecycleId,verifySou
  const chain=verifyFinalizationChain(store,b.cohortId);
  if(chain.settings!==null&&chain.settings!==stableHash(guardSettings(life.payload.memorySafety)))throw Error('Changed cohort guard settings');
  if(chain.ordered.some(r=>r.payload.batchId===batchId))throw Error('Batch already finalized');
+ const cohortBatches=store.listCoverageBatches(b.cohortId);
+ if(cohortBatches.length>100)throw Error('Coverage history limit');
+ const finalizedIds=new Set(chain.ordered.map(r=>r.payload.batchId));
+ for(const prior of cohortBatches){
+  if(prior.id===batchId)continue;
+  const enclosing=store.findCoverageLifecycle(prior.payload.scheduleRunId);
+  if(!enclosing||!enclosing.payload.reportIds?.includes(prior.id))throw Error('Missing preceding lifecycle evidence');
+  if(enclosing.payload.completed===true&&enclosing.payload.memorySafety?.breach===null&&enclosing.payload.memorySafety?.cleanup?.confirmed===true&&!finalizedIds.has(prior.id))throw Error('Unfinalized preceding accepted batch');
+ }
+
  const trials=b.trialRefs.map(ref=>{
   const t=store.get(ref.trialId);
   if(!t||t.payload.kind!=='coverage-trial'||t.payload.cohortId!==b.cohortId||t.payload.scheduleRunId!==b.scheduleRunId||t.payload.trial.id!==ref.caseId||chain.known.has(ref.caseId))throw Error('Invalid or duplicate finalized trial');

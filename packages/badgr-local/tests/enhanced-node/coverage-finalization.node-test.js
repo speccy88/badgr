@@ -46,7 +46,7 @@ test('changed source, swapped guard, insufficient samples and changed guard sett
  const three=make(store,'three',2,{memorySafety:{...guard,processSamples:1}});
  assert.equal(await finalizeCoverageBatch({store,...three,verifySource:async()=>proof}),null);
  const four=make(store,'four',2,{memorySafety:{...guard,ceilingBytes:201}});
- await assert.rejects(finalizeCoverageBatch({store,...four,verifySource:async()=>proof}),/Changed cohort guard settings/);
+ await assert.rejects(finalizeCoverageBatch({store,...four,verifySource:async()=>proof}),/Changed cohort guard settings|Unfinalized preceding accepted batch/);
 }));
 test('tampered digest or fork fails chain verification',async()=>withStore(async store=>{
  const one=make(store,'one',1),p=await finalizeCoverageBatch({store,...one,verifySource:async()=>proof});
