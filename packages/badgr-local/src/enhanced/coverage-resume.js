@@ -1,3 +1,4 @@
+import {verifyRunnerSource} from './coverage-finalization.js';
 // Append-only exact-cohort coverage study. Apache-2.0.
 import fs from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
@@ -60,22 +61,22 @@ function sandboxProfile(s){
  if(s?.verified!==true||s.adapter!=='rootless-podman'||!/^sha256:[a-f0-9]{64}$/.test(s.imageId??'')||!Number.isFinite(s.memoryMiB)||!Number.isFinite(s.cpus)||!Number.isInteger(s.maxPids))throw Error('Exact sandbox proof unavailable');
  return {verified:true,adapter:s.adapter,imageId:s.imageId,memoryMiB:s.memoryMiB,cpus:s.cpus,maxPids:s.maxPids};
 }
-export function coverageManifest({protocol,artifactSha256,revision,instance,engine,hardware,launchConfig,actualConfig,args,sandbox,budget,adapter,runnerHashes,residency}){
+export function coverageManifest({protocol,artifactSha256,revision,instance,engine,hardware,launchConfig,actualConfig,args,sandbox,budget,adapter,runnerHashes,residency,runnerSourceProof=null}){
  const cases=universe(protocol);
  if(!cases||!HEX.test(artifactSha256??'')||!REV.test(revision??'')||!HEX.test(instance??'')||!HEX.test(engine?.executable??'')||typeof engine?.version!=='string'||!engine.version||!Array.isArray(engine.libraries)||engine.libraries.some(x=>!HEX.test(x.sha256??''))||!hardware||!launchConfig||!actualConfig||!Number.isInteger(actualConfig.contextTokens)||actualConfig.contextTokens!==budget?.context||!adapter?.kind||!adapter?.model||!runnerHashes||codeFiles.some(k=>!HEX.test(runnerHashes[k]??''))||typeof residency!=='string'||residency==='unknown')throw Error('Exact coverage identity unavailable');
- const p={protocol:COVERAGE_PROTOCOL,fixtureProtocol:protocol,artifactSha256,revision,instance,engine,hardware,launchConfig,actualConfig,args:normalizeArgs(args),sandbox:sandboxProfile(sandbox),budget:{...DEFAULT_BUDGET,...budget},adapter:{kind:adapter.kind,model:adapter.model,framework:'reference',frameworkVersion:null},runnerHashes,residency,caseFingerprints:cases.map(c=>({id:c.id,sha256:stableHash(c)}))};
+ const p={protocol:COVERAGE_PROTOCOL,fixtureProtocol:protocol,artifactSha256,revision,instance,engine,hardware,launchConfig,actualConfig,args:normalizeArgs(args),sandbox:sandboxProfile(sandbox),budget:{...DEFAULT_BUDGET,...budget},adapter:{kind:adapter.kind,model:adapter.model,framework:'reference',frameworkVersion:null},runnerHashes,residency,runnerSourceProof,caseFingerprints:cases.map(c=>({id:c.id,sha256:stableHash(c)}))};
  return {cohortId:stableHash(p),manifest:p};
 }
-export async function collectCoverageIdentity({protocol,candidate,hardware,launchConfig,load,backend,sandbox,budget,adapter,home,signal,hashEngine=engineHash}){
+export async function collectCoverageIdentity({protocol,candidate,hardware,launchConfig,load,backend,sandbox,budget,adapter,home,signal,hashEngine=engineHash,verifySource=verifyRunnerSource}){
  if(candidate.backend.optimization)throw Error('Coverage resume with mutable SSD optimization is unsupported');
  if(!REV.test(candidate.revision??''))throw Error('Immutable publisher revision unavailable');
  if(signal?.aborted)throw Error('Coverage identity cancelled');
  const stop=AbortSignal.any([AbortSignal.timeout(15000),...(signal?[signal]:[])]);
  const instance=await privateInstance(home),proof=await hashEngine({backend,load,signal:stop});
  const runnerHashes={};for(const file of codeFiles)runnerHashes[file]=await lockedHash(fileURLToPath(new URL(file,import.meta.url)),{signal:stop,maxBytes:4*2**20});
- const s=await sandbox.verify();
+ const s=await sandbox.verify(),runnerSourceProof=await verifySource({signal:stop});
  if(stop.aborted)throw Error('Coverage identity deadline');
- return coverageManifest({protocol,artifactSha256:candidate.sha256,revision:candidate.revision,instance,engine:{...proof,version:load?.engine?.version,id:load?.engine?.id??null},hardware:hardwareProfile(hardware,candidate.backend.kind),launchConfig,actualConfig:load?.config,args:load?.command?.args,sandbox:s,budget,adapter,runnerHashes,residency:load?.residency});
+ return coverageManifest({protocol,artifactSha256:candidate.sha256,revision:candidate.revision,instance,engine:{...proof,version:load?.engine?.version,id:load?.engine?.id??null},hardware:hardwareProfile(hardware,candidate.backend.kind),launchConfig,actualConfig:load?.config,args:load?.command?.args,sandbox:s,budget,adapter,runnerHashes,residency:load?.residency,runnerSourceProof});
 }
 function validTrial(identity,c,t){
  const m=identity.manifest;
@@ -137,5 +138,5 @@ export async function runCoverageBatch({identity,store,adapter,sandbox,batchCap,
    refs.push(ref);known.set(c.id,{...ref,trial:t});
   }
  }
- return {kind:'coverage-batch',cohortId:identity.cohortId,manifest:identity.manifest,plannedCaseIds:selected.map(c=>c.id),attemptedCaseIds:actual,trialRefs:refs,priorMeasured:plan.known.size,newMeasured:refs.length,missingBefore:plan.missing.length,coverageReport:summarizeCoverage({identity,cases:plan.cases,known}),status:known.size===plan.cases.length?'complete':!selected.length?'deferred':'partial',rejectedHistoryCount:plan.rejected.length};
+ return {kind:'coverage-batch',cohortId:identity.cohortId,manifest:identity.manifest,plannedCaseIds:selected.map(c=>c.id),attemptedCaseIds:actual,trialRefs:refs,priorMeasured:plan.known.size,newMeasured:refs.length,missingBefore:plan.missing.length,coverageReport:summarizeCoverage({identity,cases:plan.cases,known}),status:known.size===plan.cases.length?'complete':!selected.length?'deferred':'partial',rejectedHistoryCount:plan.rejected.length,rejectedHistoryIds:plan.rejected};
 }

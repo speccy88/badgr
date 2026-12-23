@@ -1,3 +1,4 @@
+import {finalizeCoverageBatch} from './coverage-finalization.js';
 import {collectCoverageIdentity,runCoverageBatch,recoverCoverage,COVERAGE_PROTOCOL} from './coverage-resume.js';
 import {runProfessionalStudy,selectProfessionalCases,PROFESSIONAL_PROTOCOL} from './professional-work.js';
 import {runDomainStudy,summarizeDomainScorecard,selectDomainCases,DOMAIN_PROTOCOL} from './domain-scorecard.js';
@@ -242,7 +243,7 @@ function normalizedPlan(plan,candidates){
  * is an owned private runtime and raw result records remain in the configured private store. */
 export async function runScheduledWorkflow({config={},home,store,signal,dryRun=true,
  backendFactory=createBackend,suite=runSuite,perf=benchmarkBackend,preflight=preflightDefault,thermal=thermalDefault,
- sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer,stabilize=waitForStableResources,contextRunner,coverageIdentity=collectCoverageIdentity}={}){
+ sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer,stabilize=waitForStableResources,contextRunner,coverageIdentity=collectCoverageIdentity,coverageFinalizer=finalizeCoverageBatch}={}){
  if(!home||typeof home!=='string')throw Error('Private home required');
  // Preserve original preview interface (no backend mutation and no model access).
  if(dryRun&&config.plan&&(!config.candidates||config.candidates.length===0))return runScheduled({plan:config.plan,profile:config.profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
@@ -482,6 +483,14 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(signal.aborted||watchdog?.signal.aborted)completed=false;
    const memorySafety=watchdog?.report(cleanup)??null;
    const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence,stabilization:stabilization?.report??null,resourceDeferral});
+   // Link finalization only after the original immutable lifecycle and confirmed cleanup exist.
+   for(const batchId of reportIds.filter(id=>store.get(id)?.payload.kind==='coverage-batch')){
+    try{
+     const finalized=await coverageFinalizer({store,batchId,lifecycleId:recordId,signal});
+     if(finalized)record('plan',finalized);
+     else record('plan',{kind:'coverage-finalization-unavailable',batchId,lifecycleId:recordId,reason:'source-or-guard-proof-unavailable'});
+    }catch{record('plan',{kind:'coverage-finalization-unavailable',batchId,lifecycleId:recordId,reason:'chain-proof-unavailable'});}
+   }
    // Abort and early-return branches still preserve a lifecycle record in finally.
    return {completed,recordId};
   }
