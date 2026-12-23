@@ -30,22 +30,32 @@ async function resolveKey(apiKey){
  if(keyFile!==undefined){
   const windows=process.platform==='win32';
   if(!path.isAbsolute(keyFile)||!windows&&(typeof process.getuid!=='function'||!FSC.O_NOFOLLOW))return null;
-  let handle,buffer,before,requests;
+  let handle,buffer,before,requests,actual=keyFile;
   const same=sameFullMetadata,canonical=canonicalPathEqual;
   const safeWin=s=>s.isFile()&&!s.isSymbolicLink()&&s.nlink===1&&hasExactWindowsIdentity(s);
   try{
    if(windows){
-    before=await exactStat(o=>fs.lstat(keyFile,o));const actual=normalWindowsPath(await fs.realpath(keyFile));
-    if(!safeWin(before)||!canonical(actual,keyFile))return null;
+    if(!normalWindowsPath(keyFile))return null;
+    before=await exactStat(o=>fs.lstat(keyFile,o));actual=normalWindowsPath(await fs.realpath(keyFile));
+    if(!safeWin(before)||!actual)return null;
+    // Windows absolute paths can name the same file via a short DOS name or
+    // equivalent ancestor alias. Never open the alias after resolving it:
+    // verify its exact identity against the canonical local-drive target,
+    // then check the canonical target/ancestor DACL and reparse points.
+    const target=await exactStat(o=>fs.lstat(actual,o));
+    if(!safeWin(target)||!same(before,target)||!canonical(await fs.realpath(actual),actual))return null;
     requests=[...windowsAncestorRequests(actual),{file:actual,directory:false,policy:'secret'}];
     if(!await verifyWindowsPrivatePaths(requests))return null;
    }
-   handle=await fs.open(keyFile,FSC.O_RDONLY|(windows?0:(FSC.O_NOFOLLOW??0)|(FSC.O_NONBLOCK??0)));
+   handle=await fs.open(actual,FSC.O_RDONLY|(windows?0:(FSC.O_NOFOLLOW??0)|(FSC.O_NONBLOCK??0)));
    const stat=await exactStat(o=>handle.stat(o));
    if(!stat.isFile()||(windows?(!safeWin(stat)||!same(stat,before)):stat.uid!==process.getuid()||(stat.mode&0o777)!==0o600)||stat.size<1||stat.size>4096)return null;
    buffer=Buffer.alloc(stat.size+1);let bytesRead=0;while(bytesRead<buffer.length){const n=(await handle.read(buffer,bytesRead,buffer.length-bytesRead,bytesRead)).bytesRead;if(!n)break;bytesRead+=n;}
    if(bytesRead!==stat.size)return null;
-   if(windows&&(!same(await exactStat(o=>handle.stat(o)),stat)||!same(await exactStat(o=>fs.lstat(keyFile,o)),stat)||!canonical(await fs.realpath(keyFile),keyFile)||!await verifyWindowsPrivatePaths(requests)))return null;
+   if(windows){
+    const nominated=await exactStat(o=>fs.lstat(keyFile,o)),target=await exactStat(o=>fs.lstat(actual,o));
+    if(!same(await exactStat(o=>handle.stat(o)),stat)||!safeWin(nominated)||!safeWin(target)||!same(nominated,stat)||!same(target,stat)||!canonical(await fs.realpath(keyFile),actual)||!canonical(await fs.realpath(actual),actual)||!await verifyWindowsPrivatePaths(requests))return null;
+   }
    const key=buffer.subarray(0,bytesRead).toString('utf8').trim();
    return /^[A-Za-z0-9_-]{8,1024}$/.test(key)?key:null;
   }catch{return null;}finally{buffer?.fill(0);await handle?.close().catch(()=>{});}

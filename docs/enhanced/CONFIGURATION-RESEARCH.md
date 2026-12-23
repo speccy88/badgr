@@ -204,3 +204,11 @@ Only canonical local-drive extended-length path prefixes are normalized;
 UNC/device and alternate-data-stream paths are rejected in protected path
 comparisons. Legacy Windows ownership entries without exact identity are
 retained rather than automatically reclaimed.
+
+An absolute Windows keyfile name may resolve through an equivalent DOS
+short-name or ancestor alias. The key reader does not trust the textual alias:
+it requires the nominated final entry to be a regular non-link file with
+the same exact native identity as the canonical local-drive target, verifies
+the canonical ACL/reparse chain, opens only that canonical target, and
+rechecks identity, resolution and ACL after reading. Final symbolic links
+remain denied.
