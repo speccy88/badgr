@@ -64,10 +64,23 @@ export function advanceExploration(plan,data={}){
  }
  return {schema:1,planKey:plan.planKey,nextLane:plan.nextLane,cursors,visits,budget:plan.budget};
 }
-function evidenceFor(v,fit,{now=Date.now(),attempts=[],benchmarkMode='agent'}={}){
+// Exactly one vote per immutable artifact. Multiple configuration attempts
+// are correlated, not independent quality samples. Only completed measured
+// synthetic guard-backed tasks can inform the quality prior.
+export function matchedArtifactPriors(attempts=[]){
+ const byArtifact=new Map();
+ for(const a of attempts){
+  if(a.status!=='completed'||a.configuration?.studyKind||(a.benchmarkMode??'agent')!=='agent'||a.measured!==4||!SHA.test(a.sha256??'')||!a.archiveIds?.length||a.memorySafety?.breach!==null||a.memorySafety?.cleanup?.confirmed!==true||!finite(a.strictSuccessRate)||a.strictSuccessRate<0||a.strictSuccessRate>1)continue;
+  const key=a.sha256.toLowerCase(),group=byArtifact.get(key)??[];group.push(a);byArtifact.set(key,group);
+ }
+ return [...byArtifact].map(([sha,rows])=>({sha,family:rows.every(r=>r.selection?.baseFamily===rows[0].selection?.baseFamily)?rows[0].selection?.baseFamily??null:null,bits:rows.every(r=>r.selection?.quantizationBits===rows[0].selection?.quantizationBits)?rows[0].selection?.quantizationBits??null:null,quality:rows.reduce((n,r)=>n+r.strictSuccessRate,0)/rows.length,heldout:rows.filter(r=>r.heldout?.comparable===true&&typeof r.heldout.workloadId==='string'&&finite(r.heldout.strictSuccessRate)&&r.heldout.strictSuccessRate>=0&&r.heldout.strictSuccessRate<=1).map(r=>({workload:r.heldout.workloadId,quality:r.heldout.strictSuccessRate})),configurations:rows.length}));
+}
+const quantBand=bits=>!finite(bits)?'unknown':bits<=1.5?'extreme':bits<=2.5?'very-low':bits<=3.5?'low':'standard';
+function qualityPrior(rows){return rows.length?(rows.reduce((n,r)=>n+r.quality,0)-.5*rows.length)/(rows.length+3):0;}
+function evidenceFor(v,fit,{now=Date.now(),attempts=[],benchmarkMode='agent',artifactPriors=null}={}){
  const baseFamily=familyFor(v),id=artifactIdentity(v);
  const q=String(v.quantization??'').toUpperCase();
- const bits=q==='F32'||q==='FP32'?32:/^(?:B?F16|FP16)$/.test(q)?16:/^MXFP4/.test(q)?4:Number(/(?:^|[_-])(?:I?Q)([1-8])(?:_|$)/.exec(q)?.[1]??/^Q([1-8])/.exec(q)?.[1])||null;
+ const bits=/^(?:TERNARY|TQ1|TQ2)/.test(q)?1.6:q==='F32'||q==='FP32'?32:/^(?:B?F16|FP16)$/.test(q)?16:/^MXFP4/.test(q)?4:Number(/(?:^|[_-])(?:I?Q)([1-8])(?:_|$)/.exec(q)?.[1]??/^Q([1-8])/.exec(q)?.[1])||null;
  const declared=v.totalParameters??v.shape?.totalParameters;
  const params=positive(declared)?declared:bits&&positive(v.weightBytes)?v.weightBytes*8/(bits+.35):null;
  const capacity=params?Math.log1p(params/1e9):0;
@@ -81,7 +94,7 @@ function evidenceFor(v,fit,{now=Date.now(),attempts=[],benchmarkMode='agent'}={}
  if(v.toolCalling==='declared'){relevance+=.22;evidence.push('repository declares tool calling (not measured)');}
  if(v.reasoning==='declared'){relevance+=.10;evidence.push('repository declares reasoning (not measured)');}
  if(v.chatTemplate==='declared'||v.shape?.chatTemplate==='declared'){relevance+=.08;evidence.push('model metadata declares chat template');}
- const date=normDate(v.modifiedAt??v.updatedAt??v.createdAt);
+ const date=normDate(v.createdAt??v.modifiedAt??v.updatedAt);
  const ageDays=date===null?null:Math.max(0,(now-date)/86400000);
  const freshness=ageDays===null?.25:Math.exp(-ageDays/90);
  const popularity=Math.log10(1+Math.max(0,finite(v.downloads)?v.downloads:0));
@@ -92,23 +105,44 @@ function evidenceFor(v,fit,{now=Date.now(),attempts=[],benchmarkMode='agent'}={}
  const sameFamily=attempts.filter(a=>a.selection?.baseFamily===baseFamily);
  const completed=sameFamily.filter(a=>a.status==='completed');
  const failed=sameFamily.filter(a=>a.status==='failed');
- const priorScores=benchmarkMode==='agent'?completed.map(a=>a.strictSuccessRate).filter(x=>finite(x)&&x>=0&&x<=1):[];
- const measuredFamilyHint=priorScores.length?((1+priorScores.reduce((n,x)=>n+x,0))/(2+priorScores.length)-.5):0;
- // Family diversity is a mild exploration preference, not exclusion.
- const novelty=1/Math.sqrt(1+completed.length+failed.length*.5);
- const explorationScore=capacityScore+(.65*nearCapacity)+relevance+.19*freshness+.08*popularityHint+.35*novelty+.35*measuredFamilyHint;
- return {policy:'quality-aware-capacity-exploration-v2',artifactIdentity:id,baseFamily,estimatedParameters:params,
+ const priors=benchmarkMode==='agent'?(artifactPriors??matchedArtifactPriors(attempts)):[];
+ const familyPriors=priors.filter(a=>a.family===baseFamily),quantPriors=bits===null?[]:priors.filter(a=>quantBand(a.bits)===quantBand(bits));
+ const measuredFamilyHint=qualityPrior(familyPriors),measuredQuantizationHint=qualityPrior(quantPriors);
+ const heldoutProtocols=new Map();
+ for(const a of familyPriors){
+  for(const protocol of new Set(a.heldout.map(x=>x.workload))){
+   const values=a.heldout.filter(x=>x.workload===protocol),group=heldoutProtocols.get(protocol)??[];
+   group.push({quality:values.reduce((n,x)=>n+x.quality,0)/values.length});heldoutProtocols.set(protocol,group);
+  }
+ }
+ // Compare heldout only inside one exact matched workload. If different
+ // protocols have equally strong support, abstain rather than cherry-pick.
+ const heldoutGroups=[...heldoutProtocols.values()].sort((a,b)=>b.length-a.length);
+ const heldoutGroup=heldoutGroups[0]?.length>=2&&heldoutGroups[0].length>(heldoutGroups[1]?.length??0)?heldoutGroups[0]:[];
+ const heldoutHint=qualityPrior(heldoutGroup);
+ const failedArtifacts=new Set(failed.map(a=>SHA.test(a.sha256??'')?a.sha256:a.selection?.artifactIdentity).filter(Boolean));
+ const novelty=1/Math.sqrt(1+familyPriors.length+failedArtifacts.size*.5);
+ // These are exploration heuristics, not estimated benchmark scores.
+ // Near-capacity remains useful for hardware utilization, but raw size and
+ // extreme precision sacrifices no longer dominate quality-seeking research.
+ const precisionRisk=bits===null?.22:bits<=1.5?.95:bits<=2.5?.58:bits<=3.5?.2:0;
+ const cost=positive(v.weightBytes)?Math.min(.3,.075*Math.log2(1+v.weightBytes/GIB)):0;
+ const roleHint=v.toolCalling==='declared'||v.chatTemplate==='declared'||v.shape?.chatTemplate==='declared'||/\b(?:instruct|chat|assistant|agent)\b/.test(label)?'assistant-relevant':'unknown';
+ const explorationScore=benchmarkMode==='agent'?.68*capacityScore+.38*nearCapacity+1.45*relevance+.22*freshness+.035*popularityHint+.48*novelty+1.5*measuredFamilyHint+1.2*measuredQuantizationHint+.45*heldoutHint-precisionRisk-cost:capacityScore+.65*nearCapacity+relevance+.19*freshness+.08*popularityHint+.35*novelty;
+
+ return {policy:'quality-first-exploration-v3',artifactIdentity:id,baseFamily,estimatedParameters:params,
    parameterSource:positive(declared)?'declared metadata':params?'estimated from artifact bytes/quantization':'unavailable',quantizationBits:bits,
    capacityScore,popularityHint,nearCapacity,utilization,ageDays,metadataRelevance:relevance,diversityHint:novelty,
-   familyCompleted:completed.length,familyFailed:failed.length,measuredFamilyHint:priorScores.length?measuredFamilyHint:null,
+   familyCompleted:familyPriors.length,familyFailed:failedArtifacts.size,measuredFamilyHint:familyPriors.length?measuredFamilyHint:null,quantizationBand:quantBand(bits),precisionRisk,acquisitionCostHint:cost,roleHint,matchedQuantizationArtifacts:quantPriors.length,measuredQuantizationHint:quantPriors.length?measuredQuantizationHint:null,matchedHeldoutArtifacts:heldoutGroup.length,heldoutFamilyHint:heldoutGroup.length?heldoutHint:null,
    explorationScore,evidence,warning:'Uncertain metadata priors, not a capability/quality score; only matched measured results establish model quality'};
 }
 export function selectionEvidence(v,fit,options){return evidenceFor(v,fit,options);}
 export function rankCandidates(rows,{attempts={},scope,now=Date.now(),benchmarkMode='agent'}={}){
  const scoped=Object.values(attempts).filter(a=>a.scope===scope||a.workloadScope===scope);
  const known=new Map(scoped.filter(a=>SHA.test(a.sha256??'')).map(a=>['sha256:'+a.sha256.toLowerCase(),a]));
+ const artifactPriors=benchmarkMode==='agent'?matchedArtifactPriors(scoped):[];
  const result=rows.map(c=>{
-   const selection=evidenceFor(c.variant,c.fit,{now,attempts:scoped,benchmarkMode});
+   const selection=evidenceFor(c.variant,c.fit,{now,attempts:scoped,benchmarkMode,artifactPriors});
    const existing=known.get(selection.artifactIdentity);
    selection.backoffActive=!!(existing?.retryAt&&normDate(existing.retryAt)>now);
    selection.retryAt=selection.backoffActive?existing.retryAt:null;
@@ -119,11 +153,25 @@ export function rankCandidates(rows,{attempts={},scope,now=Date.now(),benchmarkM
  const capacities=result.filter(c=>c.eligible&&!c.selection.backoffActive).map(c=>c.selection.capacityScore);
  const max=Math.max(0,...capacities),min=Math.min(...capacities,max);
  for(const c of result){const relative=max>min?clamp((c.selection.capacityScore-min)/(max-min)):0;
-  c.selection.relativeCapacity=relative;c.selection.explorationScore+=.8*relative;}
+  c.selection.relativeCapacity=relative;c.selection.explorationScore+=(benchmarkMode==='agent'?.2:.8)*relative;}
  const acquisitionPriority=c=>c.eligible?(c.acquired?.owned?2:c.acquired?.resumeBytes>0?1:0):0;
  result.sort((a,b)=>Number(b.eligible)-Number(a.eligible)||Number(a.selection.backoffActive)-Number(b.selection.backoffActive)||acquisitionPriority(b)-acquisitionPriority(a)||
    b.selection.explorationScore-a.selection.explorationScore||b.selection.capacityScore-a.selection.capacityScore||
    Number(b.installed)-Number(a.installed)||String(a.id).localeCompare(String(b.id)));
+ // Near-tied variants of the same family should not monopolize the
+ // shortlist. Only within eligible, same acquisition priority, nonbackoff
+ // slots and a bounded score window, prioritize another unrepresented family.
+ if(benchmarkMode==='agent'){
+  const families=new Set();
+  for(let i=0;i<result.length;i++){
+   const current=result[i];if(!current.eligible||current.selection.backoffActive)continue;
+   if(families.has(current.selection.baseFamily)){
+    const j=result.findIndex((c,k)=>k>i&&k<=i+8&&c.eligible&&!c.selection.backoffActive&&acquisitionPriority(c)===acquisitionPriority(current)&&!families.has(c.selection.baseFamily)&&current.selection.explorationScore-c.selection.explorationScore<=.32&&(!c.selection.artifactIdentity||c.selection.artifactIdentity!==current.selection.artifactIdentity));
+    if(j>=0){const other=result.splice(j,1)[0];result.splice(i,0,other);}
+   }
+   families.add(result[i].selection.baseFamily);
+  }
+ }
  // Deduplicate *only* exact publisher-checksummed or locally verified artifact identities.
  // Keep duplicate rows visible for audit and explicit manual requests, but never acquire twice.
  const seen=new Set();

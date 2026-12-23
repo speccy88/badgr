@@ -7,7 +7,7 @@ const config={baseline:true,launchConfig:{}};
 test('simulated matched quality feedback can change fixed prior order, while preserving admission and owned priority',async()=>{
  const near=candidate('near',1),other=candidate('other',.2),blocked={id:'blocked',eligible:false},owned={...candidate('owned',.4),acquired:{owned:true}};
  const rows=[owned,near,other,blocked];const choices=new Map([[near,{configuration:config}],[other,{configuration:config}],[owned,{configuration:config}],[blocked,{configuration:config}]]);
- const entry=(lane,quality)=>({status:'completed',policyLane:lane,workloadScope:scope,benchmarkMode:'agent',measured:4,strictSuccessRate:quality,correctTasksPerMinute:2,archiveIds:['fixture'],memorySafety:{cleanup:{confirmed:true}}});
+ const entry=(lane,quality)=>({status:'completed',policyLane:lane,workloadScope:scope,benchmarkMode:'agent',measured:4,strictSuccessRate:quality,correctTasksPerMinute:2,archiveIds:['fixture'],memorySafety:{breach:null,cleanup:{confirmed:true}}});
  const attempts={a:entry('near-capacity',0),b:entry('other-family',1),unmatched:{...entry('near-capacity',1),workloadScope:'other-scope'}};
  const prepared=prepareAdaptivePolicy(rows,{choices,attempts,scope,benchmarkMode:'agent',discoveredCount:4});
  assert.equal(prepared.summary.observations.length,2);assert.equal(prepared.lanes.length,2);
@@ -27,7 +27,7 @@ test('native lane classification uses actual previously planned knobs, never cre
  assert.ok(r.candidates.every(c=>[cache,batch,base].includes(c)));assert.equal(r.candidates.length,3);
 });
 test('matched policy history excludes incomplete scores and other benchmark scope, projects only bounded synthetic fields',()=>{
- const a={status:'completed',policyLane:'near-capacity',workloadScope:scope,benchmarkMode:'agent',archiveIds:['secret-path-fixture'],model:'private-fixture',measured:4,strictSuccessRate:.75,correctTasksPerMinute:3};
+ const a={status:'completed',policyLane:'near-capacity',workloadScope:scope,benchmarkMode:'agent',archiveIds:['secret-path-fixture'],model:'private-fixture',measured:4,strictSuccessRate:.75,correctTasksPerMinute:3,memorySafety:{breach:null,cleanup:{confirmed:true}}};
  const hist=matchedPolicyHistory({a,b:{...a,measured:3},c:{...a,benchmarkMode:'inference'},d:{...a,status:'failed',reason:'watchdog memory at /private/fixture'}},scope,'agent',['near-capacity']);
  assert.equal(hist.length,2);assert.equal(hist[1].failure,'watchdog-memory');assert.ok(!JSON.stringify(hist).includes('private'));assert.ok(!JSON.stringify(hist).includes('secret-path'));
 });

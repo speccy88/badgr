@@ -133,7 +133,7 @@ test('automatic selection tests the highest capacity eligible candidate, not the
  const strong={...model('b',buffers.b),totalParameters:100,downloads:10_000};
  const {deps,counters}=fixtureDeps(store,[small,strong]);
  const r=await runAutomation({home,store,deps});
- assert.equal(r.status,'completed',why(r));assert.equal(r.results[0].model,'fixture/b');assert.equal(r.results[0].selection.policy,'quality-aware-capacity-exploration-v2');
+ assert.equal(r.status,'completed',why(r));assert.equal(r.results[0].model,'fixture/b');assert.equal(r.results[0].selection.policy,'quality-first-exploration-v3');
  assert.equal(counters().executions,1);assert.equal(counters().downloads,1);
 }));
 

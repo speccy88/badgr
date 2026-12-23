@@ -507,7 +507,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      s.aiDaily={day,calls:calls+1};save();
      // Only current public immutable catalog objects can contribute matched
      // synthetic numeric observations. No prompts, generated text or paths.
-     const observations=Object.values(s.attempts).filter(a=>a.status==='completed'&&(a.workloadScope===previewed.scope||a.scope===previewed.scope)).flatMap(a=>{
+     const observations=Object.values(s.attempts).filter(a=>a.status==='completed'&&!a.configuration?.studyKind&&a.archiveIds?.length&&a.memorySafety?.breach===null&&a.memorySafety?.cleanup?.confirmed===true&&(a.workloadScope===previewed.scope||a.scope===previewed.scope)&&((p.benchmarkMode==='agent'&&a.measured===4&&Number.isFinite(a.strictSuccessRate)&&Number.isFinite(a.correctTasksPerMinute))||(p.benchmarkMode==='inference'&&a.measured===3&&a.comparable===true&&Number.isFinite(a.generationTokensPerSecond)))).flatMap(a=>{
       const c=candidates.find(x=>!x.installed&&x.sha256===a.sha256&&x.variant?.source==='huggingface');
       if(!c)return [];
       return [{synthetic:true,matched:true,completed:true,repo:c.variant.repo,generationTokensPerSecond:a.generationTokensPerSecond,strictSuccessRate:a.strictSuccessRate,correctTasksPerMinute:a.correctTasksPerMinute}];

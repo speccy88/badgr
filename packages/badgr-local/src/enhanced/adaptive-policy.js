@@ -50,7 +50,7 @@ export function matchedPolicyHistory(attempts,scope,benchmarkMode,validLaneIds){
   if(a.status==='failed')return [{laneId,synthetic:true,matched:true,status:'failed',failure:failureClass(a)}];
   if(a.status!=='completed'||!(a.archiveIds?.length)||(a.benchmarkMode??'agent')!==benchmarkMode)return [];
   const valid=benchmarkMode==='agent'?a.measured===4&&finite(a.strictSuccessRate)&&finite(a.correctTasksPerMinute):a.measured===3&&a.comparable===true&&finite(a.generationTokensPerSecond);
-  if(!valid||a.memorySafety?.breach||a.memorySafety?.cleanup?.confirmed===false)return [];
+  if(!valid||a.configuration?.studyKind||a.memorySafety?.breach!==null||a.memorySafety?.cleanup?.confirmed!==true)return [];
   const duration=Date.parse(a.finishedAt)-Date.parse(a.startedAt);
   const peak=a.memorySafety?.devicePeakBytes,ceiling=a.memorySafety?.ceilingBytes;
   return [{laneId,synthetic:true,matched:true,status:'completed',strictSuccessRate:benchmarkMode==='agent'?a.strictSuccessRate:undefined,correctTasksPerMinute:benchmarkMode==='agent'?a.correctTasksPerMinute:undefined,generationTokensPerSecond:a.generationTokensPerSecond,heldout:a.heldout?.comparable===true,durationMinutes:finite(duration)&&duration>=0?duration/60000:undefined,peakMemoryFraction:finite(peak)&&finite(ceiling)&&ceiling>0?peak/ceiling:undefined}];
