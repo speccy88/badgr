@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {parseArgs} from 'node:util';
 import {createRequire} from 'node:module';
+import {verifyPrivateCoverageArchive} from './coverage-audit.mjs';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {SCHEMA_VERSION,stableHash,contributionDigest,protocolDigest,normalizeDevice,normalizeRuntimeVersion,validateContribution,validateDomainScorecard} from './schema.mjs';
 const HASH=/^sha256:([a-f0-9]{64})$/i;
@@ -137,7 +138,7 @@ export function summarizeGuardedArchive(records,{runId,modelRepo,revision,quanti
  const byId=new Map(records.map(r=>[r.id,r]));
  const guardRow=byId.get(runId),guard=guardRow?.payload;
  assert(guardRow?.kind==='plan'&&guard?.kind==='scheduled-result'&&guard.scheduled===true&&guard.completed===true&&Array.isArray(guard.reportIds)&&guard.reportIds.length>0&&guard.reportIds.length<=4096,'Select a completed guarded scheduled-result record');
- assert(!guard.reportIds.some(id=>byId.get(id)?.payload?.kind==='coverage-batch'),'Cumulative coverage cannot be published as a single guarded lifecycle; use the private coverage audit until cohort-wide publication provenance is defined');
+ if(guard.reportIds.some(id=>byId.get(id)?.payload?.kind==='coverage-batch'))return summarizeFinalizedCoverage(records,{runId,modelRepo,revision,quantization,badgrCommit});
  const artifactSha=HASH.exec(guard.artifactId??'')?.[1]?.toLowerCase();
  assert(artifactSha&&typeof guard.scheduleRunId==='string','Verified artifact identity missing');
  const rows=guard.reportIds.map(id=>byId.get(id)).filter(r=>['performance','agent'].includes(r?.kind)&&r.payload?.kind==='run');
@@ -152,6 +153,17 @@ export function summarizeGuardedArchive(records,{runId,modelRepo,revision,quanti
  const contribution={schemaVersion:SCHEMA_VERSION,contributionId:null,provenance:{badgrCommit,evidence:'completed-guarded-lifecycle',artifactCheck:'sha256-verified-by-workflow',modelMetadata:'operator-declared-public-revision'},
   hardware,model:{repository:modelRepo,revision:revision.toLowerCase(),quantization:quantization.toUpperCase(),artifactSha256:artifactSha},runtime,memory,results};
  contribution.contributionId=contributionDigest(contribution);return validateContribution(contribution);
+}
+function summarizeFinalizedCoverage(records,{runId,modelRepo,revision,quantization,badgrCommit}){
+ const guard=records.find(r=>r.id===runId)?.payload,batch=records.find(r=>guard.reportIds.includes(r.id)&&r.payload?.kind==='coverage-batch')?.payload,m=batch?.manifest;
+ const artifactSha=HASH.exec(guard.artifactId??'')?.[1]?.toLowerCase();assert(artifactSha,'Coverage artifact missing');
+ const audit=verifyPrivateCoverageArchive(records,{runId,revision:revision.toLowerCase(),artifactSha256:artifactSha,requireFinalized:true,badgrCommit});assert(audit.publishable,'Finalized coverage not verified');
+ const {limitations,...scorecard}=audit.scorecard,totals=validateDomainScorecard(scorecard,{dedicated:true,professional:audit.fixtureProtocol==='professional-work-v1'});
+ const kind=guard.memorySafety.kind,runtime=normalizeRuntime(guard,{runtimeKind:kind,launchConfig:m.actualConfig},guard.hardware),hardware=matchedHardware(guard.hardware,kind),a=audit.memory;
+ const memory={scope:kind==='llama.cpp-cuda'?'cuda-process-vram':kind==='llama.cpp-metal'?'macos-process-physical-footprint':'linux-process-rss-high-water',peakBytes:a.peakBytes,ceilingBytes:a.ceilingBytes,hostReserveBytes:a.hostReserveBytes,gpuReserveBytes:kind==='llama.cpp-cuda'?a.gpuReserveBytes:null,minHostAvailableBytes:a.minHostAvailableBytes,minGpuFreeBytes:kind==='llama.cpp-cuda'?a.minGpuFreeBytes:null,samples:a.samples,samplingIntervalMs:a.sampleIntervalMs};
+ const protocol={version:'badgr-agent-case-v1',suite:'coverage-resume-v1',caseSetSha256:stableHash({fixture:audit.fixtureProtocol,planned:scorecard.rows.map(r=>r.plannedFingerprint)}),samples:audit.expected,seed:scorecard.seed,contextTokens:runtime.contextTokens,maxTokens:m.budget.maxTokens,timeoutMs:m.budget.timeoutMs,requestTimeoutMs:m.budget.requestTimeoutMs,repetitions:1,warmups:0,framework:'reference',frameworkVersion:null,temperature:null,topP:null,topK:null,thinking:null};
+ const result={kind:'agent',protocol,protocolSha256:protocolDigest(protocol,badgrCommit),comparable:false,metrics:{measured:totals.measured,strictSuccesses:totals.strict,functionalSuccesses:null,elapsedSeconds:totals.elapsed},coverageScorecard:{protocol:'coverage-resume-v1',fixtureProtocol:audit.fixtureProtocol,batches:audit.batches,expected:audit.expected,measured:audit.measured,complete:audit.complete,scorecard}};
+ const out={schemaVersion:SCHEMA_VERSION,contributionId:null,provenance:{badgrCommit,evidence:'completed-guarded-coverage-cohort',artifactCheck:'sha256-verified-by-workflow',modelMetadata:'operator-declared-public-revision'},hardware,model:{repository:modelRepo,revision:revision.toLowerCase(),quantization:quantization.toUpperCase(),artifactSha256:artifactSha},runtime,memory,results:[result]};out.contributionId=contributionDigest(out);return validateContribution(out);
 }
 function readPrivate(file){
  const st=fs.lstatSync(file);assert(st.isFile()&&!st.isSymbolicLink()&&st.size<=512*1024*1024,'Private export must be regular JSON within size limit');

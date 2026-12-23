@@ -41,7 +41,7 @@ export function normalizeRuntimeVersion(value){
 function validateProtocol(p,kind){
  fields(p,['version','suite','caseSetSha256','samples','seed','contextTokens','maxTokens','timeoutMs','requestTimeoutMs','repetitions','warmups','framework','frameworkVersion','temperature','topP','topK','thinking'],'protocol');
  one(p.version,['automation-inference-v1','runtime-smoke-v1','badgr-agent-case-v1'],'protocol.version');
- one(p.suite,['inference-128','runtime-smoke','quick','standard-heldout','standard-heldout-screening','standard','extended','research','domain-scorecard-v1','professional-work-v1'],'protocol.suite');
+ one(p.suite,['inference-128','runtime-smoke','quick','standard-heldout','standard-heldout-screening','standard','extended','research','domain-scorecard-v1','professional-work-v1','coverage-resume-v1'],'protocol.suite');
  str(p.caseSetSha256,SHA,'protocol.caseSetSha256');small(p.samples,'protocol.samples');
  num(p.seed,0,2**32-1,'protocol.seed',{integer:true});small(p.contextTokens,'protocol.contextTokens');small(p.maxTokens,'protocol.maxTokens');
  num(p.timeoutMs,1,86400000,'protocol.timeoutMs',{integer:true,nullable:true});num(p.requestTimeoutMs,1,86400000,'protocol.requestTimeoutMs',{integer:true,nullable:true});
@@ -85,7 +85,7 @@ export function validateContribution(row,{filename=null}={}){
  one(row.schemaVersion,[SCHEMA_VERSION],'schemaVersion');str(row.contributionId,SHA,'contributionId');
  if(filename!==null&&filename!==row.contributionId+'.json')throw Error('Contribution filename must match its digest');
  fields(row.provenance,['badgrCommit','evidence','artifactCheck','modelMetadata'],'provenance');
- str(row.provenance.badgrCommit,COMMIT,'badgrCommit');one(row.provenance.evidence,['completed-guarded-lifecycle'],'evidence');
+ str(row.provenance.badgrCommit,COMMIT,'badgrCommit');one(row.provenance.evidence,['completed-guarded-lifecycle','completed-guarded-coverage-cohort'],'evidence');
  one(row.provenance.artifactCheck,['sha256-verified-by-workflow'],'artifactCheck');one(row.provenance.modelMetadata,['operator-declared-public-revision'],'modelMetadata');
  const h=row.hardware;
  fields(h,['kind','platform','architecture','device','deviceMemoryBytes','systemMemoryBytes'],'hardware');
@@ -113,11 +113,23 @@ export function validateContribution(row,{filename=null}={}){
  if(!Array.isArray(row.results)||row.results.length<1||row.results.length>8)throw Error('Invalid results count');
  const seen=new Set();
  for(const x of row.results){
-  fields(x,['kind','protocol','protocolSha256','comparable','metrics',...(Object.hasOwn(x,'domainScorecard')?['domainScorecard']:[]),...(Object.hasOwn(x,'professionalScorecard')?['professionalScorecard']:[])],'result');
+  fields(x,['kind','protocol','protocolSha256','comparable','metrics',...(Object.hasOwn(x,'domainScorecard')?['domainScorecard']:[]),...(Object.hasOwn(x,'professionalScorecard')?['professionalScorecard']:[]),...(Object.hasOwn(x,'coverageScorecard')?['coverageScorecard']:[])],'result');
   one(x.kind,['performance','agent'],'result.kind');one(x.comparable,[true,false],'result.comparable');validateProtocol(x.protocol,x.kind);
   if(x.protocol.contextTokens!==r.contextTokens||x.protocolSha256!==protocolDigest(x.protocol,row.provenance.badgrCommit))throw Error('Protocol digest/context mismatch');
   if(seen.has(x.protocolSha256))throw Error('Duplicate matched protocol within contribution');seen.add(x.protocolSha256);
   if(x.kind==='agent'){
+   const cumulative=x.protocol.suite==='coverage-resume-v1';
+   if(cumulative){
+    if(row.provenance.evidence!=='completed-guarded-coverage-cohort'||row.results.length!==1||x.comparable||Object.hasOwn(x,'domainScorecard')||Object.hasOwn(x,'professionalScorecard'))throw Error('Coverage has a distinct contribution and protocol scope');
+    const c=x.coverageScorecard;fields(c,['protocol','fixtureProtocol','batches','expected','measured','complete','scorecard'],'coverage scorecard');one(c.protocol,['coverage-resume-v1'],'coverage protocol');one(c.fixtureProtocol,['domain-scorecard-v1','professional-work-v1'],'coverage fixture');num(c.batches,1,100,'coverage batches',{integer:true});
+    const totals=validateDomainScorecard(c.scorecard,{dedicated:true,professional:c.fixtureProtocol==='professional-work-v1'});
+    if(c.expected!==totals.expected||c.measured!==totals.measured||c.complete!==c.scorecard.complete||totals.requested!==totals.expected||x.protocol.samples!==totals.expected||x.protocol.seed!==c.scorecard.seed)throw Error('Coverage aggregate mismatch');
+    fields(x.metrics,['measured','strictSuccesses','functionalSuccesses','elapsedSeconds'],'coverage metrics');
+    if(x.metrics.measured!==totals.measured||x.metrics.strictSuccesses!==totals.strict||x.metrics.functionalSuccesses!==null||Math.abs(x.metrics.elapsedSeconds-totals.elapsed)>1e-6)throw Error('Coverage metrics mismatch');
+    num(x.metrics.elapsedSeconds,0,86400000,'coverage elapsed');continue;
+   }
+   if(Object.hasOwn(x,'coverageScorecard')||row.provenance.evidence==='completed-guarded-coverage-cohort')throw Error('Coverage scorecard cannot relabel another result');
+
    const professional=x.protocol.suite==='professional-work-v1',dedicated=x.protocol.suite==='domain-scorecard-v1'||professional;
    if(Object.hasOwn(x,'professionalScorecard')!==professional||professional&&Object.hasOwn(x,'domainScorecard'))throw Error('Professional result must use its distinct scorecard field');
    const card=professional?x.professionalScorecard:x.domainScorecard;if((Object.hasOwn(x,'domainScorecard')||Object.hasOwn(x,'professionalScorecard'))&&!card)throw Error('Scorecard must be a validated aggregate object');
@@ -129,7 +141,7 @@ export function validateContribution(row,{filename=null}={}){
    else if(x.metrics.measured!==x.protocol.samples||totals&&(totals.measured>x.metrics.measured||totals.strict>x.metrics.strictSuccesses||totals.elapsed>x.metrics.elapsedSeconds+1e-6))throw Error('Quality denominator does not match protocol');
    num(x.metrics.elapsedSeconds,dedicated&&x.metrics.measured===0?0:.000001,86400000,'elapsedSeconds');if(dedicated&&x.metrics.measured===0&&x.metrics.elapsedSeconds!==0)throw Error('Unmeasured scorecard elapsed must be zero');
   }else{
-   if(Object.hasOwn(x,'domainScorecard')||Object.hasOwn(x,'professionalScorecard'))throw Error('Performance results cannot carry domain scorecards');
+   if(row.provenance.evidence==='completed-guarded-coverage-cohort'||Object.hasOwn(x,'coverageScorecard')||Object.hasOwn(x,'domainScorecard')||Object.hasOwn(x,'professionalScorecard'))throw Error('Performance results cannot carry domain scorecards');
    fields(x.metrics,['completed','generationTokensPerSecond','promptTokensPerSecond','ttftMs','endToEndOutputTokensPerSecond'],'performance metrics');
    num(x.metrics.completed,1,x.protocol.samples,'completed',{integer:true});
    for(const k of ['generationTokensPerSecond','promptTokensPerSecond','ttftMs','endToEndOutputTokensPerSecond'])metric(x.metrics[k],k);
