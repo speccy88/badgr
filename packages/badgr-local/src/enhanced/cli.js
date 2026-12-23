@@ -19,6 +19,7 @@ const HELP=`Usage: badgr enhance <command> [options]
   download-model --config FILE [--dry-run]  Explicit immutable HF GGUF download
   estimate --config FILE        Calculate an architecture-aware fit or context ladder
   simulate --config FILE        Compare hypothetical profiles and entered costs
+  engines [--binary PATH]       Show registered adapters and installed llama-server optimization capabilities
   probe --config FILE           Check a local runtime without starting/downloading models
   perf --config FILE            Benchmark attached or explicitly configured local runtime
   native-bench --config FILE    Run an installed llama-bench binary (pp512/tg128)
@@ -91,6 +92,13 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   if(configCommands.has(command)&&!o.config)throw new Error('--config FILE required');
   const c=configFile(o.config),print=x=>say(JSON.stringify(x,null,2));
   if(lockedCommands.has(command)||(['scheduled-run','download-model'].includes(command)&&!o['dry-run']))release=acquireLock(dir);
+  if(command==='engines'){
+   const {engineRegistry,installedEngineCapabilities}=await import('./engine-profile.js');
+   const {inspectExecutable}=await import('./runtime.js');
+   const registry=engineRegistry(),binary=o.binary??'llama-server';let installed=null,error=null;
+   try{installed=installedEngineCapabilities({id:'llama.cpp',...registry.registered['llama.cpp']},await inspectExecutable(binary));}catch(e){error=e.message;}
+   print({registry,installed,probeError:error,notice:'Only compatible owned llama-server variants are supported by guarded automation; other adapters are not assumed safe.'});return 0;
+  }
   if(command==='recover-lock'){print({removed:recoverLock(dir)});return 0;}
   if(command==='schedule'){if(!o['dry-run'])throw new Error('Schedule instructions require --dry-run. The CLI does not install permanent schedules.');print(scheduleGuide(c));return 0;}
   if(command==='dashboard'){

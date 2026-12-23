@@ -46,7 +46,7 @@ badgr-local enhance automation-config --max-memory-gib 8 --ssd-cache-path /absol
 badgr-local enhance automation-config --max-ssd-gib 0.05 --ssd-mode ngram-dynamic
 ```
 
-The existing `--binary` preference permits compatible installed llama-server implementations; an engine's supported launch features must be checked before execution. Other engine families need separately validated adapters and memory/storage telemetry. Existing borrowed endpoints and manual native benchmarks do not automatically acquire the same safety guarantees as the owned automation runner.
+Run `badgr-local enhance engines --binary /absolute/path/to/llama-server` for a read-only adapter and installed-optimization capability report. The existing `--binary` preference permits compatible installed llama-server implementations; an engine's supported launch features must be checked before execution. Other engine families need separately validated adapters and memory/storage telemetry. Existing borrowed endpoints and manual native benchmarks do not automatically acquire the same safety guarantees as the owned automation runner.
 
 ## Two distinct benchmark modes
 
