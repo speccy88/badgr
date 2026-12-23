@@ -8,7 +8,7 @@ const clean=x=>typeof x==='string'?x.toLowerCase():null;
 const family=v=>clean(typeof v?.baseModel==='string'?v.baseModel:Array.isArray(v?.baseModel)&&v.baseModel.length===1?v.baseModel[0]:v?.repo);
 const fresh=c=>c.eligible&& !c.selection?.backoffActive&&!c.installed&&!c.acquired?.owned&&!c.acquired?.resumeBytes;
 export function hostLoadEvidence({state,store,hardware,runtime,scope,settings,scopeFor,now=Date.now()}={}){
- const evidence={policy:'host-load-ranking-v1',identityQuality:'local-owned-artifact-publisher-sha + exact archive key + detected hardware/version + configured binary path and launch scope (not executable hash)',status:'insufficient-matched-evidence',observations:[],successfulMaxBytes:null,repeatedPressureMinBytes:null,exploration:false,admissionOverride:false};
+ const evidence={policy:'host-load-ranking-v2',identityQuality:'local-owned-artifact-publisher-sha + exact archive key + detected hardware/version + configured binary path and launch scope (not executable hash)',status:'insufficient-matched-evidence',observations:[],counts:{guardedSuccess:0,telemetryDeadline:0,confirmedGlobalSwap:0,corroboratedArtifacts:0,corroboratedConfigurations:0},corroboratedArtifacts:[],successfulMaxBytes:null,repeatedPressureMinBytes:null,exploration:false,admissionOverride:false};
  const version=hardware?.runtimes?.[runtime]?.version;
  if(runtime!=='llama.cpp-cuda'||hardware.platform!=='linux'||settings?.researchMode!=='balanced'||typeof version!=='string'||!version.trim()||!store?.listScheduledAutomation||!scopeFor)return evidence;
  const seen=new Set();
@@ -25,25 +25,41 @@ export function hostLoadEvidence({state,store,hardware,runtime,scope,settings,sc
    if(a.status==='completed'&&p.completed===true&&Array.isArray(p.reportIds)&&p.reportIds.length>0&&m.breach===null&&m.residency==='gpu-reported-full'&&m.strictCudaEvidence?.state==='verified'&&m.swapoutDelta===0&&positive(m.peakGpuProcessBytes)&&m.devicePeakBytes===m.peakGpuProcessBytes&&m.devicePeakBytes<=m.ceilingBytes&&positive(m.minHostAvailableBytes)&&positive(m.hostReserveBytes)&&m.minHostAvailableBytes>=m.hostReserveBytes&&positive(m.minGpuFreeBytes)&&positive(m.gpuReserveBytes)&&m.minGpuFreeBytes>=m.gpuReserveBytes&&p.engineEvidence?.version===version&&p.engineEvidence?.variantLabel===settings.binary)outcome='guarded-load-success';
    const d=m.telemetryDiagnostics?.lastFailedSample;
    const hostTimeout=m.breach?.code==='telemetry_unavailable'&&d?.phase==='loading'&&finite(d.sampleElapsedMs)&&finite(d.sampleDeadlineMs)&&d.sampleElapsedMs>d.sampleDeadlineMs&&(d.pendingSources?.includes('linux-host-memory')||d.failedSources?.includes('linux-host-memory'));
-   const globalSwap=m.breach?.code==='host_swap_pressure'&&positive(m.swapoutDelta);
+   const globalSwap=m.breach?.code==='host_swap_pressure'&&Number.isSafeInteger(m.baselineSwapouts)&&m.baselineSwapouts>=0&&Number.isSafeInteger(m.swapoutDelta)&&m.swapoutDelta>0;
    if(a.status==='failed'&&p.completed===false&&p.stage==='load'&&m.breach?.phase==='loading'&&m.residency!=='gpu-reported-full'&&m.killRequested===true&&m.killAccepted===true&&Array.isArray(p.reportIds)&&p.reportIds.length===0&&(hostTimeout||globalSwap))outcome=hostTimeout?'pre-residency-host-telemetry-deadline':'pre-residency-global-swap';
    if(!outcome)continue;
    seen.add(row.id);evidence.observations.push({archiveId:row.id,artifactId:p.artifactId,configurationId:a.configuration.id??null,scope:expected,bytes:owned.size,family:family(v),outcome});
   }
  }
  const success=evidence.observations.filter(o=>o.outcome==='guarded-load-success');
- const pressure=evidence.observations.filter(o=>o.outcome!=='guarded-load-success');
+ const deadlines=evidence.observations.filter(o=>o.outcome==='pre-residency-host-telemetry-deadline');
+ const swaps=evidence.observations.filter(o=>o.outcome==='pre-residency-global-swap');
+ evidence.counts={guardedSuccess:success.length,telemetryDeadline:deadlines.length,confirmedGlobalSwap:swaps.length,corroboratedArtifacts:0,corroboratedConfigurations:0};
+ // Deadlines are evidence of unavailable telemetry, never of RAM exhaustion.
+ // Only a *separate observed guard swap breach* on the exact same artifact,
+ // plus repeated distinct matched configurations, permits a weak local prior.
+ // Nothing inferred from post-timeout counters or a different artifact.
  const byArtifact=new Map();
- for(const o of pressure){const key=o.artifactId;const s=byArtifact.get(key)??new Set();s.add(o.scope);byArtifact.set(key,s);}
- const repeated=pressure.filter(o=>byArtifact.get(o.artifactId)?.size>=2);
- if(success.length&&repeated.length){
-  evidence.status='matched-guarded-operating-envelope';
-  evidence.successfulMaxBytes=Math.max(...success.map(o=>o.bytes));
-  evidence.repeatedPressureMinBytes=Math.min(...repeated.map(o=>o.bytes));
-  // One discovery opportunity per four qualifying lifecycle observations.
-  // Exploration is a ranking lane, not a quota bypass or a guaranteed run.
-  evidence.exploration=evidence.observations.length%4===3;
+ for(const o of [...deadlines,...swaps]){
+  const group=byArtifact.get(o.artifactId)??{artifactId:o.artifactId,bytes:o.bytes,family:o.family,deadlineScopes:new Set(),swapScopes:new Set()};
+  (o.outcome==='pre-residency-global-swap'?group.swapScopes:group.deadlineScopes).add(o.scope);byArtifact.set(o.artifactId,group);
  }
+ for(const group of byArtifact.values()){
+  const scopes=new Set([...group.deadlineScopes,...group.swapScopes]);
+  if(!group.swapScopes.size||scopes.size<2)continue;
+  evidence.corroboratedArtifacts.push({artifactId:group.artifactId,bytes:group.bytes,family:group.family,distinctConfigurations:scopes.size,confirmedGlobalSwapConfigurations:group.swapScopes.size,telemetryDeadlineConfigurations:group.deadlineScopes.size});
+ }
+ evidence.counts.corroboratedArtifacts=evidence.corroboratedArtifacts.length;
+ evidence.counts.corroboratedConfigurations=evidence.corroboratedArtifacts.reduce((sum,x)=>sum+x.distinctConfigurations,0);
+ if(success.length&&evidence.corroboratedArtifacts.length){
+  evidence.status='matched-guarded-operating-envelope';
+  evidence.evidenceQuality='weak-local-corroboration-not-causal-memory-proof';
+  evidence.successfulMaxBytes=Math.max(...success.map(o=>o.bytes));
+  evidence.repeatedPressureMinBytes=Math.min(...evidence.corroboratedArtifacts.map(o=>o.bytes));
+  // One discovery opportunity per four qualifying lifecycle observations.
+  // Uncorroborated deadlines do not affect this cadence.
+  evidence.exploration=(success.length+evidence.counts.corroboratedConfigurations)%4===3;
+ }else if(deadlines.length&&!swaps.length)evidence.status='telemetry-deadlines-diagnostic-only';
  return evidence;
 }
 export function applyHostLoadRanking(candidates,evidence,fitPolicy){
@@ -52,20 +68,20 @@ export function applyHostLoadRanking(candidates,evidence,fitPolicy){
  for(const c of candidates){
   if(!fresh(c)||!positive(c.bytes??c.variant?.weightBytes))continue;
   const bytes=c.bytes??c.variant.weightBytes,artifact=c.selection.artifactIdentity,f=family(c.variant);
-  const failed=evidence.observations.filter(o=>o.outcome!=='guarded-load-success'&&o.artifactId===artifact);
-  const related=evidence.observations.filter(o=>o.outcome!=='guarded-load-success'&&f&&o.family===f);
+  const failed=evidence.corroboratedArtifacts.find(o=>o.artifactId===artifact);
+  const related=evidence.corroboratedArtifacts.some(o=>f&&o.family===f);
   // Only a measured pressure gap informs size preferences. No monotonic
   // assumption if an equally large artifact already succeeded.
   const gap=pressure>hi;
   let tier=0,reason='unconstrained-capacity-prior';
-  if(failed.length>=2){tier=3;reason='repeated-exact-artifact-load-pressure';}
+  if(failed){tier=3;reason='repeated-exact-artifact-loading-failures-with-confirmed-global-swap';}
   else if(gap){
    if(bytes>=pressure){tier=evidence.exploration&&fitPolicy==='maximum-capacity'?0:2;reason=tier===0?'bounded-capacity-exploration':'above-demonstrated-load-envelope';}
    else if(bytes>=hi*.70&&bytes<=hi*1.15){tier=evidence.exploration&&fitPolicy==='maximum-capacity'?1:0;reason='near-guarded-success-envelope';}
    else if(bytes>hi*1.15){tier=evidence.exploration&&fitPolicy==='maximum-capacity'?0:1;reason='intermediate-size-exploration';}
    else{tier=1;reason='smaller-than-demonstrated-envelope';}
   }
-  if(related.length>=2&&tier<3&&bytes>=pressure*.85){tier=Math.min(3,tier+1);reason+=';related-family-pressure-hint';}
+  if(related&&tier<3&&bytes>=pressure*.85){tier=Math.min(3,tier+1);reason+=';related-family-corroborated-loading-hint';}
   c.selection.hostLoad={tier,reason,admissionOverride:false};
  }
  return preserveHostLoadOrder(candidates);

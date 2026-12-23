@@ -116,15 +116,23 @@ pre-residency loading with an explicit global swap-out violation or diagnosed
 Linux host-memory probe over its monotonic deadline and confirmed owned-child
 termination is a pressure observation. A timeout does **not** prove lack of
 memory, and global swap is not proof that the model itself caused pressure.
-Only repeated distinct configurations of an exact artifact and at least one
-guarded success influence the size preference. No score is assigned to a failure.
+Telemetry deadlines by themselves never influence cross-artifact size or family
+ranking. The v2 policy requires at least two distinct matched failed
+configurations of the exact same immutable artifact, including at least one
+explicit load-phase global swap guard breach with independently recorded
+baseline and positive observed counter delta. At least one guarded success is
+also required. A timeout-only archive remains diagnostic, even if counters
+rose elsewhere or a different artifact had a confirmed swap breach. The
+corroborated group is a weak local ranking prior, not causal memory proof.
+Counts of telemetry deadlines, confirmed global swap, and distinct corroborated
+configurations are archived separately. No score is assigned to a failure.
 
 The researcher prefers existing owned/resumable work first. Among new admitted
 candidates, the observed successful size envelope and nearby/intermediate
 sizes receive a preference; another quantization or family remains eligible.
 Repeated exact failures merit lower priority, with a weaker related-family
-hint. In maximum-capacity mode, one lane in four qualifying lifecycle
-observations prefers candidate sizes above the success envelope, rather than
+hint. In maximum-capacity mode, one lane in four qualifying guarded-success or corroborated
+configuration observations prefers candidate sizes above the success envelope, rather than
 permanently narrowing to small models. Safe-fit uses a conservative preference;
 neither mode imposes a new hard byte cutoff. AI and adaptive policy may reorder
 within the deterministic priority tiers but cannot override admission or
