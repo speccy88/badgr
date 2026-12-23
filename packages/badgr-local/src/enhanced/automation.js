@@ -241,9 +241,9 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
    const local=v.installed&&v.variant?.source==='local'&&v.variant?.files?.length===1?v.variant.files[0]?.path:null;
    let suppressed=false;
    if(typeof local==='string'&&path.isAbsolute(local)){
-    try{const actual=await fsp.realpath(local),match=verifiedOwned.get(actual),st=await fsp.lstat(local);
-      if(match&&local===actual&&st.isFile()&&!st.isSymbolicLink()&&st.ino===match.own.ino&&st.dev===match.own.dev&&st.size===match.own.size&&st.mtimeMs===match.own.mtimeMs&&v.variant.weightBytes===match.own.size){
-       suppressedManagedAliases.push({localId:v.id,publicId:match.view.id,sha256:match.view.sha256,revision:match.view.variant.revision,bytes:match.own.size,identity:'exact-canonical-owned-file',ino:match.own.ino,dev:match.own.dev,mtimeMs:match.own.mtimeMs});suppressed=true;
+    try{const actual=await fsp.realpath(local),match=verifiedOwned.get(actual)??[...verifiedOwned.values()].find(x=>canonicalPathEqual(x.own.file,actual)),st=await exactStat(o=>fsp.lstat(local,o));
+      if(match&&canonicalPathEqual(local,actual)&&st.isFile()&&!st.isSymbolicLink()&&sameMetadata(st,match.own)&&v.variant.weightBytes===match.own.size){
+       suppressedManagedAliases.push({localId:v.id,publicId:match.view.id,sha256:match.view.sha256,revision:match.view.variant.revision,bytes:match.own.size,identity:'exact-canonical-owned-file',ino:match.own.ino,dev:match.own.dev,mtimeMs:match.own.mtimeMs,...(match.own.mtimeNs!==undefined?{mtimeNs:match.own.mtimeNs}:{})});suppressed=true;
       }
     }catch{/* Unverified or missing aliases retain ordinary review. */}
    }
