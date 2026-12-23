@@ -368,6 +368,11 @@ async function scoreMission({mission,dir,content,trace,sandbox,signal,timeoutMs}
   }
   const events=trace.filter(e=>e.type==='tool');
   checks.requiredTools=(expected.requiredTools??[]).every(req=>events.some(e=>e.name===req&&e.ok));
+  if(expected.requiredReads)checks.requiredReads=expected.requiredReads.every(path=>events.some(e=>e.ok&&['read_file','parse_csv','inspect_json'].includes(e.name)&&e.args?.path===path));
+  if(expected.requiredToolSequence){
+    let start=0;
+    checks.requiredToolSequence=expected.requiredToolSequence.every(name=>{const index=events.findIndex((e,i)=>i>=start&&e.name===name&&e.ok);if(index<0)return false;start=index+1;return true;});
+  }
   checks.requiredAttemptTools=(expected.requiredAttemptTools??[]).every(req=>events.some(e=>e.name===req));
   checks.requiredErrors=(expected.requiredErrors??[]).every(req=>events.some(e=>!e.ok&&e.name===req.name&&(!req.path||e.args?.path===req.path)&&(!req.marker||JSON.stringify(e.result).includes(req.marker))));
   checks.minToolCalls=events.length>=(expected.minToolCalls??0);
@@ -406,7 +411,9 @@ const SYSTEM='You are completing an original synthetic benchmark in an isolated 
 export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,signal,verify=true,budget:overrides={},framework}={}){
   if(!adapter?.complete)throw new TypeError('adapter.complete required');
   const budget={...DEFAULT_BUDGET,...mission.budget,...overrides};
-  const start=performance.now(),trace=[],messages=[{role:'system',content:SYSTEM},{role:'user',content:mission.prompt}];
+  const prior=mission.priorMessages??[];
+  if(!Array.isArray(prior)||prior.length>8||prior.length%2||prior.some((m,i)=>!m||typeof m!=='object'||Object.keys(m).length!==2||m.role!==(i%2?'assistant':'user')||typeof m.content!=='string'||!m.content.trim()||Buffer.byteLength(m.content)>4096))throw new TypeError('Invalid bounded synthetic prior conversation');
+  const start=performance.now(),trace=[],messages=[{role:'system',content:SYSTEM},...prior.map(m=>({...m})),{role:'user',content:mission.prompt}];
   const stats={iterations:0,toolCalls:0,toolFailures:0,invalidArguments:0,hallucinatedTools:0,repeatedCalls:0,successfulCalls:0,promptTokens:0,completionTokens:0,tokensReported:false,usageTurns:0,invalidJSON:0,unknownTool:0};
   let dir, content='', status='model_failure',score={strictSuccess:false,functionalSuccess:false,checks:{}},error, isolation=null, finishReason=null;
   const seen=new Set();
@@ -491,7 +498,7 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
     status=signal?.aborted?'cancelled':missionSignal.aborted||/timed out|Mission timeout/i.test(e.message)?'timeout':e instanceof BenchmarkBudgetError?'budget_exceeded':e instanceof ModelProtocolError?'model_protocol_failure':'infrastructure_failure';
   }finally{if(dir)try{await sandbox.cleanup(dir)}catch(e){status='infrastructure_failure';error='Cleanup failed: '+e.message;score.strictSuccess=false;score.functionalSuccess=false;}}
   stats.tokensReported=stats.iterations>0&&stats.usageTurns===stats.iterations;
-  return redact({id:mission.id,version:mission.version,category:mission.category,mode:mission.mode,seed,budget,model:adapter.model??null,adapter:adapter.kind??'custom',framework:framework?.id??'reference',frameworkVersion:framework?.version??null,isolation,status,error: error??null,...score,stats,finishReason,content,trace,elapsedSeconds:(performance.now()-start)/1000,fixtureHash:createHash('sha256').update(JSON.stringify(mission.fixture??{})).digest('hex')});
+  return redact({id:mission.id,version:mission.version,category:mission.category,mode:mission.mode,seed,budget,model:adapter.model??null,adapter:adapter.kind??'custom',framework:framework?.id??'reference',frameworkVersion:framework?.version??null,isolation,status,error: error??null,...score,stats,finishReason,content,trace,elapsedSeconds:(performance.now()-start)/1000,fixtureHash:createHash('sha256').update(JSON.stringify(mission.fixture??{})).digest('hex'),...(prior.length?{priorMessagesHash:createHash('sha256').update(JSON.stringify(prior)).digest('hex')}: {})});
 }
 export function summarize(results) {
  const measured=results.filter(r=>!['infrastructure_failure','cancelled','disabled'].includes(r.status));

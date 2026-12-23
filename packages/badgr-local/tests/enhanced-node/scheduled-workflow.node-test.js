@@ -208,3 +208,27 @@ test('opt-in domain promotion is balanced, archived separately and never changes
   assert.equal(f.store.list().find(x=>x.payload.kind==='scheduled-domain-promotion').payload.domainPromotion,'partial');
  }finally{await clean(f)}
 });
+
+test('professional promotion is a separate balanced protocol, not a v1 domain run',async()=>{
+ const f=await fixture();let calls=[];
+ const factory=()=>{const b={model:'fixture',kind:'fixture',child:null,load:async()=>{b.child={pid:123,exitCode:null,signalCode:null,kill(){throw Error('unexpected fixture termination')}};return {managed:true}},unload:async()=>{b.child=null;return {ok:true}},generate:async()=>{throw Error('mock suite')}};return b};
+ const perf=async()=>({summary:{infrastructureFailures:0},trials:[]});
+ const suite=async({level,cases,onResult,budget})=>{
+  calls.push({level,cases,budget});
+  const results=cases.map(c=>({id:c.id,version:c.version,category:c.category,mode:c.mode,seed:c.seed,fixtureHash:createHash('sha256').update(JSON.stringify(c.fixture??{})).digest('hex'),...(c.priorMessages?{priorMessagesHash:createHash('sha256').update(JSON.stringify(c.priorMessages)).digest('hex')}:{}),status:'completed',elapsedSeconds:1,strictSuccess:true,budget:{...c.budget,...budget},framework:'reference',adapter:'fixture',isolation:c.mode==='agent'?{verified:true,imageId:'mock-only'}:null}));
+  for(const r of results)await onResult(r);
+  return {level,results,summary:{measured:results.length,strictSuccessRate:1,correctTasksPerMinute:60,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}};
+ };
+ try{
+  const config={...f.config,limits:{...f.config.limits,maxRuntimeMs:600000,maxJobMs:500000},domainStudy:{enabled:true,tier:'professional',maxCases:8,maxDurationMs:300000}};
+  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory:factory,perf,suite});
+  assert.equal(r.results[0].status,'completed');assert.deepEqual(calls.map(x=>[x.level,x.cases.length]),[['quick',4],['professional-work-v1',8]]);
+  assert.equal(new Set(calls[1].cases.map(x=>x.category)).size,8);
+  assert.equal(calls[0].budget.maxTokens,16);assert.equal(calls[1].budget.maxTokens,768);
+  const rows=f.store.list({kind:'agent'}).filter(x=>x.payload.kind==='run');
+  const quick=rows.find(x=>x.payload.level==='quick'),domain=rows.find(x=>x.payload.level==='professional-work-v1');
+  assert.equal(quick.payload.summary.measured,4);assert.equal(quick.payload.domainScorecard.scope,'legacy-partial');
+  assert.equal(domain.payload.professionalScorecard.rows.length,8);assert.equal(domain.payload.professionalScorecard.rows.every(row=>row.status==='partial'&&row.measured===1),true);
+  assert.equal(f.store.list().find(x=>x.payload.kind==='scheduled-professional-promotion').payload.domainPromotion,'partial');
+ }finally{await clean(f)}
+});
