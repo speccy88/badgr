@@ -363,7 +363,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     stage='practical-followup-only';
     await loadPracticalReservation({home,identity:config.practicalFollowup,candidate:c,now:now()});
     const executionProof=await quickExecutionProof({seed:practicalPlanProof.seed,candidate:c,hardware:p.hardware,launchConfig,load,backend,sandbox:p.sandbox,budget,adapter,home,signal:watchdog.signal});
-    const guardSettings={kind:c.backend.kind,ceilingBytes:s.maxMemoryBytes,hostReserveBytes:s.minRamBytes,gpuReserveBytes:c.backend.kind==='llama.cpp-cuda'?s.minVramBytes:null,sampleIntervalMs:memoryIntervalMs};
+    const guardSettings={kind:c.backend.kind,ceilingBytes:s.maxMemoryBytes,hostReserveBytes:s.minRamBytes,gpuReserveBytes:c.backend.kind==='llama.cpp-cuda'?s.minVramBytes:null,sampleIntervalMs:memoryIntervalMs,sampleTimeoutMs:memorySampleTimeoutMs};
     if(!matchesPracticalFollowupExecution(practicalPlanProof,{executionProof,guardSettings}))throw Error('Exact practical post-load execution proof mismatch');
     const cases=practicalPlan(practicalPlanProof.cap),caseBudget=practicalPlanProof.budget;
     if(maxRunMs-(now()-start)<cases.length*caseBudget.timeoutMs+15000||watchdog.signal.aborted)throw Error('Insufficient remaining practical-only budget');
@@ -545,6 +545,8 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
      if(!validQuickGuard(life)||stableHash(source)!==stableHash(practicalPlanProof.execution.runnerSourceProof)||run.payload.practicalScorecard.complete!==true||run.payload.trialIds.length!==practicalPlanProof.cap)throw Error('Practical final proof unavailable');
      const trials=run.payload.trialIds.map(id=>store.get(id));
      if(trials.some(r=>r?.payload?.scheduleRunId!==runId||r.payload.artifactId!==c.artifactId||r.payload.runId!==run.payload.runId))throw Error('Practical trial link unavailable');
+     const observed=summarizePractical({results:trials.map(r=>r.payload.trial),cap:practicalPlanProof.cap,budget:practicalPlanProof.budget});
+     if(!observed.complete||stableHash(observed)!==stableHash(run.payload.practicalScorecard))throw Error('Practical trial and scorecard mismatch');
      record('plan',{kind:'practical-followup-finalization',identity:practicalPlanProof.identity,baselineFinalizationId:practicalPlanProof.baselineFinalizationId,lifecycleId:recordId,lifecycleDigest:stableHash(life),runId:practicalRunId,runDigest:stableHash(run),trials:trials.map(r=>({id:r.id,digest:stableHash(r)})),guardDigest:stableHash(memorySafety),sourceDigest:stableHash(source)});
     }catch{record('plan',{kind:'practical-followup-finalization-unavailable',identity:config.practicalFollowup,lifecycleId:recordId,reason:'source-or-guard-proof-unavailable'});}
    }

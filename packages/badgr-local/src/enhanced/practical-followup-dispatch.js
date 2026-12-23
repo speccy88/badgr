@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {summarizePractical} from './practical-quality.js';
 import {stableHash} from './store.js';
 import {planPracticalFollowup,validQuickGuard} from './quick-baseline-proof.js';
 const HEX=/^[a-f0-9]{64}$/, MAX=1000;
@@ -40,7 +41,8 @@ export function settlePracticalFollowup(state,identity,{store,executed,lifecycle
   const refs=final?.payload?.trials,baseline=store.get(r.baselineFinalizationId)?.payload;
   const trialsVerified=Array.isArray(refs)&&refs.length===r.cap&&new Set(refs.map(t=>t.id)).size===r.cap&&refs.every(t=>{const row=store.get(t.id);return row&&stableHash(row)===t.digest&&row.payload.scheduleRunId===p.scheduleRunId&&row.payload.runId===run?.payload.runId&&row.payload.artifactId===p.artifactId&&row.payload.level==='practical-heldout-v2'});
 
-  if(validQuickGuard(lifecycle)&&final?.payload.lifecycleDigest===stableHash(lifecycle)&&final.payload.baselineFinalizationId===r.baselineFinalizationId&&final.payload.guardDigest===stableHash(p.memorySafety)&&final.payload.sourceDigest===baseline?.sourceProofDigest&&run&&final.payload.runId===run.id&&final.payload.runDigest===stableHash(run)&&trialsVerified&&run?.payload?.practicalScorecard?.complete===true&&run.payload.practicalScorecard.requested===r.cap&&run.payload.practicalScorecard.measured===r.cap){status='completed';measured=r.cap}
+  const regenerated=trialsVerified?summarizePractical({results:refs.map(t=>store.get(t.id).payload.trial),cap:r.cap,budget:run.payload.profileConfig?.budget??{}}):null;
+  if(validQuickGuard(lifecycle)&&regenerated?.complete===true&&stableHash(regenerated)===stableHash(run.payload.practicalScorecard)&&final?.payload.lifecycleDigest===stableHash(lifecycle)&&final.payload.baselineFinalizationId===r.baselineFinalizationId&&final.payload.guardDigest===stableHash(p.memorySafety)&&final.payload.sourceDigest===baseline?.sourceProofDigest&&run&&final.payload.runId===run.id&&final.payload.runDigest===stableHash(run)&&trialsVerified&&run?.payload?.practicalScorecard?.complete===true&&run.payload.practicalScorecard.requested===r.cap&&run.payload.practicalScorecard.measured===r.cap){status='completed';measured=r.cap}
   else status='unverified-or-incomplete';
  }else if(p?.resourceDeferral?.runtimeStarted===false)status='not-admitted';
  return state.practicalFollowups[identity]={...r,status,finishedAt:now,lifecycleId:lifecycle?.id??null,requested,measured};

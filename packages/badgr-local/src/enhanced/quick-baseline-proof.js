@@ -12,7 +12,7 @@ const eq=(a,b)=>stableHash(a??null)===stableHash(b??null);
 const measured=new Set(['completed','model_failure','model_protocol_failure']);
 export function validQuickGuard(life){
  const p=life?.payload,g=p?.memorySafety;
- if(life?.kind!=='plan'||p.kind!=='scheduled-result'||p.scheduled!==true||p.completed!==true||p.failure||g?.breach!==null||g.cleanup?.attempted!==true||g.cleanup?.confirmed!==true||g.killRequested!==false||g.swapoutDelta!==0||!Number.isSafeInteger(g.devicePeakBytes)||g.devicePeakBytes<=0||g.devicePeakBytes>g.ceilingBytes||!Number.isSafeInteger(g.processSamples)||g.processSamples<3||!Number.isSafeInteger(g.minHostAvailableBytes)||g.minHostAvailableBytes<g.hostReserveBytes||!Number.isFinite(g.sampleIntervalMs)||!Number.isFinite(g.hostReserveBytes)||!Number.isFinite(g.ceilingBytes))return false;
+ if(life?.kind!=='plan'||p.kind!=='scheduled-result'||p.scheduled!==true||p.completed!==true||p.failure||g?.breach!==null||g.cleanup?.attempted!==true||g.cleanup?.confirmed!==true||g.killRequested!==false||g.swapoutDelta!==0||!Number.isSafeInteger(g.devicePeakBytes)||g.devicePeakBytes<=0||g.devicePeakBytes>g.ceilingBytes||!Number.isSafeInteger(g.processSamples)||g.processSamples<3||!Number.isSafeInteger(g.minHostAvailableBytes)||g.minHostAvailableBytes<g.hostReserveBytes||!Number.isFinite(g.sampleIntervalMs)||!Number.isFinite(g.sampleTimeoutMs)||!Number.isFinite(g.hostReserveBytes)||!Number.isFinite(g.ceilingBytes))return false;
  return g.kind==='llama.cpp-cuda'?g.strictCudaEvidence?.state==='verified'&&g.residency==='gpu-reported-full'&&g.devicePeakBytes===g.peakGpuProcessBytes&&Number.isFinite(g.minGpuFreeBytes)&&g.minGpuFreeBytes>=g.gpuReserveBytes:g.kind==='llama.cpp-cpu'?g.devicePeakBytes===g.peakRssBytes:g.kind==='llama.cpp-metal'?g.devicePeakBytes===g.peakPhysicalFootprintBytes:false;
 }
 export function validExecutionProof(m){
@@ -69,7 +69,7 @@ export async function planPracticalFollowup({finalization,store,candidate,owned,
  }catch{return null}
 }
 
-const guardProfile=g=>({kind:g.kind,ceilingBytes:g.ceilingBytes,hostReserveBytes:g.hostReserveBytes,gpuReserveBytes:g.gpuReserveBytes??null,sampleIntervalMs:g.sampleIntervalMs});
+const guardProfile=g=>({kind:g.kind,ceilingBytes:g.ceilingBytes,hostReserveBytes:g.hostReserveBytes,gpuReserveBytes:g.gpuReserveBytes??null,sampleIntervalMs:g.sampleIntervalMs,sampleTimeoutMs:g.sampleTimeoutMs});
 // This is a verification primitive only, not authorization to launch. The
 // guarded executor needs to have performed independent resource checks.
 export function matchesPracticalFollowupExecution(plan,{executionProof,guardSettings}){
