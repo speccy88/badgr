@@ -197,10 +197,13 @@ function bestFor(s,scope){
   .sort((a,b)=>a.benchmarkMode==='inference'?b.generationTokensPerSecond-a.generationTokensPerSecond||a.id.localeCompare(b.id):b.strictSuccessRate-a.strictSuccessRate||b.correctTasksPerMinute-a.correctTasksPerMinute||a.id.localeCompare(b.id))[0]??null;
 }
 function previousComparable(store,scope,sha,runtime,context){
+ const guarded=new Set(store.list({kind:'plan',payloadKind:'scheduled-result',limit:10000}).filter(r=>r.payload.completed===true&&r.payload.memorySafety?.breach===null&&r.payload.memorySafety?.cleanup?.confirmed===true).map(r=>r.payload.scheduleRunId));
  let offset=0;while(true){const rows=store.list({kind:'agent',runsOnly:true,limit:1000,offset});const found=rows.find(r=>{
   const p=r.payload;
   if(p.kind!=='run'||p.level!=='quick'||p.artifactId!=='sha256:'+sha||p.summary?.measured!==4||p.summary?.attempted!==4||p.summary?.infrastructureFailures||p.summary?.disabled||p.summary?.cancelled||!Number.isFinite(p.summary?.strictSuccessRate)||!Number.isFinite(p.summary?.correctTasksPerMinute)||p.runtimeKind!==runtime||!p.hardware?.runtimes?.[runtime]?.version)return false;
   const cfg=p.profileConfig;
+  if(p.scheduled&&Number.isFinite(cfg?.maxMemoryBytes)&&!guarded.has(p.scheduleRunId))return false;
+  if(cfg?.optimization)return false;
   return cfg?.budget?.context===context&&cfg.budget.maxTokens===256&&cfg.budget.timeoutMs===60000&&cfg.budget.requestTimeoutMs===30000&&cfg.seed===42&&cfg.launchConfig?.gpuLayers===(runtime==='llama.cpp-cpu'?0:99)&&cfg.launchConfig?.contextTokens===context&&p.summary?.timeouts===0&&scopeFor(p.hardware,runtime,{contextTokens:context})===scope;
  });if(found)return found;if(rows.length<1000)return null;offset+=1000;}
 }

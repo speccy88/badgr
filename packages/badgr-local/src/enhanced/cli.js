@@ -211,7 +211,7 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   }
   case 'recommend':{
     const {recommendRuns}=await import('./recommendation.js');
-    print(recommendRuns(store.list({kind:'agent',limit:10000}),c));break;
+    print(recommendRuns([...store.list({kind:'agent',limit:10000}),...store.list({kind:'plan',payloadKind:'scheduled-result',limit:10000})],c));break;
   }
   case 'calibrate':{
     const {compareMeasuredFootprint,buildOverheadCalibration,predictCalibratedFootprint}=await import('./compatibility.js');

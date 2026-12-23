@@ -123,14 +123,15 @@ export async function createDashboard({dir,port=8765,demo=false,automationApi}={
         // archive; individual trial records always remain available in history.
         const details=['performance','agent','tuning'].flatMap(kind=>store.list({kind,payloadKind:'trial',limit:10000}));
         const cycles=store.list({kind:'plan',payloadKind:'automation-cycle',limit:10000});
-        const matrix=buildBenchmarkMatrix([...runs,...details,...cycles],{allowDemo:demo,inputLimit:50000,displayLimit:10000});
+        const lifecycle=store.list({kind:'plan',payloadKind:'scheduled-result',limit:10000});
+        const matrix=buildBenchmarkMatrix([...runs,...details,...cycles,...lifecycle],{allowDemo:demo,inputLimit:50000,displayLimit:10000});
         if(more)matrix.warning=[matrix.warning,'More than 10,000 runs are archived; this view displays the latest 10,000. Older rows remain available in the private store.'].filter(Boolean).join(' ');
         return sendJson(reply,200,matrix);
       }
       if(url.pathname==='/api/recommend'){
         const {recommendRuns}=await import('./recommendation.js');
         const workload=url.searchParams.get('workload')??'agent',sort=url.searchParams.get('sort')??'throughput';
-        return reply(200,'application/json',JSON.stringify(recommendRuns(store.list({kind:'agent',limit:10000}),{workload,sort,allowDemo:demo})));
+        return reply(200,'application/json',JSON.stringify(recommendRuns([...store.list({kind:'agent',limit:10000}),...store.list({kind:'plan',payloadKind:'scheduled-result',limit:10000})],{workload,sort,allowDemo:demo})));
       }
       if(url.pathname==='/api/simulate'){
         const catalog=store.list({kind:'catalog',limit:1000}).find(r=>r.id===url.searchParams.get('catalog'));

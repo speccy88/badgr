@@ -16,3 +16,15 @@ test('ranking uses only complete exactly matched workload observations',()=>{
 test('does not rank missing records, duplicate trials or text cases in agent workload',()=>{
  const a=mk('a','one',15,true);assert.equal(recommendRuns([a[0]],{}).groups.length,0);assert.equal(recommendRuns([...a,a[1]],{}).groups.length,0);a[1].payload.trial.mode='direct';assert.equal(recommendRuns(a,{workload:'agent'}).groups.length,0);
 });
+
+test('guarded agent recommendations require successful lifecycle and separate decoding scopes',()=>{
+ const make=(id,mode)=>{
+  const pair=mk(id,id,10,true);
+  Object.assign(pair[0].payload,{scheduled:true,scheduleRunId:id,profileConfig:{maxMemoryBytes:8*2**30,engineProfile:{id:'llama.cpp'},...(mode?{optimization:{mode:'ngram-cache',staticSha256:'b'.repeat(64),maxBytes:16777216}}:{})}});
+  return pair;
+ };
+ const life=(id,completed)=>({kind:'plan',payload:{kind:'scheduled-result',scheduleRunId:id,completed,memorySafety:{breach:completed?null:{code:'memory_ceiling'},cleanup:{confirmed:true}}}});
+ const r=recommendRuns([...make('base',false),life('base',true),...make('static',true),life('static',true),...make('failed',false),life('failed',false),...make('missing',false)]);
+ assert.equal(r.groups.length,2);assert.equal(r.skipped.length,2);
+ assert.ok(r.skipped.every(x=>x.reason.includes('cleanup')));
+});

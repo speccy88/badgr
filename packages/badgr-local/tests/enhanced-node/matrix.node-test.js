@@ -83,3 +83,15 @@ test('automated inference ranks three timed trials and retains but excludes warm
  const row=m.groups.find(g=>g.rankable&&g.kind==='inference').rows[0];
  assert.equal(row.metrics.measured,3);assert.equal(row.rank,1);assert.equal(row.metrics.generationRate,42);assert.equal(row.metrics.strictRate,null);assert.equal(row.details.length,4);assert.ok(row.details.some(t=>t.status.includes('warmup')));
 });
+
+test('guarded lifecycle is required for rank, and ngram and baseline have distinct comparison groups',()=>{
+ const make=(id,mode)=>{
+  const records=run(id);
+  Object.assign(records[0].payload,{scheduled:true,scheduleRunId:id,profileConfig:{maxMemoryBytes:8*2**30,engineProfile:{id:'llama.cpp'},...(mode?{optimization:{mode:'ngram-cache',staticSha256:'a'.repeat(64),maxBytes:16777216}}:{})}});
+  return records;
+ };
+ const life=(id,completed)=>({id:'life-'+id,at,kind:'plan',payload:{kind:'scheduled-result',scheduleRunId:id,completed,memorySafety:{breach:completed?null:{code:'memory_ceiling'},cleanup:{confirmed:true}}}});
+ const m=buildBenchmarkMatrix([...make('baseline',false),life('baseline',true),...make('ssd',true),life('ssd',true),...make('aborted',false),life('aborted',false),...make('missing',false)]);
+ assert.equal(m.groups.filter(g=>g.rankable).length,2);
+ const bad=m.groups.flatMap(g=>g.rows).filter(r=>['aborted','missing'].includes(r.model));assert.ok(bad.every(r=>r.rank===null&&r.status.includes('cleanup')));
+});
