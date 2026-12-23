@@ -790,3 +790,48 @@ test('near-host-sized CUDA model is deferred before network acquisition despite 
  assert.throws(()=>configureAutomation({home,updates:{cudaLoadMarginMiB:256}}),/Invalid cudaLoadMarginMiB/);
  const saved=configureAutomation({home,updates:{cudaLoadMarginMiB:1024}});assert.equal(saved.cudaLoadMarginMiB,1024);
 }));
+test('opt-in practical-only dispatch reserves retained best once, never repeats ordinary work or downloads',()=>exchange(async(home,store)=>{
+ const {buildQuickProof,finalizeQuickProof}=await import('../../src/enhanced/quick-baseline-proof.js');
+ const {buildCases,DEFAULT_BUDGET}=await import('../../src/enhanced/fixtures/suites.js');
+ const {hardwareProfile}=await import('../../src/enhanced/coverage-resume.js');
+ const {stableHash}=await import('../../src/enhanced/store.js');
+ const runtime='llama.cpp-cpu',X='a'.repeat(64),REV='a'.repeat(40),hardware={...hw,source:'detected',release:'fixture',cpu:{...hw.cpu,logicalCores:4},memory:{...hw.memory,unified:false}};
+ const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:X,gitBlob:REV}],sourceProof={protocol:'verified-git-closure-v1',commit:REV,files,closureDigest:stableHash(files)};
+ const sandbox={verified:true,adapter:'rootless-podman',imageId:'sha256:'+X,memoryMiB:256,cpus:1,maxPids:64},caseHash=c=>hash(Buffer.from(JSON.stringify(c)));
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-best',maxCandidates:1,practicalFollowup:true,practicalFollowupCases:6,maxRunMinutes:30}});
+ const {deps}=fixtureDeps(store,[model('a',buffers.a)]);let downloads=0,actualFile;
+ deps.download=async args=>{downloads++;const plan=await downloadHfGguf({...args,dryRun:true});actualFile=plan.output;mkdirSync(dirname(actualFile),{recursive:true});writeFileSync(actualFile,buffers.a,{flag:'wx'});return{output:actualFile,downloadedBytes:buffers.a.length,reused:false}};
+ deps.detect=async()=>hardware;deps.verifyRunnerSource=async()=>sourceProof;
+ let ordinary=0,followups=0;
+ deps.execute=async({config})=>{
+  if(config.practicalFollowup){followups++;assert.equal(config.practicalFollowup,config.automationIdentity);assert(!config.captureQuickBaselineProof);const state=JSON.parse(fs.readFileSync(join(home,'automation-state.json'),'utf8'));assert.equal(state.practicalFollowups[config.practicalFollowup].status,'reserved');assert.equal(state.owned[hash(buffers.a)].deletedAt,undefined);return {executed:0,results:[]};}
+  ordinary++;assert(config.captureQuickBaselineProof);const c=config.candidates[0],scheduleRunId='fixture-baseline',common={scheduled:true,artifactId:'sha256:'+c.sha256,scheduleRunId,automationIdentity:config.automationIdentity,hardware};
+  const budget={...DEFAULT_BUDGET,context:4096,maxTokens:256,timeoutMs:60000,requestTimeoutMs:30000},launchConfig={...c.backend.config,contextTokens:4096},seed=42,cases=buildCases('quick',seed);
+  const execution={artifactSha256:c.sha256,revision:c.revision,instance:X,engine:{executable:X,version:'fixture-v1',libraries:[]},hardware:hardwareProfile(hardware,runtime),launchConfig,actualConfig:launchConfig,args:['--ctx-size','4096'],runnerHashes:{'agent.js':X},sandbox,budget,adapter:{kind:runtime,model:c.modelName,framework:'reference',frameworkVersion:null},residency:'cpu',runnerSourceProof:sourceProof,quickRawHashes:Object.fromEntries(cases.map(c=>[c.id,caseHash(c)]))};
+  const trials=cases.map(c=>envelope('agent',{...common,kind:'trial',level:'quick',runId:'quick-fixture',trial:{id:c.id,version:c.version,seed:c.seed,category:c.category,mode:c.mode,adapter:runtime,model:execution.adapter.model,framework:'reference',frameworkVersion:null,budget,caseHash:caseHash(c),status:'completed',strictSuccess:true,elapsedSeconds:3,isolation:c.mode==='agent'?sandbox:null}}));
+  const q=envelope('agent',{...common,kind:'run',level:'quick',runId:'quick-fixture',framework:'reference',frameworkVersion:null,requestedCases:4,completedCases:4,caseIds:cases.map(c=>c.id),profileConfig:{runtimeKind:runtime,launchConfig,budget,seed},summary:{attempted:4,measured:4,timeouts:0,disabled:0,cancelled:0,infrastructureFailures:0,strictSuccesses:4,strictSuccessRate:1,elapsedSeconds:12,correctTasksPerMinute:20}});
+  const proof=envelope('plan',{...common,...buildQuickProof({execution,run:q,trialRows:trials})});const life=envelope('plan',{...common,kind:'scheduled-result',completed:true,reportIds:[q.id,proof.id],engineEvidence:{version:'fixture-v1'},memorySafety:{kind:runtime,breach:null,cleanup:{attempted:true,confirmed:true},killRequested:false,swapoutDelta:0,devicePeakBytes:2**20,peakRssBytes:2**20,processSamples:4,minHostAvailableBytes:8*2**30,hostReserveBytes:2*2**30,ceilingBytes:8*2**30,sampleIntervalMs:200,residency:'cpu'}});
+  for(const r of [...trials,q,proof,life])store.add(r);store.add(envelope('plan',{...common,...finalizeQuickProof({proofRow:proof,lifecycle:life,sourceProof,store})}));
+  return {executed:1,results:[{status:'completed',resultId:life.id}]};
+ };
+ const first=await runAutomation({home,store,deps});assert.equal(first.status,'completed',why(first));assert.equal(first.practicalFollowup?.status,'not-admitted');assert.equal(ordinary,1);assert.equal(followups,1);assert.equal(downloads,1);assert.equal(first.best.sha256,hash(buffers.a));
+ await runAutomation({home,store,deps,force:true});assert.equal(ordinary,1);assert.equal(followups,1);assert.equal(downloads,1);assert(fs.existsSync(actualFile));
+}));
+test('interrupted practical reservation with no cleanup proof blocks new runtime and retention work',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',practicalFollowup:false}});
+ const identity='f'.repeat(64);
+ const state={schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null,practicalFollowups:{[identity]:{identity,status:'reserved',artifactSha:'d'.repeat(64),baselineFinalizationId:'fixture-proof',cap:6,deadline:Date.now()+10000}}};
+ writeFileSync(join(home,'automation-state.json'),JSON.stringify(state),{mode:0o600});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ const r=await runAutomation({home,store,deps,force:true});assert.equal(r.status,'partial-or-blocked');assert.match(r.reason,/cleanup is unverified/);assert.equal(counters().downloads,0);assert.equal(counters().executions,0);
+ const saved=JSON.parse(fs.readFileSync(join(home,'automation-state.json'),'utf8'));assert.equal(saved.practicalFollowups[identity].status,'unknown-cleanup');assert.equal(saved.practicalFollowups[identity].measured,null);
+ assert.equal((await runAutomation({home,store,deps,force:true})).status,'partial-or-blocked');assert.equal(counters().downloads,0);
+}));
+test('practical follow-up preference defaults off and rejects incompatible protocol or cap',()=>exchange(async(home,store)=>{
+ let out,err;const io={say:s=>out=JSON.parse(s),err:s=>err=s};
+ assert.equal(await enhancedCli(['automation-status','--home',home],io),0,err);assert.equal(out.settings.practicalFollowup,false);
+ assert.equal(await enhancedCli(['automation-config','--home',home,'--practical-followup','true','--practical-followup-cases','12'],io),0,err);assert(out.practicalFollowup);assert.equal(out.practicalFollowupCases,12);
+ assert.notEqual(await enhancedCli(['automation-config','--home',home,'--practical-followup-cases','9'],io),0);
+ assert.notEqual(await enhancedCli(['automation-config','--home',home,'--promotion-protocol','practical-heldout-v2','--promotion-cases','6'],io),0);
+ assert.equal(await enhancedCli(['automation-config','--home',home,'--practical-followup','false'],io),0,err);assert.equal(out.practicalFollowup,false);
+}));

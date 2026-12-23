@@ -1,3 +1,4 @@
+import {selectPracticalFollowup,reservePracticalFollowup,settlePracticalFollowup} from './practical-followup-dispatch.js';
 import {PRACTICAL_PROTOCOL,practicalCaseHash} from './fixtures/practical-holdout.js';
 import {practicalPlan} from './practical-quality.js';
 import {diagnosticExplorationHint} from './failure-patterns.js';
@@ -37,7 +38,7 @@ import {RESEARCH_MODES,RESEARCH_KNOBS,baseLaunchConfig,planConfigurations,select
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',ownedCachePolicy:'retain',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,cudaLoadMarginMiB:512,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,maxContextTokens:16384,promotionMode:'off',promotionProtocol:'badgr.synthetic.v1',promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2,stabilizationSeconds:10,stabilizationWaitSeconds:60,deleteTerminalFailures:false,stagedStudy:false,stagedStudyHours:48,stagedStudyMinutes:15,domainStudy:false,domainCases:27,domainMinutes:30,domainTier:"screen",professionalCases:24,domainResume:false};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',ownedCachePolicy:'retain',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,cudaLoadMarginMiB:512,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,maxContextTokens:16384,promotionMode:'off',promotionProtocol:'badgr.synthetic.v1',practicalFollowup:false,practicalFollowupCases:6,promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2,stabilizationSeconds:10,stabilizationWaitSeconds:60,deleteTerminalFailures:false,stagedStudy:false,stagedStudyHours:48,stagedStudyMinutes:15,domainStudy:false,domainCases:27,domainMinutes:30,domainTier:"screen",professionalCases:24,domainResume:false};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -46,7 +47,7 @@ function read(file,otherwise,max=64*1024*1024){
 }
 function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
- for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch','aiJudge','deleteTerminalFailures','stagedStudy','domainStudy','domainResume'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
+ for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch','aiJudge','deleteTerminalFailures','stagedStudy','domainStudy','domainResume','practicalFollowup'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
  for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['cudaLoadMarginMiB',512,4096,true],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,12,true],['maxContextTokens',512,32768,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true],['aiDailyCallLimit',0,10000,true],['aiJudgeCases',1,2,true],['policyDailyCallLimit',0,10000,true],['maxPendingDownloads',1,8,true],['stabilizationSeconds',1,30,true],['stabilizationWaitSeconds',2,180,true],['stagedStudyHours',1,168,true],['stagedStudyMinutes',2,60,true],['domainCases',9,27,true],['domainMinutes',1,60,true],['professionalCases',8,24,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
  if(!['off','ngram-cache','ngram-dynamic'].includes(p.ssdMode)||typeof p.ssdCachePath!=='string'||p.ssdCachePath.length>4096||(p.ssdCachePath&&!path.isAbsolute(p.ssdCachePath)))throw Error('Invalid SSD cache settings');
  if(p.ssdMode==='ngram-cache'&&!p.ssdCachePath)throw Error('SSD cache requires an explicitly selected existing local cache file');
@@ -55,6 +56,7 @@ function check(p){
  if(!['off','feedback','openai'].includes(p.policyMode))throw Error('Invalid adaptive policy mode');
  if(!RESEARCH_MODES.includes(p.researchMode)||!RESEARCH_KNOBS.includes(p.researchKnobs)||!['off','heldout'].includes(p.promotionMode))throw Error('Invalid research or promotion preference');
  if(!['badgr.synthetic.v1',PRACTICAL_PROTOCOL].includes(p.promotionProtocol)||(p.promotionProtocol===PRACTICAL_PROTOCOL&&![6,12].includes(p.promotionCases)))throw Error('Invalid promotion protocol or practical cap (6/12)');
+ if(![6,12].includes(p.practicalFollowupCases)||(p.practicalFollowup&&(p.benchmarkMode!=='agent'||p.promotionProtocol!=='badgr.synthetic.v1'||p.ssdMode!=='off')))throw Error('Practical follow-up requires ordinary v1 agent workload, SSD off, and cap 6/12');
  if(p.researchMode==='balanced'&&p.ssdMode!=='off')throw Error('Configuration research requires SSD optimization off; benchmark each decoding strategy separately');
  if(p.domainResume&&!p.domainStudy)throw Error('Resumable coverage requires domain study enabled');
  if(p.domainCases%9)throw Error('Domain case cap must be 9,18,27');
@@ -455,6 +457,13 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   if(!dryRun){s.lastStartedAt=base.startedAt;s.nextDueAt=new Date(started+Math.min(p.intervalHours,1)*HOUR).toISOString();save();}
   let failed=false,previewed=null,downloaded=0,dispatched=0,acquisitions=0,researchHelp=null;
   try{
+   if(!dryRun){
+    for(const [identity,row] of Object.entries(s.practicalFollowups??{}))if(['reserved','unknown-cleanup'].includes(row.status)){
+     const previous=store.findLatestScheduledAutomation(identity);
+     if(row.status==='reserved'||previous){settlePracticalFollowup(s,identity,{store,lifecycle:previous,now:now(),executed:previous?1:undefined});save();}
+    }
+    if(Object.values(s.practicalFollowups??{}).some(r=>r.status==='unknown-cleanup'))throw Error('Previous practical follow-up cleanup is unverified; new runtime work blocked');
+   }
    previewed=await preview({home,store,refresh:!manual||!store.list({kind:'catalog',limit:100}).some(r=>r.payload.automationCatalog===true),signal:deadline,persist:!dryRun,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force});
    base.catalogId=previewed.catalogId;base.suppressedManagedAliases=previewed.suppressedManagedAliases;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;
    let pendingTransfers=pendingAcquisitions(previewed.candidates);
@@ -830,7 +839,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,retryKind:result.retryKind,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
      dispatched++;
      const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started)),jobBudget=p.maxJobMinutes?Math.min(remaining,p.maxJobMinutes*60000):remaining;
-     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:await rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,revision:c.variant?.revision,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:choice.configuration.contextTokens??p.contextTokens,...(choice.configuration.studyKind?{study:{kind:choice.configuration.studyKind,identity:choice.configuration.studyIdentity,contextStudy:choice.configuration.contextStudy??null,seeds:choice.configuration.seeds,workload:choice.configuration.workload},sampling:choice.configuration.sampling}:{})},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},domainStudy:{enabled:p.domainStudy&&!study,resume:p.domainResume,tier:p.domainTier,maxCases:p.domainTier==='professional'?p.professionalCases:p.domainCases,maxDurationMs:p.domainMinutes*60000},aiJudge:{enabled:p.aiJudge&&!study,model:p.aiJudgeModel,cases:p.aiJudgeCases},promotion:{enabled:p.promotionMode==='heldout'&&!study,protocol:p.promotionProtocol,maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}};
+     const workflowConfig={enabled:true,captureQuickBaselineProof:!manual&&!study&&!c.installed&&p.practicalFollowup&&p.retention!=='delete-after-test',automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:await rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,revision:c.variant?.revision,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:choice.configuration.contextTokens??p.contextTokens,...(choice.configuration.studyKind?{study:{kind:choice.configuration.studyKind,identity:choice.configuration.studyIdentity,contextStudy:choice.configuration.contextStudy??null,seeds:choice.configuration.seeds,workload:choice.configuration.workload},sampling:choice.configuration.sampling}:{})},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},domainStudy:{enabled:p.domainStudy&&!study,resume:p.domainResume,tier:p.domainTier,maxCases:p.domainTier==='professional'?p.professionalCases:p.domainCases,maxDurationMs:p.domainMinutes*60000},aiJudge:{enabled:p.aiJudge&&!study,model:p.aiJudgeModel,cases:p.aiJudgeCases},promotion:{enabled:p.promotionMode==='heldout'&&!study,protocol:p.promotionProtocol,maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}};
      const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
      const run=w.results?.find(x=>x.status==='completed');
      if(!run){
@@ -900,6 +909,32 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       }catch{lifecycle=store.findLatestScheduledAutomation(key);}
       const settled=settleCoverageReuse(s,choice.cohortId,{now:now(),lifecycle,store,executed});save();
       base.coverageReuse={status:settled?.status??'blocked',priorMeasured:choice.known,expected:choice.expected,lifecycleId:lifecycle?.id??null};
+     }
+    }
+   }
+   // Separate one-shot retained-only practical follow-up; never modify ordinary
+   // attempts, rank, retention, acquisition or cache state.
+   if(!manual&&!study&&p.practicalFollowup&&!deadline.aborted){
+    const remaining=Math.max(0,p.maxRunMinutes*60000-(now()-started)),budget=Math.min(remaining,p.maxJobMinutes?p.maxJobMinutes*60000:Infinity);
+    const retained=sha=>p.retention==='keep-all'||p.retention==='keep-best'&&bestCurrent()?.sha256===sha;
+    if(budget>=120000){
+     const sourceProof=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});
+     const choice=await selectPracticalFollowup({settings:p,state:s,store,candidates:previewed.candidates,hardware:previewed.hardware,runtime:previewed.runtime,sourceProof,retained,verifyOwned:(c,e)=>exactOwnedArtifact(c.variant,e,managed),now:now(),remainingMs:budget});
+     if(choice&&choice.plan.budgetMs>=choice.plan.cap*choice.plan.budget.timeoutMs+90000&&!deadline.aborted){
+      const r=reservePracticalFollowup(s,choice,{now:now()});save();
+      let lifecycle=null,executed;
+      try{
+       const approvedImage=image??await (deps.sandboxChoice??sandboxChoice)(p),c=choice.candidate,budgetMs=Math.floor(Math.min(choice.plan.budgetMs,r.deadline-now(),p.maxRunMinutes*60000-(now()-started)));
+       if(!approvedImage||!retained(c.sha256)||deadline.aborted||budgetMs<choice.plan.cap*choice.plan.budget.timeoutMs+60000||!await exactOwnedArtifact(c.variant,choice.owned,managed))executed=0;
+       else{
+        const b=choice.plan.execution.budget;
+        const w=await (deps.execute??runScheduledWorkflow)({config:{enabled:true,automationIdentity:r.identity,profile:{id:'practical-'+r.identity},practicalFollowup:r.identity,benchmarkMode:'agent',fitPolicy:p.fitPolicy,modelRoots:await rootsFor(p,home),sandboxImage:approvedImage,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:c.sha256,revision:c.variant.revision,modelPath:choice.owned.file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},config:choice.plan.execution.launchConfig}}],benchmark:{seed:choice.plan.seed,contextTokens:b.context,maxTokens:b.maxTokens,taskTimeoutMs:b.timeoutMs,requestTimeoutMs:b.requestTimeoutMs,sampling:{temperature:b.temperature,topP:b.topP,topK:b.topK,thinking:b.thinking}},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},limits:{maxCandidates:1,maxRuntimeMs:budgetMs,maxJobMs:budgetMs,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}},home,store,signal:deadline,dryRun:false});
+        executed=w.executed;const id=w.results?.find(x=>x.resultId)?.resultId;lifecycle=id?store.get(id):null;
+       }
+      }catch{lifecycle=store.findLatestScheduledAutomation(r.identity);}
+      const settled=settlePracticalFollowup(s,r.identity,{store,lifecycle,executed,now:now()});save();
+      base.practicalFollowup={status:settled?.status??'blocked',requested:r.cap,measured:settled?.measured??null,lifecycleId:lifecycle?.id??null};
+      if(settled?.status==='unknown-cleanup')throw Error('Practical follow-up cleanup is unverified; retaining artifacts and blocking further runtime work');
      }
     }
    }

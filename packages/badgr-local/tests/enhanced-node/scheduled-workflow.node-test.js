@@ -302,10 +302,12 @@ test('post-checksum CUDA loading headroom archive is a no-child prelaunch deferr
   assert.equal(life.hostLoading.measured,false);assert.equal(life.stabilization.swapCounterChanges,0);
  }finally{await clean(f);}
 });
-test('opt-in ordinary quick capture records a separate finalized proof only after guard and cleanup',async()=>{
+test('opt-in ordinary quick capture and exclusive reserved practical follow-up do not repeat quick/performance',async()=>{
  const {hardwareProfile}=await import('../../src/enhanced/coverage-resume.js');
  const {buildCases,DEFAULT_BUDGET}=await import('../../src/enhanced/fixtures/suites.js');
- const {stableHash}=await import('../../src/enhanced/store.js');
+ const {stableHash,acquireLock,atomicPrivateJson}=await import('../../src/enhanced/store.js');
+ const {planPracticalFollowup}=await import('../../src/enhanced/quick-baseline-proof.js');
+ const {reservePracticalFollowup,settlePracticalFollowup}=await import('../../src/enhanced/practical-followup-dispatch.js');
  const X='a'.repeat(64),REV='b'.repeat(40),runtime='llama.cpp-cpu';
  const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:X,gitBlob:REV}],sourceProof={protocol:'verified-git-closure-v1',commit:REV,files,closureDigest:stableHash(files)};
  const hardware={source:'detected',platform:'linux',release:'fixture',architecture:'x64',cpu:{model:'synthetic',logicalCores:2},memory:{totalBytes:16*2**30,unified:false},gpus:[],runtimes:{[runtime]:{version:'fixture'}}};
@@ -314,14 +316,34 @@ test('opt-in ordinary quick capture records a separate finalized proof only afte
  const backendFactory=()=>{const b={model:'fixture',kind:runtime,child:null,load:async()=>{calls.push('load');b.child={pid:123};return {managed:true,engine:{version:'fixture'}}},unload:async()=>{calls.push('unload');b.child=null;return {ok:true}},generate:async()=>{throw Error('mock suite')}};return b};
  const memoryWatchdogFactory=({signal})=>({signal,arm:async()=>true,childStarted(){},verifyLoaded:async()=>true,reason:()=>null,close:async()=>{},report:cleanup=>({kind:runtime,breach:null,cleanup,killRequested:false,swapoutDelta:0,devicePeakBytes:2**20,peakRssBytes:2**20,processSamples:5,minHostAvailableBytes:8*2**30,hostReserveBytes:2*2**30,ceilingBytes:8*2**30,sampleIntervalMs:200,residency:'cpu'})});
  const hash=c=>createHash('sha256').update(JSON.stringify(c)).digest('hex');
- const suite=async({level,cases,budget,onResult})=>{calls.push(level);const results=cases.map(c=>({id:c.id,version:c.version,seed:c.seed,category:c.category,mode:c.mode,budget:{...DEFAULT_BUDGET,...c.budget,...budget},caseHash:hash(c),strictSuccess:true,status:'completed',elapsedSeconds:3,isolation:c.mode==='agent'?sandbox:null,adapter:runtime,model:'fixture',framework:'reference',frameworkVersion:null}));for(const r of results)await onResult(r);return {level,framework:'reference',frameworkVersion:null,results,summary:{measured:4,attempted:4,strictSuccesses:4,strictSuccessRate:1,elapsedSeconds:12,correctTasksPerMinute:20,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}}};
+ const suite=async({level,cases,budget,onResult})=>{calls.push(level);const results=cases.map(c=>({id:c.id,version:c.version,seed:c.seed,category:c.category,mode:c.mode,budget:{...DEFAULT_BUDGET,...c.budget,...budget},caseHash:hash(c),strictSuccess:true,status:'completed',elapsedSeconds:3,isolation:c.mode==='agent'?sandbox:null,adapter:runtime,model:'fixture',framework:'reference',frameworkVersion:null}));for(const r of results)await onResult(r);return {level,framework:'reference',frameworkVersion:null,results,summary:{measured:results.length,attempted:results.length,strictSuccesses:results.length,strictSuccessRate:1,elapsedSeconds:3*results.length,correctTasksPerMinute:20,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}}};
  try{
-  const config={...f.config,captureQuickBaselineProof:true,candidates:[{...f.config.candidates[0],revision:REV}]};
-  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:async()=>({allowed:true,hardware}),thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory,memoryWatchdogFactory,perf:async()=>({summary:{infrastructureFailures:0},trials:[]}),suite,
+  const managed=path.join(f.home,'managed-models');await fs.mkdir(managed);const modelPath=path.join(managed,'fixture.gguf');await fs.copyFile(f.config.candidates[0].modelPath,modelPath);
+  const config={...f.config,automationIdentity:'baseline',modelRoots:[managed],captureQuickBaselineProof:true,candidates:[{...f.config.candidates[0],modelPath,revision:REV}]};
+  const deps={home:f.home,store:f.store,dryRun:false,preflight:async()=>({allowed:true,hardware}),thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory,memoryWatchdogFactory,perf:async()=>({summary:{infrastructureFailures:0},trials:[]}),suite,
    quickExecutionProof:async({seed,budget,launchConfig})=>({artifactSha256:sha256,revision:REV,instance:X,engine:{executable:X,version:'fixture',libraries:[]},hardware:hardwareProfile(hardware,runtime),launchConfig,actualConfig:{...launchConfig,contextTokens:budget.context},args:['--ctx-size',String(budget.context)],runnerHashes:{'agent.js':X},sandbox,budget:{...DEFAULT_BUDGET,...budget},adapter:{kind:runtime,model:'fixture',framework:'reference',frameworkVersion:null},residency:'cpu',runnerSourceProof:sourceProof,quickRawHashes:Object.fromEntries(buildCases('quick',seed).map(c=>[c.id,hash(c)]))}),
-   quickSourceProof:async()=>{assert.equal(calls.at(-1),'unload');return sourceProof}});
+   quickSourceProof:async()=>sourceProof};
+  const r=await runScheduledWorkflow({config,...deps});
   assert.equal(r.results[0].status,'completed');
   const rows=f.store.list(),proof=rows.find(x=>x.payload.kind==='quick-baseline-proof'),final=rows.find(x=>x.payload.kind==='quick-baseline-finalization');
   assert(proof);assert(final);assert.equal(final.payload.proofId,proof.id);assert.equal(proof.payload.trials.length,4);assert.deepEqual(calls,['load','quick','unload']);
+  const now=Date.now(),candidate={sha256,variant:{revision:REV},installed:false,fit:{allowed:true}},owned={sha256,file:modelPath},state={schema:1,attempts:{},owned:{[sha256]:owned}};
+  const plan=await planPracticalFollowup({finalization:final,store:f.store,candidate,owned,retainedUntil:true,sourceProof,hardware,runtime,launchConfig:proof.payload.execution.launchConfig,cap:6,remainingMs:180000,now,verifyOwned:async()=>true});assert(plan);
+  const release=acquireLock(f.home);
+  try{
+   const reservation=reservePracticalFollowup(state,{plan,retainedUntil:true,deadline:now+180000},{now});
+   atomicPrivateJson(path.join(f.home,'automation-state.json'),state);
+   const followup={...config,captureQuickBaselineProof:false,automationIdentity:plan.identity,practicalFollowup:plan.identity,profile:{id:'practical-test'},candidates:[{...config.candidates[0],backend:{...config.candidates[0].backend,config:proof.payload.execution.launchConfig}}],limits:{maxCandidates:1,maxRuntimeMs:150000,maxJobMs:150000}};
+   // This injected fixture's prelaunch and post-load checks use real archive
+   // records, exact guard evidence and current-process private lock.
+   const next=await runScheduledWorkflow({config:followup,...deps});
+   assert.equal(next.results[0].status,'completed');
+   const life=f.store.get(next.results[0].resultId);
+   assert.equal(settlePracticalFollowup(state,reservation.identity,{store:f.store,executed:1,lifecycle:life}).measured,6);
+   assert.deepEqual(calls,['load','quick','unload','load','practical-heldout-v2','unload']);
+   assert.equal(f.store.list({kind:'performance'}).filter(x=>x.payload.kind==='run').length,1);
+   assert.equal(await planPracticalFollowup({finalization:final,store:f.store,candidate,owned,retainedUntil:true,sourceProof,hardware,runtime,launchConfig:proof.payload.execution.launchConfig,cap:6,remainingMs:180000,now:Date.now(),verifyOwned:async()=>true}),null);
+  }finally{release()}
+
  }finally{await clean(f)}
 });

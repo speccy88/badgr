@@ -65,7 +65,7 @@ export async function planPracticalFollowup({finalization,store,candidate,owned,
   if(!Array.isArray(prior)||prior.length>=10000||prior.some(r=>r.payload?.artifactId==='sha256:'+m.artifactSha256&&(r.payload.level==='practical-heldout-v2'||r.payload.trial?.version==='practical-heldout-v2')))return null;
   const jobs=store.listScheduledAutomation(identity);
   if(!Array.isArray(jobs)||jobs.length!==0||typeof verifyOwned!=='function'||!await verifyOwned(candidate,owned))return null;
-  return {identity,baselineFinalizationId:finalization.id,baselineProofId:proofRow.id,artifactSha:m.artifactSha256,revision:m.revision,execution:m,guardSettings,cap,budget,budgetMs:Math.min(remainingMs,expires-now),caseIds:plan.map(c=>c.id),requiresPostLoadProof:true};
+  return {identity,baselineFinalizationId:finalization.id,baselineProofId:proofRow.id,artifactSha:m.artifactSha256,revision:m.revision,seed:store.get(p.runId).payload.profileConfig.seed,execution:m,guardSettings,minimumStrict,minimumCorrectPerMinute,cap,budget,budgetMs:Math.min(remainingMs,expires-now),caseIds:plan.map(c=>c.id),requiresPostLoadProof:true};
  }catch{return null}
 }
 

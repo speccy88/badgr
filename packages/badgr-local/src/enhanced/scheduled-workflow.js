@@ -1,4 +1,5 @@
-import {buildQuickProof,finalizeQuickProof} from './quick-baseline-proof.js';
+import {loadPracticalReservation} from './practical-followup-dispatch.js';
+import {buildQuickProof,finalizeQuickProof,planPracticalFollowup,matchesPracticalFollowupExecution,validQuickGuard} from './quick-baseline-proof.js';
 import {verifyRunnerSource} from './coverage-finalization.js';
 import {practicalPlan,summarizePractical} from './practical-quality.js';
 import {PRACTICAL_PROTOCOL} from './fixtures/practical-holdout.js';
@@ -272,6 +273,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  }
  const mode=config.benchmarkMode??'agent';if(!['agent','inference'].includes(mode))throw Error('Invalid benchmark mode');
  if(config.coverageExpectedCohort!==undefined&&(!config.coverageOnly||!isHash(config.coverageExpectedCohort)))throw Error('Invalid expected coverage cohort');
+ if(config.practicalFollowup!==undefined&&(!isHash(config.practicalFollowup)||config.automationIdentity!==config.practicalFollowup||candidates.length!==1||mode!=='agent'||s.study||config.coverageOnly||config.captureQuickBaselineProof||s.domainStudy||s.promote||s.aiJudge||candidates[0].backend.optimization))throw Error('Invalid exclusive practical-only reservation');
  if(config.captureQuickBaselineProof!==undefined&&typeof config.captureQuickBaselineProof!=='boolean')throw Error('Invalid quick proof opt-in');
  if(config.captureQuickBaselineProof===true&&(mode!=='agent'||s.study||config.coverageOnly))throw Error('Quick proof capture requires ordinary agent workload');
  if(config.coverageOnly===true&&(!s.domainStudy||!s.domainResume||mode!=='agent'||s.study))throw Error('Coverage-only reuse requires opt-in exact agent coverage');
@@ -296,7 +298,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   const c=byKey.get(id),p=prepared.get(id),start=now();
   if(!c||!p)return {completed:false};
   const reportIds=[],runId=randomUUID();
-  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[];
+  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null;
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
    await verifyArtifact(p.info,c,signal);
@@ -304,6 +306,13 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    hostLoading=refreshed?.hostLoading??null;
    if(!refreshed?.allowed&&!refreshed?.deferable){failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
    p.hardware=refreshed.hardware??p.hardware;
+   if(config.practicalFollowup){
+    stage='practical-followup-prelaunch-proof';
+    const {reservation,owned}=await loadPracticalReservation({home,identity:config.practicalFollowup,candidate:c,now:now()});
+    const sourceProof=await quickSourceProof({signal});
+    practicalPlanProof=await planPracticalFollowup({finalization:store.get(reservation.baselineFinalizationId),store,candidate:{sha256:c.sha256,variant:{revision:c.revision},installed:false,fit:{allowed:refreshed.allowed===true||refreshed.deferable===true}},owned,retainedUntil:reservation.retainedUntil??true,sourceProof,hardware:p.hardware,runtime:c.backend.kind,launchConfig:c.backend.config,cap:reservation.cap,minimumStrict:reservation.minimumStrict,minimumCorrectPerMinute:reservation.minimumCorrectPerMinute,remainingMs:Math.min(maxRunMs-(now()-start),reservation.deadline-now()),now:now(),verifyOwned:async()=>true}); // checksum and canonical managed file already independently verified above
+    if(!practicalPlanProof||practicalPlanProof.identity!==config.practicalFollowup)throw Error('Exact practical follow-up prelaunch proof unavailable');
+   }
    stage='memory-stabilization';
    const remainingForWait=Math.floor(Math.min(s.stabilization.maxWaitMs,maxRunMs-(now()-start)-5000));
    if(signal.aborted||remainingForWait<s.stabilization.stableMs+s.stabilization.intervalMs){
@@ -350,6 +359,23 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const adapter=backendAdapter(backend);
    const budget={context:s.contextTokens,maxTokens:s.maxTokens,timeoutMs:s.taskTimeoutMs,requestTimeoutMs:s.requestTimeoutMs,...(config.benchmark?.sampling? s.sampling:{})};
    const profileConfig={runtimeKind:c.backend.kind,launchConfig,budget,seed:s.seed,...(s.study?{study:s.study,sampling:s.sampling}:{}),maxMemoryBytes:s.maxMemoryBytes,strictGpu:c.backend.kind==='llama.cpp-cuda',...(c.backend.engineProfile?{engineProfile:c.backend.engineProfile}:{}),...(c.backend.optimization?{optimization:c.backend.optimization}: {})};
+   if(config.practicalFollowup){
+    stage='practical-followup-only';
+    await loadPracticalReservation({home,identity:config.practicalFollowup,candidate:c,now:now()});
+    const executionProof=await quickExecutionProof({seed:practicalPlanProof.seed,candidate:c,hardware:p.hardware,launchConfig,load,backend,sandbox:p.sandbox,budget,adapter,home,signal:watchdog.signal});
+    const guardSettings={kind:c.backend.kind,ceilingBytes:s.maxMemoryBytes,hostReserveBytes:s.minRamBytes,gpuReserveBytes:c.backend.kind==='llama.cpp-cuda'?s.minVramBytes:null,sampleIntervalMs:memoryIntervalMs};
+    if(!matchesPracticalFollowupExecution(practicalPlanProof,{executionProof,guardSettings}))throw Error('Exact practical post-load execution proof mismatch');
+    const cases=practicalPlan(practicalPlanProof.cap),caseBudget=practicalPlanProof.budget;
+    if(maxRunMs-(now()-start)<cases.length*caseBudget.timeoutMs+15000||watchdog.signal.aborted)throw Error('Insufficient remaining practical-only budget');
+    const agentRunId=randomUUID(),trialIds=[];
+    const result=await suite({level:PRACTICAL_PROTOCOL,cases,adapter,sandbox:p.sandbox,signal:watchdog.signal,budget:caseBudget,onResult:trial=>{trialIds.push(record('agent',{kind:'trial',runId:agentRunId,level:PRACTICAL_PROTOCOL,trial}));}});
+    const {results,...rest}=result,scorecard=summarizePractical({results,cap:cases.length,budget:caseBudget});
+    practicalRunId=record('agent',{...rest,level:PRACTICAL_PROTOCOL,practicalScorecard:scorecard,kind:'run',runId:agentRunId,runtimeKind:c.backend.kind,profileConfig:{...profileConfig,budget:caseBudget,seed:cases[0].seed},requestedCases:cases.length,completedCases:results.length,caseIds:cases.map(x=>x.id),trialIds,baselineFinalizationId:practicalPlanProof.baselineFinalizationId,followupIdentity:practicalPlanProof.identity});
+    reportIds.push(practicalRunId);
+    completed=scorecard.complete&&!watchdog.signal.aborted;
+    if(!completed)failure='Practical follow-up incomplete';
+    return {completed};
+   }
    if(s.study?.kind==='context'){
     stage='context-retrieval';
     const runLongContextStudy=contextRunner??(await import('./long-context.js')).runLongContextStudy;
@@ -488,7 +514,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    }
    completed=!watchdog.signal.aborted&&promotion!=='incomplete';
    reportIds.push(record('plan',{kind:'scheduled-promotion',runId,stage:'quick-to-standard',promotion,requestedPromotion:s.promote,quickSuccess:quick.summary?.strictSuccessRate??null,quickCorrectTasksPerMinute:quick.summary?.correctTasksPerMinute??null,thresholds:{minSuccess:s.minQuickSuccess,minCorrectTasksPerMinute:s.minQuickCorrectPerMinute,minRemainingMs:s.minRemainingMs},reportIds:[...reportIds]}));
-  }catch(e){failure=e.message}
+  }catch(e){failure=e.message;if(config.practicalFollowup&&stage==='practical-followup-prelaunch-proof'&&!backend)resourceDeferral={category:'practical-proof-deferred',reason:'exact-evidence-unavailable',runtimeStarted:false};}
   finally{
    // Final high-water sample before unloading. A breach kills only the owned child
    // and cannot be mistaken for a successful run even if inference returned normally.
@@ -513,6 +539,15 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(signal.aborted||watchdog?.signal.aborted)completed=false;
    const memorySafety=watchdog?.report(cleanup)??null;
    const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence,hostLoading,stabilization:stabilization?.report??null,resourceDeferral});
+   if(practicalPlanProof&&practicalRunId&&completed&&!signal.aborted){
+    try{
+     const source=await quickSourceProof({signal}),life=store.get(recordId),run=store.get(practicalRunId);
+     if(!validQuickGuard(life)||stableHash(source)!==stableHash(practicalPlanProof.execution.runnerSourceProof)||run.payload.practicalScorecard.complete!==true||run.payload.trialIds.length!==practicalPlanProof.cap)throw Error('Practical final proof unavailable');
+     const trials=run.payload.trialIds.map(id=>store.get(id));
+     if(trials.some(r=>r?.payload?.scheduleRunId!==runId||r.payload.artifactId!==c.artifactId||r.payload.runId!==run.payload.runId))throw Error('Practical trial link unavailable');
+     record('plan',{kind:'practical-followup-finalization',identity:practicalPlanProof.identity,baselineFinalizationId:practicalPlanProof.baselineFinalizationId,lifecycleId:recordId,lifecycleDigest:stableHash(life),runId:practicalRunId,runDigest:stableHash(run),trials:trials.map(r=>({id:r.id,digest:stableHash(r)})),guardDigest:stableHash(memorySafety),sourceDigest:stableHash(source)});
+    }catch{record('plan',{kind:'practical-followup-finalization-unavailable',identity:config.practicalFollowup,lifecycleId:recordId,reason:'source-or-guard-proof-unavailable'});}
+   }
    if(quickProofId&&completed&&!signal.aborted){
     try{
      const sourceProof=await quickSourceProof({signal});
