@@ -299,7 +299,7 @@ export class TerminalUI {
     }else this.notice=label+' completed.';
     if(detail&&result&&typeof result==='object'){
       const lines=[];
-      const pairs=[['Executed',result.executed],['Archive',result.archiveId],['Downloaded bytes',result.downloadedBytes],['Records',result.archived??result.recordsArchived],['Pruned',result.pruned??result.recordsPruned],['Kept',result.kept??result.recordsKept],['Matched',result.matched],['Status',result.status],['Message',result.message],['Reason',result.reason??result.stopped],['AI adviser',result.aiDecision?.source],['Adviser model',result.aiDecision?.model],['Adviser reason',result.aiDecision?.reason],['Adviser API tokens',result.aiDecision?.usage?.totalTokens]];
+      const pairs=[['Executed',result.executed],['Archive',result.archiveId],['Downloaded bytes',result.downloadedBytes],['Records',result.archived??result.recordsArchived],['Pruned',result.pruned??result.recordsPruned],['Kept',result.kept??result.recordsKept],['Matched',result.matched],['Status',result.status],['Message',result.message],['Reason',result.reason??result.stopped],['AI adviser',result.aiDecision?.source],['Adviser model',result.aiDecision?.model],['Adviser reason',result.aiDecision?.reason],['Adviser API tokens',result.aiDecision?.usage?.totalTokens],['Adaptive policy',result.policyDecision?.source],['Policy reason',result.policyDecision?.reason],['Policy observations',result.policyDecision?.observations],['Policy API tokens',result.policyDecision?.usage?.totalTokens]];
       for(const [k,v] of pairs)if(v!==undefined&&['string','number','boolean'].includes(typeof v))lines.push(k+': '+v);
       if(Array.isArray(result.guardStops))for(const g of result.guardStops.slice(0,8))lines.push('Guard: '+(g.reason??'denied'));
       if(Array.isArray(result.results))for(const r of result.results.slice(0,8))lines.push((r.id??r.model??'candidate')+': '+(r.status??'reported'));
@@ -492,6 +492,9 @@ export const automationPreferenceFields=Object.freeze([
  {key:'aiJudge',label:'Supplementary hosted judge (synthetic upload)',type:'bool',confirm:true},
  {key:'aiJudgeModel',label:'OpenAI judge model',type:'string'},
  {key:'aiJudgeCases',label:'Supplementary judge cases',type:'int',min:1,max:2},
+ {key:'policyMode',label:'Adaptive research policy',type:'enum',choices:['off','feedback','openai'],confirm:true,help:'Local feedback or explicit hosted advice using only bounded matching synthetic metrics; no changes to admission.'},
+ {key:'policyModel',label:'OpenAI policy model',type:'string'},
+ {key:'policyDailyCallLimit',label:'Daily policy API call cap (0 = unlimited)',type:'int',min:0,max:10000},
  {key:'researchMode',label:'Native configuration research',type:'enum',choices:['off','balanced'],help:'Explore bounded advertised native cache/flash/batch settings. SSD must be off.'},
  {key:'researchKnobs',label:'Research strategy',type:'enum',choices:['all','cache','flash','batch']},
  {key:'maxResearchConfigs',label:'Configurations per artifact',type:'int',min:1,max:6},

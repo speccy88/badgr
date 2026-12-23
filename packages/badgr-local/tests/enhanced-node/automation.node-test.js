@@ -308,3 +308,25 @@ test('actual flag parser accepts every native research and hosted opt-in prefere
  assert.equal(output.promotionMode,'heldout');assert.equal(output.promotionCases,12);assert.equal(output.promotionMinStrict,.8);assert.equal(output.promotionMinCorrectPerMinute,2);assert.equal(output.maxJobMinutes,15);
  assert.equal(output.aiResearch,true);assert.equal(output.aiModel,'gpt-6.2-sol');assert.equal(output.aiDailyCallLimit,0);assert.equal(output.aiJudge,true);assert.equal(output.aiJudgeModel,'gpt-6.3-astra');assert.equal(output.aiJudgeCases,2);
 }));
+
+test('adaptive hosted policy dispatches an allowed lane only, persists separate quota, and falls back to measured feedback',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,policyMode:'openai',policyDailyCallLimit:1,policyModel:'gpt-6.3-astra'}});
+ const data={a:Buffer.from('GGUF fixture A'),b:Buffer.from('GGUF fixture B'),c:Buffer.from('GGUF fixture C'),d:Buffer.from('GGUF fixture D')};
+ const variant=(id,params)=>({...model(id,data[id]),totalParameters:params});
+ const {deps,counters}=fixtureDeps(store,[variant('a',10),variant('b',100)]);
+ deps.download=async o=>{const file=join(o.destinationRoot,o.filename);const b=data[o.filename[0]];assert.equal(hash(b),o.sha256);writeFileSync(file,b,{flag:'wx'});return{output:file,downloadedBytes:b.length,reused:false};};
+ let calls=0;
+ deps.planPolicy=async o=>{
+  calls++;assert.equal(o.enabled,true);assert.equal(o.model,'gpt-6.3-astra');assert.equal(o.lanes.length,2);
+  assert.ok(o.lanes.every(l=>l.prevalidated&&l.available));
+  assert.ok(!JSON.stringify(o.summary).includes('fixture/'));
+  const lane=o.lanes.find(l=>l.id==='other-family');assert.ok(lane);
+  return{actions:[{laneId:lane.id,action:lane.action,rationale:'exploration-value'}],decision:{source:'openai-responses',reason:'validated-advisory-policy',model:o.model,usage:{totalTokens:42},observations:o.summary.observations.length}};
+ };
+ const fixedPreview=await runAutomation({home,store,deps,dryRun:true});assert.equal(calls,0);assert.equal(fixedPreview.candidates.find(c=>c.eligible).id,'b');
+ const r=await runAutomation({home,store,deps});assert.equal(r.results[0].id,'a');assert.equal(r.results[0].policyLane,'other-family');assert.equal(r.policyDecision.source,'openai-responses');assert.equal(r.policyDecision.usage.totalTokens,42);
+ assert.equal(getAutomationStatus({home,store}).policyDaily.calls,1);assert.equal(calls,1);
+ deps.discover=async()=>({variants:[variant('c',10),variant('d',100)],errors:[],incomplete:false});
+ const r2=await runAutomation({home,store,deps,force:true});assert.equal(r2.status,'completed');assert.equal(r2.policyDecision.source,'deterministic-feedback');assert.equal(r2.policyDecision.reason,'daily-policy-call-limit');assert.equal(r2.policyDecision.observations,1);assert.equal(calls,1);assert.equal(counters().executions,2);
+ assert.ok(getAutomationStatus({home,store}).archives[0].policyDecision);
+}));
