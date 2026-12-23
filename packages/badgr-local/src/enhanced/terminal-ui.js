@@ -493,7 +493,7 @@ export const automationPreferenceFields=Object.freeze([
  {key:'maxMemoryGiB',label:'Memory watchdog ceiling (GiB)',type:'number',min:.25,max:1024},
  {key:'ssdCachePath',label:'Existing static n-gram cache absolute path',type:'string'},
  {key:'maxSsdGiB',label:'Maximum SSD cache (GiB)',type:'number',min:.001,max:128},
- {key:'ssdMode',label:'SSD optimization',type:'enum',choices:['off','ngram-cache'],help:'Set cache path first. Explicitly opt in to reading a bounded static n-gram cache; no GPU spill.'},
+ {key:'ssdMode',label:'SSD optimization',type:'enum',choices:['off','ngram-cache','ngram-dynamic'],help:'Static: set cache path first. Dynamic: cold cache with owned capped disk file. Both require opt-in; no GPU spill.'},
  {key:'maxCandidates',label:'Max models per run',type:'int',min:1,max:10},
  {key:'query',label:'Optional model search',type:'string'},
  {key:'discoveryRepos',label:'Max catalog repositories per discovery',type:'int',min:1,max:100},

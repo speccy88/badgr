@@ -52,7 +52,7 @@ Automation preferences (automation-config):
   --fit-policy safe-fit|maximum-capacity --retention keep-all|delete-after-test|keep-best --runtime auto|llama.cpp-cpu|llama.cpp-cuda|llama.cpp-metal
   --binary PATH --model-root PATH (repeatable; absolute)
   --min-model-gib N --max-model-gib N --max-memory-gib N
-  --ssd-mode off|ngram-cache --max-ssd-gib N --ssd-cache-path ABSOLUTE_FILE --max-download-gib N --max-candidates N --max-run-minutes N
+  --ssd-mode off|ngram-cache|ngram-dynamic --max-ssd-gib N --ssd-cache-path ABSOLUTE_FILE --max-download-gib N --max-candidates N --max-run-minutes N
   --benchmark-mode agent|inference
   --query TEXT --context-tokens N --sandbox-image auto|IMAGE
   --discovery-repos N --discovery-pages N (bounded per refresh)
