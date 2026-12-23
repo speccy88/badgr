@@ -20,7 +20,8 @@ const HELP=`Usage: badgr enhance <command> [options]
   download-model --config FILE [--dry-run]  Explicit immutable HF GGUF download
   estimate --config FILE        Calculate an architecture-aware fit or context ladder
   simulate --config FILE        Compare hypothetical profiles and entered costs
-  engines [--binary PATH]       Show registered adapters and installed llama-server optimization capabilities
+  engines [--binary PATH] [--inventory-only] [--site-packages DIR]
+                               Read engine installation hints and dry-run optimization slate
   probe --config FILE           Check a local runtime without starting/downloading models
   perf --config FILE            Benchmark attached or explicitly configured local runtime
   native-bench --config FILE    Run an installed llama-bench binary (pp512/tg128)
@@ -75,7 +76,7 @@ Automation preferences (automation-config):
 
 Use Node.js 22.13+ for enhanced SQLite. Original 'badgr benchmark' stays unchanged.`;
 const automationOptions={'enabled':'enabled','interval-hours':'intervalHours','mode':'mode','retention':'retention','owned-cache-policy':'ownedCachePolicy','fit-policy':'fitPolicy','runtime':'runtime','binary':'binary','model-root':'modelRoots','min-model-gib':'minModelGiB','max-model-gib':'maxModelGiB','max-memory-gib':'maxMemoryGiB','ssd-mode':'ssdMode','max-ssd-gib':'maxSsdGiB','ssd-cache-path':'ssdCachePath','max-download-gib':'maxDownloadGiB','max-candidates':'maxCandidates','max-run-minutes':'maxRunMinutes','query':'query','context-tokens':'contextTokens','max-context-tokens':'maxContextTokens','sandbox-image':'sandboxImage','allow-downloads':'allowDownloads','local-only':'localOnly','allow-missing-temperature':'allowMissingTemperature','discovery-repos':'discoveryRepos','discovery-pages':'discoveryPages','benchmark-mode':'benchmarkMode','research-mode':'researchMode','research-knobs':'researchKnobs','max-research-configs':'maxResearchConfigs','promotion-mode':'promotionMode','promotion-protocol':'promotionProtocol','promotion-cases':'promotionCases','promotion-min-strict':'promotionMinStrict','promotion-min-correct-per-minute':'promotionMinCorrectPerMinute','max-job-minutes':'maxJobMinutes','ai-research':'aiResearch','ai-model':'aiModel','ai-daily-call-limit':'aiDailyCallLimit','ai-judge':'aiJudge','ai-judge-model':'aiJudgeModel','ai-judge-cases':'aiJudgeCases','policy-mode':'policyMode','policy-model':'policyModel','policy-daily-call-limit':'policyDailyCallLimit','max-pending-downloads':'maxPendingDownloads','stabilization-seconds':'stabilizationSeconds','stabilization-wait-seconds':'stabilizationWaitSeconds','delete-terminal-failures':'deleteTerminalFailures','staged-study':'stagedStudy','staged-study-hours':'stagedStudyHours','staged-study-minutes':'stagedStudyMinutes','domain-study':'domainStudy','domain-cases':'domainCases','domain-minutes':'domainMinutes','domain-tier':'domainTier','domain-resume':'domainResume','professional-cases':'professionalCases'};
-const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(Object.keys(automationOptions).filter(k=>k!=='model-root').map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true}};
+const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(Object.keys(automationOptions).filter(k=>k!=='model-root').map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true},'inventory-only':{type:'boolean'},'site-packages':{type:'string',multiple:true}};
 function configFile(f,maxBytes=4*1024*1024){
  if(!f)return {};
  const stat=fs.statSync(f);if(!stat.isFile()||stat.size>maxBytes)throw new Error('JSON file exceeds size limit');
@@ -108,9 +109,11 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   if(command==='engines'){
    const {engineRegistry,installedEngineCapabilities}=await import('./engine-profile.js');
    const {inspectExecutable}=await import('./runtime.js');
+   const {inventoryEngineInstallations,engineResearchMatrix}=await import('./engine-inventory.js');
+   const inventory=await inventoryEngineInstallations({sitePackages:o['site-packages']??[]});
    const registry=engineRegistry(),binary=o.binary??'llama-server';let installed=null,error=null;
-   try{const {detectHardware}=await import('./hardware.js');const hardware=await detectHardware({llamaBinary:binary});installed=installedEngineCapabilities({id:'llama.cpp',...registry.registered['llama.cpp'],version:hardware.runtimes?.['llama.cpp']?.version??null},await inspectExecutable(binary));}catch(e){error=e.message;}
-   print({registry,installed,probeError:error,notice:'Only compatible owned llama-server variants are supported by guarded automation; other adapters are not assumed safe.'});return 0;
+   if(!o['inventory-only'])try{const {detectHardware}=await import('./hardware.js');const hardware=await detectHardware({llamaBinary:binary});installed=installedEngineCapabilities({id:'llama.cpp',...registry.registered['llama.cpp'],version:hardware.runtimes?.['llama.cpp']?.version??null},await inspectExecutable(binary));}catch(e){error=e.message;}
+   print({registry,installed,probeError:error,inventory,researchMatrix:engineResearchMatrix(installed),notice:'Only compatible owned llama-server variants are supported by guarded automation; other adapters are not assumed safe.'});return 0;
   }
   if(command==='recover-lock'){print({removed:recoverLock(dir)});return 0;}
   if(command==='schedule'){if(!o['dry-run'])throw new Error('Schedule instructions require --dry-run. The CLI does not install permanent schedules.');print(scheduleGuide(c));return 0;}

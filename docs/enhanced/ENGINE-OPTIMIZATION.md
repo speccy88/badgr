@@ -45,3 +45,26 @@ The engine registry permits registered managed llama.cpp and MLX-LM adapters, ex
 ## Validation boundary
 
 Unit tests cover unknown engine/flag refusal, static file SHA and bounded staging, hard local file-size cap using a real synthetic subprocess, stage locking/cleanup, and synthetic HTTP process readiness with full/partial CUDA and host-KV evidence. These tests do not establish GPU performance, real n-gram acceptance rate, model-specific correctness or speed improvements. Actual native engine tests on qualified hardware remain necessary.
+
+## Read-only engine inventory and comparison slate
+
+Run `badgr enhance engines --inventory-only` on each machine before deciding which native adapter to investigate. This mode reads only the fixed executable names in at most 64 unique absolute PATH directories. It never executes any engine, contacts a running endpoint, downloads a model, opens a benchmark database, imports a package or changes settings. A PATH hit is only a name/executable hint (particularly ambiguous names such as `splash` and `sushi`); it cannot prove the vendor, version, model support or that the program runs. A missing hint means **not observed**, not necessarily absent.
+
+To inspect package metadata within an existing virtual environment, optionally supply one or more explicit absolute package directories, for example:
+
+```bash
+badgr enhance engines --inventory-only --site-packages /path/to/venv/lib/python3.12/site-packages
+```
+
+At most four roots, 4,096 directory entries per root and 64 KiB per matching regular METADATA file are examined. Only fixed known distribution names with matching declared version and directory name are considered; symlink metadata files are refused. Different versions produce an ambiguous version, not an arbitrary selected one. No interpreter is started and no Python code is imported. The output contains package names and versions, counts and evidence classes, not local file paths or metadata contents. Local PATH/package metadata can be spoofed, so this is not integrity verification. Truncated/unreadable scans are marked. Without explicit roots, Python installations outside PATH may be invisible.
+
+The original `badgr enhance engines --binary /path/to/trusted/llama-server` still performs the existing local version/help/device capability probe; use only a trusted installed executable. `--inventory-only` suppresses that execution even if a binary is supplied. The returned finite `researchMatrix` separates managed configurations requiring ordinary admission, advertised options requiring validation, and unavailable/policy-blocked profiles. Every entry explicitly has `launchAuthorized:false` and `fitVerified:false`. It does not feed automation ranking, select a model or change resource policies.
+
+### Current primary-source check (2026-12-23)
+
+- [Splash](https://github.com/IncoAI/splash) documents an M3-or-newer Apple requirement for its desktop release and model-specific target/draft combinations. Its normal serving example can download both artifacts. Consequently, do not try its normal launch as a capability test; neither an M2 nor a CUDA machine should be assumed compatible. A future M5-class Apple test needs both exact artifacts, native supported architecture verification and separate aggregate memory accounting.
+- [Sushi](https://github.com/beamivalice/sushi) documents Apple GPU resident and explicitly streamed STQ packs, model-specific MTP/DSpark modes, and SSD-resident model tables distinct from prompt caches. Its suggested larger wire limits are system-level changes and are not part of Badgr's strict bounded workflow. Its own speed/KLD/agent scores are vendor-provided measurements, not interchangeable with Badgr's tasks.
+- [Colibri](https://github.com/JustVugg/colibri) documents the `coli` launcher, including planning and diagnostic subcommands, alongside CUDA/Vulkan execution with GPU/RAM/storage tiers. A separate future opt-in tiered-memory policy is required before even considering native execution. A PATH hit for `coli` does not admit the engine; no planner/import/serve command is invoked here.
+- [MLX-LM server](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/SERVER.md) documents draft-model selection and token proposal count. These are not exposed by the existing Badgr managed admission contract. A draft must be preinstalled and independently pinned; both models, both caches and runtime buffers count against the unified-memory limit.
+
+A fair future comparison would keep the exact same verified model artifact, prompt/tokenizer/template and evaluation seeds where supported, first comparing uncached baselines, then paired cold/warm cache or draft variants. Different quantization formats are separate artifact identities, not equivalent model weights simply because their family names match. Record native prefill/decode and end-to-end timings, actual prompt lengths, strict task/tool success, peak host/device memory, disk high-water mark, cache hit evidence, draft acceptance if the engine exposes it, and verified cleanup. Neither speculative decoding nor an SSD table is automatically an intelligence improvement. Unsupported protocol/tool calls and uncertain residency remain unverified. No engine is installed, launched, or benchmarked by this inventory.
