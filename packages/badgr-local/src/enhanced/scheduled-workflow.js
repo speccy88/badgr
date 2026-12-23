@@ -1,3 +1,5 @@
+import {finalizeCoverageBatch} from './coverage-finalization.js';
+import {collectCoverageIdentity,runCoverageBatch,recoverCoverage,COVERAGE_PROTOCOL} from './coverage-resume.js';
 import {runProfessionalStudy,selectProfessionalCases,PROFESSIONAL_PROTOCOL} from './professional-work.js';
 import {runDomainStudy,summarizeDomainScorecard,selectDomainCases,DOMAIN_PROTOCOL} from './domain-scorecard.js';
 import {exactStat,metadataIdentity,sameMetadata,normalWindowsPath} from './file-identity.js';
@@ -55,7 +57,7 @@ function candidate(c){
  if(c.backend.kind==='llama.cpp-cpu'&&options.config.gpuLayers!==undefined&&options.config.gpuLayers!==0)throw Error('CPU run must not offload to GPU');
  const sha256=c.sha256.toLowerCase(),artifactId='sha256:'+sha256;
  const key=artifactId+':'+stableHash({kind:options.kind,binary:options.binary,config:options.config,engineProfile:options.engineProfile??null,optimization:options.optimization??null}).slice(0,32);
- return {id:c.id,key,artifactId,sha256,modelPath:c.modelPath,modelName:c.modelName,backend:options};
+ return {id:c.id,key,artifactId,sha256,revision:/^[a-f0-9]{40}$/.test(c.revision??'')?c.revision:null,modelPath:c.modelPath,modelName:c.modelName,backend:options};
 }
 function studySettings(value,contextTokens){
  if(value===undefined)return null;
@@ -96,7 +98,7 @@ function settings(config){
   minQuickCorrectPerMinute:number(p.minQuickCorrectPerMinute,1,0,10000,'minQuickCorrectPerMinute'),
   maxStandardCases:integer(p.maxStandardCases,12,1,48,'maxStandardCases'),
   minRemainingMs:integer(p.minRemainingMs,60000,1000,3600000,'minRemainingMs'),
-  domainStudy:d.enabled===true,domainTier,domainCases,domainMaxMs:integer(d.maxDurationMs,1800000,60000,3600000,"domainStudy.maxDurationMs"),
+  domainStudy:d.enabled===true,domainResume:d.resume===true,domainTier,domainCases,domainMaxMs:integer(d.maxDurationMs,1800000,60000,3600000,"domainStudy.maxDurationMs"),
   aiJudge:j.enabled===true,aiJudgeModel:j.model??'gpt-6.3-astra',aiJudgeCases:integer(j.cases,1,1,2,'aiJudgeCases'),
  };
 }
@@ -241,7 +243,7 @@ function normalizedPlan(plan,candidates){
  * is an owned private runtime and raw result records remain in the configured private store. */
 export async function runScheduledWorkflow({config={},home,store,signal,dryRun=true,
  backendFactory=createBackend,suite=runSuite,perf=benchmarkBackend,preflight=preflightDefault,thermal=thermalDefault,
- sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer,stabilize=waitForStableResources,contextRunner}={}){
+ sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer,stabilize=waitForStableResources,contextRunner,coverageIdentity=collectCoverageIdentity,coverageFinalizer=finalizeCoverageBatch}={}){
  if(!home||typeof home!=='string')throw Error('Private home required');
  // Preserve original preview interface (no backend mutation and no model access).
  if(dryRun&&config.plan&&(!config.candidates||config.candidates.length===0))return runScheduled({plan:config.plan,profile:config.profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
@@ -255,6 +257,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   }
  }
  const mode=config.benchmarkMode??'agent';if(!['agent','inference'].includes(mode))throw Error('Invalid benchmark mode');
+ if(config.coverageOnly===true&&(!s.domainStudy||!s.domainResume||mode!=='agent'||s.study))throw Error('Coverage-only reuse requires opt-in exact agent coverage');
  if(s.study?.kind==='sampling'&&mode!=='agent')throw Error('Taguchi sampling study requires the agent quality workload');
  const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:s.study?.workload??(mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null};
  if(dryRun)return runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
@@ -353,6 +356,19 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     reportIds.push(record('plan',{kind:'scheduled-study',runId,studyIdentity:s.study.identity,workload:s.study.workload,repetitions:s.study.seeds.length,matched:completed,strictSuccessRate:summary.strictSuccessRate,correctTasksPerMinute:summary.correctTasksPerMinute,report:{profileConfig,summary,pairedCases}}));
     return {completed};
    }
+   if(config.coverageOnly===true){
+    stage='coverage-only';
+    const domainProtocol=s.domainTier==='professional'?PROFESSIONAL_PROTOCOL:DOMAIN_PROTOCOL,domainBudget={...budget,maxTokens:Math.max(budget.maxTokens,768)};
+    const identity=await coverageIdentity({protocol:domainProtocol,candidate:c,hardware:p.hardware,launchConfig,load,backend,sandbox:p.sandbox,budget:domainBudget,adapter,home,signal:watchdog.signal});
+    const history=recoverCoverage({store,identity});
+    if(!history.known.size)throw Error('Coverage-only reuse requires earlier verified exact-cohort observations');
+    const remaining=Math.floor(Math.min(s.domainMaxMs,maxRunMs-(now()-start)-15000));
+    if(history.known.size<history.cases.length&&remaining<30000)throw Error('Coverage-only reuse has insufficient remaining time');
+    const coverage=await runCoverageBatch({identity,store,adapter,sandbox:p.sandbox,batchCap:s.domainCases,maxStudyMs:Math.max(1000,remaining),signal:watchdog.signal,record,suite});
+    reportIds.push(record('plan',coverage));
+    completed=!watchdog.signal.aborted;
+    return {completed};
+   }
    stage='performance';
    const maxOutput=Math.min(s.maxTokens,128);
    const perfResult=await perf(backend,{...(mode==='inference'?{prompts:INFERENCE_PROMPTS}:{}),load:false,unload:false,repetitions:1,warmups:mode==='inference'?1:0,maxTokens:maxOutput,timeoutMs:s.requestTimeoutMs,seed:s.seed,signal:watchdog.signal,requestSettings:samplingRequest(s.sampling),
@@ -397,19 +413,28 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(s.domainStudy&&promotion!=='incomplete'&&!watchdog.signal.aborted){
     const remaining=Math.floor(Math.min(s.domainMaxMs,maxRunMs-(now()-start)-15000));
     if(!eligible(quick,'quick',quickCases.length,s))domainPromotion='quick-screening-threshold-not-met';
-    else if(remaining<s.domainCases*30000)domainPromotion='insufficient-time-budget';
+    else if(remaining<(s.domainResume?30000:s.domainCases*30000))domainPromotion='insufficient-time-budget';
     else{
      stage=professional?'professional-scorecard':'domain-scorecard';
      const agentRunId=randomUUID(),domainBudget={...budget,maxTokens:Math.max(budget.maxTokens,768)};
      try{
+      if(s.domainResume){
+       stage='coverage-resume';
+       const identity=await coverageIdentity({protocol:domainProtocol,candidate:c,hardware:p.hardware,launchConfig,load,backend,sandbox:p.sandbox,budget:domainBudget,adapter,home,signal:watchdog.signal});
+       const coverageRemaining=Math.floor(Math.min(remaining,maxRunMs-(now()-start)-15000));
+       const coverage=await runCoverageBatch({identity,store,adapter,sandbox:p.sandbox,batchCap:s.domainCases,maxStudyMs:coverageRemaining,signal:watchdog.signal,record,suite});
+       reportIds.push(record('plan',coverage));
+       domainPromotion=coverage.status==='complete'?'completed':coverage.coverageReport.measured?'partial':'not-measured';
+      }else{
       const result=await (professional?runProfessionalStudy:runDomainStudy)({adapter,sandbox:p.sandbox,signal:watchdog.signal,budget:domainBudget,maxCases:s.domainCases,maxStudyMs:remaining,suite,onResult:trial=>record('agent',{kind:'trial',runId:agentRunId,level:domainProtocol,trial})});
       const {results,...rest}=result,scorecard=professional?rest.professionalScorecard:rest.domainScorecard;
       reportIds.push(record('agent',{...rest,kind:'run',runId:agentRunId,runtimeKind:c.backend.kind,profileConfig:{...profileConfig,budget:domainBudget,seed:scorecard.seed},requestedCases:s.domainCases,completedCases:results?.length??0,caseIds:(professional?selectProfessionalCases:selectDomainCases)(s.domainCases).map(x=>x.id)}));
       domainPromotion=scorecard.complete?'completed':scorecard.rows.some(r=>r.measured>0)?'partial':'not-measured';
-     }catch{domainPromotion='not-measured';}
+      }
+     }catch{domainPromotion=s.domainResume?'exact-coverage-unavailable':'not-measured';}
     }
    }
-   if(s.domainStudy)reportIds.push(record('plan',{kind:professional?'scheduled-professional-promotion':'scheduled-domain-promotion',runId,domainPromotion,requestedCases:s.domainCases,protocol:domainProtocol}));
+   if(s.domainStudy)reportIds.push(record('plan',{kind:s.domainResume?'scheduled-coverage-promotion':professional?'scheduled-professional-promotion':'scheduled-domain-promotion',runId,domainPromotion,requestedCases:s.domainCases,protocol:s.domainResume?COVERAGE_PROTOCOL:domainProtocol}));
    if(s.aiJudge&&promotion!=='incomplete'&&!watchdog.signal.aborted){
     const threshold=eligible(quick,'quick',quickCases.length,s);
     const cases=buildOpenEndedCases().slice(0,s.aiJudgeCases);
@@ -458,6 +483,14 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(signal.aborted||watchdog?.signal.aborted)completed=false;
    const memorySafety=watchdog?.report(cleanup)??null;
    const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence,stabilization:stabilization?.report??null,resourceDeferral});
+   // Link finalization only after the original immutable lifecycle and confirmed cleanup exist.
+   for(const batchId of reportIds.filter(id=>store.get(id)?.payload.kind==='coverage-batch')){
+    try{
+     const finalized=await coverageFinalizer({store,batchId,lifecycleId:recordId,signal});
+     if(finalized)record('plan',finalized);
+     else record('plan',{kind:'coverage-finalization-unavailable',batchId,lifecycleId:recordId,reason:'source-or-guard-proof-unavailable'});
+    }catch{record('plan',{kind:'coverage-finalization-unavailable',batchId,lifecycleId:recordId,reason:'chain-proof-unavailable'});}
+   }
    // Abort and early-return branches still preserve a lifecycle record in finally.
    return {completed,recordId};
   }

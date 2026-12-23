@@ -199,3 +199,75 @@ The UI selector includes both protocol rosters without merging scores. Complete
 professional comparisons require the distinct protocol, identical complete row
 fingerprint and exact runner commit. Partial, absent or mixed results remain
 informational. Existing contribution and domain fingerprints are unchanged.
+
+### Cumulative coverage resume: finalized cohort publication
+
+`coverage-resume-v1` is a different observation scope: it accumulates distinct
+cases across independently guarded loads in one private exact cohort. A single
+lifecycle contribution cannot represent that cohort's peak memory, case coverage,
+or execution provenance. The converter refuses unfinalized coverage histories rather than relabeling them
+as one-run contributions. Finalized histories now use the distinct
+`completed-guarded-coverage-cohort` evidence scope and one aggregate
+`coverage-resume-v1` result. Existing basic/professional reports and IDs remain
+untouched.
+
+`verifyPrivateCoverageArchive(records,{runId,revision,artifactSha256})` in
+`coverage-audit.mjs` is an offline, private-only audit. It rechecks the exact
+trusted coverage runner source hashes, chronology, missing-case prefix, per-batch
+trial references, independently reconstructed cumulative scorecard, all accepted
+lifecycle cleanup and pressure checks, immutable artifact/revision, and consistent
+recorded memory bounds. It calculates cohort maximum peak, minimum available
+memory, and summed sample count; it refuses failed/incomplete lifecycle histories
+rather than estimating. A private audit without finalization explicitly sets `publishable:false`.
+Publication invokes `requireFinalized:true` and additionally checks the exact
+trusted Git closure and post-cleanup immutable finalization chain.
+No private cohort ID, instance digest, manifest, raw arguments, case/trial IDs,
+paths, or detailed traces are returned. This is not an independent attestation
+that a contributor's private history is authentic or complete.
+
+The finalized publication contract implements these requirements; earlier
+archives without the required source/finalization records remain ineligible:
+
+1. The runner must independently identify its actual clean, immutable source
+   revision (or trusted signed packaged-source manifest), not accept a user-entered
+   commit. Capture the revision and content hashes of the full evaluator/runtime/
+   scoring/fixture dependency closure, including lockfiles and runtime guard code,
+   on every accepted lifecycle. Verify those hashes against trusted repository
+   blobs before allowing publication. The earlier seven-file fingerprint alone is not accepted. The converter
+   checks the archived actual clean commit against the trusted Git ancestry,
+   enumerates the full tracked closure tree, verifies blob and SHA-256 hashes,
+   and requires current trusted evaluator bytes to match before replay.
+2. Persist an append-only batch finalization record after confirmed unload, with
+   exact enclosing guarded lifecycle identity and immutable record digest, manifest
+   fingerprint, previous accepted batch digest, ordered unique trial record
+   digests, counts of attempted/measured/missing cases, and explicit rejected
+   histories. The pre-persisted report excludes its own batch ID; the converter reconciles
+   just that self-reference and verifies post-cleanup record digests, sequence,
+   prior references, exact counts, and independent chronological replay. Missing
+   records, forks, duplicate cases and rejected/failed histories fail closed.
+3. Each accepted lifecycle must retain independently measured peak memory,
+   measurement scope, ceiling, host/GPU reserve and minimum available memory,
+   sampling evidence, residency, cleanup and no breach/swap/kill. Verify all
+   accepted batches use the exact same model, immutable artifact/revision, actual
+   runtime/executable/library/launch configuration, hardware, sandbox, workload,
+   sampling and runner revision. Never substitute the last lifecycle peak for the
+   cohort's observed maximum, or merge incompatible measurement scopes.
+4. Use a distinct public evidence and protocol schema (`completed-guarded-
+   coverage-cohort`, not `completed-guarded-lifecycle`), with only normalized
+   public model/hardware/runtime fields, measured/expected/complete, accepted
+   batch count, aggregate scores, public protocol fingerprint and cohort-wide
+   memory (maximum observed peak, consistent ceiling, minimum available memory,
+   verified sampling). Do not export any private instance identifier, cohort
+   digest derived from it, private manifest, raw arguments, archive IDs or
+   individual results. Preserve original one-run contribution IDs.
+5. Rank cumulative rows only when every expected cohort case is measured, all
+   accepted lifecycles are independently verified, and protocol/source and
+   execution conditions match the comparison scope. Partial values may be shown
+   with explicit denominator and status, never promoted to complete. Functional
+   aggregate is null (not measured by the cumulative public contract). Keep basic,
+   professional and cumulative scope filters separate.
+
+For reproducible conversion, check out the exact archived runner source revision
+from trusted Git history; an unrelated newer working tree is not a substitute
+for its evaluator bytes. Verification is intentionally conservative and does not
+prove a contributor's claimed private measurements independently of their archive.

@@ -104,3 +104,8 @@ test('professional accounting, tabular and bilingual domain columns keep separat
  change(m,'domain-protocol',opts[0].value);assert.equal(m.results.children.length,1);assert.match(m['match-note'].textContent,/Exact matched complete domain protocol/);
  change(m,'domain','python_coding');assert.equal(m['domain-protocol'].children.filter(o=>o.value).length,1);assert.ok(m['domain-protocol'].children[1].value.startsWith('domain-scorecard-v1@'));
 });
+
+test('cumulative scope is separate, cohort-wide peak labeled, partial cumulative rows cannot rank',async()=>{
+ const make=(n)=>{const r=summarizeGuardedArchive(domainFixture({cap:27,completed:n}),args),d=r.results.find(x=>x.protocol.suite==='domain-scorecard-v1'),card=d.domainScorecard;delete d.domainScorecard;d.protocol.suite='coverage-resume-v1';d.metrics.functionalSuccesses=null;d.coverageScorecard={protocol:'coverage-resume-v1',fixtureProtocol:'domain-scorecard-v1',batches:n===27?3:1,expected:27,measured:n,complete:n===27,scorecard:card};r.provenance.evidence='completed-guarded-coverage-cohort';r.results=[d];return valid(r)};
+ const m=await ui([make(27),make(9),summarizeGuardedArchive(domainFixture(),args)]);assert.equal(m.results.children.length,3);assert.ok(m.results.children.some(r=>text(r).includes('Cohort maximum')));change(m,'domain','python_coding');const opts=m['domain-protocol'].children.filter(o=>o.value.startsWith('coverage-resume-v1@'));assert.equal(opts.length,1);change(m,'domain-protocol',opts[0].value);assert.equal(m.results.children.length,1);assert.match(text(m.results.children[0]),/3 finalized batches/);assert.match(m['match-note'].textContent,/Exact matched complete/);
+});
