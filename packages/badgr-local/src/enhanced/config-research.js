@@ -130,8 +130,8 @@ export function selectConfiguration({configurations,baseScope,artifactSha,settin
  * future backoff, prelaunch deferral, and the bounded global-swap retry remain
  * pending. A terminal failure needs archived owned-child cleanup evidence. */
 export function assessTerminalResearchGroup({configurations,planVerified,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,now=Date.now(),allowTerminalFailures=false,ownedDescriptor=null}={}){
- const rows=[],proofs=[],failureEvidence=[];
- const output=(terminal,reason)=>({terminal,reason,configurations:rows,guardedCompleted:proofs.length,archiveIds:[...proofs,...failureEvidence.map(x=>x.archiveId)],failureEvidence});
+ const rows=[],proofs=[],failureEvidence=[],supersededTransfers=[];
+ const output=(terminal,reason)=>({terminal,reason,configurations:rows,guardedCompleted:proofs.length,archiveIds:[...proofs,...failureEvidence.map(x=>x.archiveId),...supersededTransfers.flatMap(x=>[x.partialCycleId,x.resumedCycleId].filter(Boolean))],failureEvidence,supersededTransfers});
  if(!planVerified||!Array.isArray(configurations)||!configurations.length||!HASH.test(artifactSha??'')||settings?.researchMode!=='balanced'||!store?.findCompletedAutomation||!store?.findLatestScheduledAutomation||!store?.listScheduledAutomation)return output(false,'configuration-plan-or-archive-unverified');
  const sameArtifact=Object.values(attempts).filter(a=>a.sha256===artifactSha);
  if(sameArtifact.some(a=>['running','acquiring'].includes(a.status)))return output(false,'owned-artifact-job-active');
@@ -146,7 +146,41 @@ export function assessTerminalResearchGroup({configurations,planVerified,baseSco
   // A previously interrupted transfer is not a failed runtime. The exact
   // complete owned descriptor supersedes it; deletion will still rehash
   // the owned file and require exact inode identity before unlink.
-  return a.status==='failed'&&a.sha256===artifactSha&&a.partialPreserved===true&&exactDescriptor(a.pendingVariant,ownedDescriptor)&&store.listScheduledAutomation(key).length===0;
+  if(a.status!=='failed'||a.sha256!==artifactSha||store.listScheduledAutomation(key).length!==0)return false;
+  if(a.partialPreserved===true&&exactDescriptor(a.pendingVariant,ownedDescriptor))return true;
+  // Legacy v1 state persisted only the failed transfer reason and base-scope
+  // key, not its partial descriptor. Recover only an exact joined two-cycle
+  // proof; do not interpret a generic missing lifecycle as successful cleanup.
+  if(key!==researchArtifactKey(baseScope,artifactSha)||a.scope!==baseScope||a.configuration!=null||a.archiveIds!=null||a.partialPreserved!=null||a.pendingVariant!=null||a.resourceDeferred!=null||a.reason!=='Download cancelled or timed out'||!ownedDescriptor||ownedDescriptor.private||ownedDescriptor.gated||!(/^[a-f0-9]{40,64}$/i.test(ownedDescriptor.revision??''))||ownedDescriptor.files?.length!==1||ownedDescriptor.files[0].sizeBytes!==ownedDescriptor.weightBytes||!store.list||!store.get)return false;
+  const ended=Date.parse(a.finishedAt),due=Date.parse(a.retryAt);
+  if(!Number.isFinite(ended)||!Number.isFinite(due)||now<due||!Number.isSafeInteger(ownedDescriptor.weightBytes)||ownedDescriptor.weightBytes<=0||typeof a.id!=='string')return false;
+  const existing=supersededTransfers.find(x=>x.attemptKey===key);
+  if(existing)return true;
+  const cycles=store.list({kind:'plan',payloadKind:'automation-cycle',limit:1000});
+  const catalogMatches=cycle=>{
+   const catalog=typeof cycle.catalogId==='string'?store.get(cycle.catalogId):null;
+   return catalog?.kind==='catalog'&&catalog.payload?.automationCatalog===true&&Array.isArray(catalog.payload.variants)&&catalog.payload.variants.some(v=>v.id===a.id&&!v.private&&!v.gated&&v.files?.[0]?.sizeBytes===ownedDescriptor.weightBytes&&exactDescriptor(v,ownedDescriptor));
+  };
+  for(const old of cycles){
+   const cycle=old.payload,finish=Date.parse(cycle?.finishedAt),start=Date.parse(cycle?.startedAt);
+   if(cycle.runtime!==runtime||cycle.benchmarkMode!==settings.benchmarkMode||!Number.isFinite(finish)||!Number.isFinite(start)||start>ended||finish<ended||finish-ended>60000||!catalogMatches(cycle)||!Array.isArray(cycle.results))continue;
+   const r=cycle.results.find(r=>r.id===a.id&&r.status==='failed'&&r.reason===a.reason&&r.partialPreserved===true&&r.configuration==null&&r.archiveIds==null&&(r.sha256==null||r.sha256===artifactSha)&&r.resumedBytes===0&&Number.isSafeInteger(r.downloadedBytes)&&r.downloadedBytes>0&&r.downloadedBytes<ownedDescriptor.weightBytes);
+   if(!r)continue;
+   for(const newer of cycles){
+    const n=newer.payload,nStart=Date.parse(n?.startedAt),nEnd=Date.parse(n?.finishedAt);
+    if(n.runtime!==runtime||n.benchmarkMode!==settings.benchmarkMode||!Number.isFinite(nStart)||!Number.isFinite(nEnd)||nStart<finish||nEnd<nStart||!Array.isArray(n.results))continue;
+    for(const resumed of n.results){
+     if(resumed.id!==a.id||!['failed','completed'].includes(resumed.status)||resumed.resumedBytes!==r.downloadedBytes||!Number.isSafeInteger(resumed.downloadedBytes)||resumed.downloadedBytes<=0||resumed.resumedBytes+resumed.downloadedBytes!==ownedDescriptor.weightBytes||resumed.acquisition?.allowed!==true||resumed.acquisition.transferBytes!==resumed.downloadedBytes||resumed.workloadScope!==baseScope||!resumed.configuration?.id||!Array.isArray(resumed.archiveIds)||!resumed.archiveIds.length||(resumed.sha256!=null&&resumed.sha256!==artifactSha))continue;
+     const lifecycle=store.get(resumed.archiveIds[0]),p=lifecycle?.payload,identity=p?.automationIdentity,attempt=attempts[identity];
+     if(lifecycle?.kind!=='plan'||p?.kind!=='scheduled-result'||identity===key||attempt?.sha256!==artifactSha||attempt.workloadScope!==baseScope||attempt.configuration?.id!==resumed.configuration.id||!attempt.archiveIds?.includes(lifecycle.id)||!['failed','completed'].includes(attempt.status)||!validArchive(lifecycle,identity,resumed.status==='completed'))continue;
+     const lifecycleAt=Date.parse(lifecycle.at);
+     if(!Number.isFinite(lifecycleAt)||lifecycleAt<nStart||lifecycleAt>nEnd)continue;
+     supersededTransfers.push({attemptKey:key,partialCycleId:old.id,resumedCycleId:newer.id,partialCatalogId:cycle.catalogId,resumedCatalogId:n.catalogId??null,resumedCatalogMatches:catalogMatches(n),verifiedLifecycleId:lifecycle.id,partialBytes:r.downloadedBytes,completedBytes:ownedDescriptor.weightBytes,reason:'legacy-base-scope-transfer-proven-superseded'});
+     return true;
+    }
+   }
+  }
+  return false;
  }
  const categories=new Set(['telemetry_unavailable','telemetry_stale','host_swap_pressure','host_swap','host_reserve','gpu_reserve','memory_ceiling','host_memory_ceiling','gpu_residency_unverified','host_memory_pressure','process_disappeared','process_identity_changed','ownership_unverified','ssd_telemetry_unavailable','ssd_cache_ceiling','ssd_identity_unverified']);
  const stages=new Set(['artifact-verification','memory-stabilization','memory-prelaunch','load','performance','quick','standard-heldout','inference-only']);

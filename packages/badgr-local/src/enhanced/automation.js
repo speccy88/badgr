@@ -377,10 +377,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       try{
        // Persist the exact archive-backed categorical decision first. This
        // record is an intent, not a claim that the file was actually deleted.
-       const decisionId=add(store,'plan',{kind:'owned-retention-decision',status:'verified-terminal-pending-unlink',artifactId:'sha256:'+sha,reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,noScore:report.guardedCompleted===0,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence});
+       const decisionId=add(store,'plan',{kind:'owned-retention-decision',status:'verified-terminal-pending-unlink',artifactId:'sha256:'+sha,reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,noScore:report.guardedCompleted===0,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,supersededTransfers:report.supersededTransfers});
        if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){
         entry.deletedAt=nowISO(now);entry.retentionReason=report.reason;entry.retentionArchiveIds=report.archiveIds;entry.retentionDecisionId=decisionId;removed++;
-        retentionReports.set(sha,{sha256:sha,status:'deleted',reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,decisionId});
+        retentionReports.set(sha,{sha256:sha,status:'deleted',reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,supersededTransfers:report.supersededTransfers,decisionId});
         save();
        }
       }catch(e){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'owned-identity-or-delete-unconfirmed'});failed=true;}

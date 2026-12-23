@@ -131,3 +131,16 @@ within the deterministic priority tiers but cannot override admission or
 acquisition progress. Manual selection remains available. The private cycle
 archive includes categorical observation IDs, sizes, scope and selected reason.
 No prompts, raw diagnostics or secrets are supplied to the ranking heuristic.
+
+Legacy transfer-only state reconciliation: an older base-scope attempt
+may lack a partial descriptor even though the private cycle archive recorded
+an interrupted exact immutable download. Only the old base-scope key,
+no scheduled lifecycle at that key, a matching timestamped old cycle and
+public pinned catalog descriptor, exact subsequent resumed and downloaded
+byte totals, and a linked later configuration lifecycle confirming the same
+artifact SHA and cleanup can prove that obsolete transfer superseded.
+Catalog rotation may omit the model from the later catalog; its restored
+candidate ID and independently verified complete artifact are required.
+The proof (cycle/catalog/lifecycle IDs and byte counts) is archived before
+normal exact owned-file checksum/inode verification and any deletion.
+Missing or ambiguous records retain the artifact. No state history is erased.
