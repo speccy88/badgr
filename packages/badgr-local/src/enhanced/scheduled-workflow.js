@@ -1,5 +1,6 @@
 import {runProfessionalStudy,selectProfessionalCases,PROFESSIONAL_PROTOCOL} from './professional-work.js';
 import {runDomainStudy,summarizeDomainScorecard,selectDomainCases,DOMAIN_PROTOCOL} from './domain-scorecard.js';
+import {exactStat,metadataIdentity,sameMetadata,normalWindowsPath} from './file-identity.js';
 import {waitForStableResources} from './resource-stabilization.js';
 import {buildOpenEndedCases,generateSyntheticAnswer,judgeSyntheticAnswer} from './ai-eval.js';
 import {normalizeSampling,samplingRequest} from './context-sampling-research.js';
@@ -99,21 +100,21 @@ function settings(config){
   aiJudge:j.enabled===true,aiJudgeModel:j.model??'gpt-6.3-astra',aiJudgeCases:integer(j.cases,1,1,2,'aiJudgeCases'),
  };
 }
-function inside(root,file){const r=path.relative(root,file);return r!==''&&!r.startsWith('..'+path.sep)&&r!=='..'&&!path.isAbsolute(r)}
+function inside(root,file){if(process.platform==='win32'){root=normalWindowsPath(root);file=normalWindowsPath(file);if(!root||!file)return false;}const r=path.relative(root,file);return r!==''&&!r.startsWith('..'+path.sep)&&r!=='..'&&!path.isAbsolute(r)}
 async function inspectFile(c,roots,limit){
  if(!Array.isArray(roots)||!roots.length||roots.length>100||roots.some(x=>typeof x!=='string'||!path.isAbsolute(x)))throw Error('Authorized local modelRoots are required');
  const actual=await fs.realpath(c.modelPath),allowed=await Promise.all(roots.map(x=>fs.realpath(x)));
  if(!allowed.some(r=>inside(r,actual)))throw Error('Artifact outside approved model roots');
- const stat=await fs.stat(actual);if(!stat.isFile()||stat.size<=0||stat.size>limit)throw Error('Artifact missing or outside size limit');
+ const stat=await exactStat(o=>fs.stat(actual,o));if(!stat.isFile()||stat.size<=0||stat.size>limit)throw Error('Artifact missing or outside size limit');
  const fd=await fs.open(actual,'r');
  try{const buf=Buffer.alloc(4),{bytesRead}=await fd.read(buf,0,4,0);if(bytesRead!==4||buf.toString('ascii')!=='GGUF')throw Error('GGUF magic missing')}finally{await fd.close()}
- return {actual,size:stat.size,mtimeMs:stat.mtimeMs,ino:stat.ino};
+ return {actual,...metadataIdentity(stat)};
 }
 async function verifyArtifact(info,c,signal){
  const hash=createHash('sha256');let size=0;
  for await(const chunk of createReadStream(info.actual,{signal,highWaterMark:1024*1024})){size+=chunk.length;hash.update(chunk);if(size>info.size)throw Error('Artifact changed during verification')}
- const stat=await fs.stat(info.actual);
- if(size!==info.size||stat.size!==info.size||stat.mtimeMs!==info.mtimeMs||stat.ino!==info.ino||hash.digest('hex')!==c.sha256)throw Error('Artifact immutable SHA/size/date verification failed');
+ const stat=await exactStat(o=>fs.stat(info.actual,o));
+ if(size!==info.size||!sameMetadata(stat,info)||hash.digest('hex')!==c.sha256)throw Error('Artifact immutable SHA/size/date verification failed');
 }
 async function linuxAc(){
  const base='/sys/class/power_supply';let names;
@@ -300,7 +301,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     guardStops.push({id,reason:failure,resourceDeferral});return {completed:false};
    }
    p.hardware=stabilization.confirmation?.hardware??p.hardware;
-   const fresh=await fs.stat(p.info.actual);if(fresh.size!==p.info.size||fresh.ino!==p.info.ino||fresh.mtimeMs!==p.info.mtimeMs)throw Error('Artifact metadata changed after checksum verification');
+   const fresh=await exactStat(o=>fs.stat(p.info.actual,o));if(!sameMetadata(fresh,p.info))throw Error('Artifact metadata changed after checksum verification');
    if(signal.aborted)return {completed:false};
    m=monitor(c,s,signal,thermal);
    const launchConfig={...c.backend.config,contextTokens:s.contextTokens,...(s.fitPolicy==='maximum-capacity'?{gpuLayers:c.backend.kind==='llama.cpp-cpu'?0:10000,microbatchSize:c.backend.config.microbatchSize??512,cacheTypeK:c.backend.config.cacheTypeK??'f16',cacheTypeV:c.backend.config.cacheTypeV??'f16'}:{})};

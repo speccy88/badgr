@@ -1,4 +1,5 @@
 import {stagedEnabled,queueIdentity,stagedQueue,protectsArtifact,enqueuePromotion,finishPromotion,nextStageCell,reserveStageCell,settleStageCell} from './staged-study.js';
+import {exactStat,metadataIdentity,sameMetadata,canonicalPathEqual,normalWindowsPath} from './file-identity.js';
 import {hostLoadEvidence,applyHostLoadRanking,preserveHostLoadOrder} from './host-load-ranking.js';
 import {inspectResumableHeader,revalidateResumableHeaderSource,inspectResumablePrefixBytes,inspectOwnedGgufHeader,revalidateOwnedGgufHeaderSource} from './resumable-header.js';
 import {pendingAcquisitions,prioritizeAcquisitions,acquisitionCheck,acquisitionSummary} from './acquisition-policy.js';
@@ -74,9 +75,12 @@ function runtimeFor(h,p){
  if(p.runtime!=='auto')return eligible.includes(p.runtime)?p.runtime:null;
  return ['llama.cpp-cuda','llama.cpp-metal','llama.cpp-cpu'].find(r=>eligible.includes(r))??null;
 }
-function rootsFor(p,home){
+async function rootsFor(p,home){
  const recommended=[...p.modelRoots,path.join(os.homedir(),'models'),path.join(os.homedir(),'.cache','huggingface','hub'),path.join(os.homedir(),'.badgr-local','models'),path.join(home,'managed-models')];
- return [...new Set(recommended.flatMap(x=>{try{const r=fs.realpathSync(x);return fs.statSync(r).isDirectory()?[r]:[];}catch{return []}}))];
+ // Use the same native realpath implementation as the selected file, not
+ // the legacy synchronous JS path resolver (Windows volume prefixes differ).
+ const valid=await Promise.all(recommended.map(async x=>{try{const r=await fsp.realpath(x);return (await fsp.stat(r)).isDirectory()?r:null;}catch{return null;}}));
+ return [...new Set(valid.filter(Boolean))];
 }
 function add(store,kind,payload){const row=envelope(kind,redact(payload));store.add(row);return row.id;}
 const artifactKey=(scope,sha)=>stableHash({scope,sha:sha.toLowerCase()});
@@ -164,7 +168,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
     searchLanes:plan.selected,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,
     // Bound all range reads to at most 128 MiB across repo detail requests. Larger tokenizer
     // tables may still be incomplete; don't relax complete metadata/launch guards.
-    maxHeaderBytes:Math.min(8*2**20,Math.floor(128*2**20/(2*settings.discoveryRepos))),headerTargetBytes,headerCeilingBytes,localRoots:rootsFor(settings,home),maxFiles:2000,signal});
+    maxHeaderBytes:Math.min(8*2**20,Math.floor(128*2**20/(2*settings.discoveryRepos))),headerTargetBytes,headerCeilingBytes,localRoots:await rootsFor(settings,home),maxFiles:2000,signal});
   const pagination=data.sources?.find(x=>x.source==='huggingface')?.pagination??data.pagination??[];
   data.exploration=settings.localOnly?prior:advanceExploration(plan,{pagination});
   if(persist){add(store,'hardware',h);catalogId=add(store,'catalog',{...data,automationCatalog:true});}else catalogId=null;row={id:catalogId,payload:data};
@@ -288,28 +292,28 @@ async function exactOwnedArtifact(v,own,managed){
  if(!own||own.deletedAt||v.source!=='huggingface'||v.gated===true||v.private===true||v.files?.length!==1||own.sha256!==v.files[0]?.sha256||own.size!==v.weightBytes)return false;
  try{
   const expected=await downloadHfGguf({repo:v.repo,revision:v.revision,filename:v.files[0].path,sizeBytes:v.weightBytes,sha256:v.files[0].sha256,destinationRoot:managed,maxDownloadBytes:v.weightBytes,minDiskBytes:0,resume:true,dryRun:true});
-  const st=await fsp.lstat(own.file);
-  return st.isFile()&&!st.isSymbolicLink()&&st.ino===own.ino&&st.dev===own.dev&&st.size===own.size&&st.mtimeMs===own.mtimeMs&&await fsp.realpath(own.file)===expected.output&&within(await fsp.realpath(managed),expected.output);
+  const st=await exactStat(o=>fsp.lstat(own.file,o));
+  return st.isFile()&&!st.isSymbolicLink()&&sameMetadata(st,own)&&canonicalPathEqual(await fsp.realpath(own.file),expected.output)&&within(await fsp.realpath(managed),expected.output);
  }catch{return false;}
 }
 async function resumePrefixBytes(candidate,managed){return inspectResumablePrefixBytes(candidate.variant,managed);}
 async function hasResumePrefix(candidate,managed){return (await resumePrefixBytes(candidate,managed))>0;}
 async function fingerprint(file,signal){
- const st=await fsp.lstat(file);if(!st.isFile()||st.isSymbolicLink())throw Error('Model is not a regular local file');
+ const st=await exactStat(o=>fsp.lstat(file,o));if(!st.isFile()||st.isSymbolicLink())throw Error('Model is not a regular local file');
  const hash=createHash('sha256');let n=0;
  for await(const b of fs.createReadStream(file,{signal,highWaterMark:1024*1024})){hash.update(b);n+=b.length;if(n>st.size)throw Error('Model changed during hash');}
- const after=await fsp.lstat(file);
- if(n!==st.size||after.size!==st.size||after.mtimeMs!==st.mtimeMs||after.ino!==st.ino||after.dev!==st.dev)throw Error('Model changed during hash');
- return {sha256:hash.digest('hex'),size:st.size,ino:st.ino,dev:st.dev,mtimeMs:st.mtimeMs};
+ const after=await exactStat(o=>fsp.lstat(file,o));
+ if(n!==st.size||!sameMetadata(after,st))throw Error('Model changed during hash');
+ return {sha256:hash.digest('hex'),...metadataIdentity(st)};
 }
-const within=(root,file)=>{const rel=path.relative(root,file);return rel&&rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel);};
+const within=(root,file)=>{if(process.platform==='win32'){root=normalWindowsPath(root);file=normalWindowsPath(file);if(!root||!file)return false;}const rel=path.relative(root,file);return rel&&rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel);};
 async function deleteOwned(entry,managed,signal){
  if(entry.deletedAt)return false;
  const root=await fsp.realpath(managed),actual=await fsp.realpath(entry.file);
- if(actual!==entry.file||!within(root,actual))throw Error('Owned artifact path no longer safe');
+ if(!canonicalPathEqual(actual,entry.file)||!within(root,actual))throw Error('Owned artifact path no longer safe');
  const fp=await fingerprint(actual,signal);
- if(fp.sha256!==entry.sha256||fp.ino!==entry.ino||fp.dev!==entry.dev||fp.size!==entry.size||fp.mtimeMs!==entry.mtimeMs)throw Error('Owned artifact changed; refusing deletion');
- const st=await fsp.lstat(actual);if(st.isSymbolicLink()||st.ino!==fp.ino||st.dev!==fp.dev||st.mtimeMs!==fp.mtimeMs)throw Error('Owned artifact changed before deletion');
+ if(fp.sha256!==entry.sha256||!sameMetadata(fp,entry))throw Error('Owned artifact changed; refusing deletion');
+ const st=await exactStat(o=>fsp.lstat(actual,o));if(st.isSymbolicLink()||!sameMetadata(st,fp))throw Error('Owned artifact changed before deletion');
  await fsp.unlink(actual);return true;
 }
 function studySummaries(attempts,scope){
@@ -534,7 +538,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     const result={id:c.id,model:c.model,selection:c.selection,fitPolicy:p.fitPolicy,...(c.acquired?.prefixHeader?{provisionalHeader:{source:'managed-resumable-prefix',status:c.acquired.prefixHeader.status,bytesRead:c.acquired.prefixHeader.bytesRead,publisherShaVerified:false}}:{}),...(policyLanes.has(c)?{policyLane:policyLanes.get(c)}:{}),status:'skipped'};
     try{
      if(c.installed){
-      file=await fsp.realpath(c.variant.files[0].path);if(!rootsFor(p,home).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');
+      file=await fsp.realpath(c.variant.files[0].path);if(!(await rootsFor(p,home)).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');
       fp=await fingerprint(file,deadline);
      }else{
       choice=choose(c,c.sha256);
@@ -580,10 +584,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       // macOS temporary homes commonly have /var -> /private/var aliases.
       fp=await fingerprint(d.output,deadline);file=await fsp.realpath(d.output);
       if(!within(await fsp.realpath(managed),file))throw Error('Acquired artifact outside managed model root');
-      const canonical=await fsp.lstat(file);
-      if(!canonical.isFile()||canonical.isSymbolicLink()||canonical.ino!==fp.ino||canonical.dev!==fp.dev||canonical.size!==fp.size||canonical.mtimeMs!==fp.mtimeMs)throw Error('Acquired artifact changed during canonicalization');
+      const canonical=await exactStat(o=>fsp.lstat(file,o));
+      if(!canonical.isFile()||canonical.isSymbolicLink()||!sameMetadata(canonical,fp))throw Error('Acquired artifact changed during canonicalization');
       if(fp.sha256!==c.sha256)throw Error('Downloaded checksum mismatch');
-      if(ownedNow&&(file!==ownedEntry.file||fp.ino!==ownedEntry.ino||fp.dev!==ownedEntry.dev||fp.size!==ownedEntry.size||fp.mtimeMs!==ownedEntry.mtimeMs||fp.sha256!==ownedEntry.sha256))throw Error('Owned artifact identity or full publisher checksum changed');
+      if(ownedNow&&(!canonicalPathEqual(file,ownedEntry.file)||!sameMetadata(fp,ownedEntry)||fp.sha256!==ownedEntry.sha256))throw Error('Owned artifact identity or full publisher checksum changed');
       if(c.acquired?.ownedHeader)result.ownedHeader={source:'exact-owned-gguf',bytesRead:c.acquired.ownedHeader.bytesRead,publisherShaVerified:true};
       if(!d.reused){s.owned[fp.sha256]={file,...fp,createdAt:nowISO(now),sourceVariant:c.variant};save();}
      }
@@ -602,7 +606,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,retryKind:result.retryKind,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
      dispatched++;
      const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started)),jobBudget=p.maxJobMinutes?Math.min(remaining,p.maxJobMinutes*60000):remaining;
-     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:choice.configuration.contextTokens??p.contextTokens,...(choice.configuration.studyKind?{study:{kind:choice.configuration.studyKind,identity:choice.configuration.studyIdentity,contextStudy:choice.configuration.contextStudy??null,seeds:choice.configuration.seeds,workload:choice.configuration.workload},sampling:choice.configuration.sampling}:{})},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},domainStudy:{enabled:p.domainStudy&&!study,tier:p.domainTier,maxCases:p.domainTier==='professional'?p.professionalCases:p.domainCases,maxDurationMs:p.domainMinutes*60000},aiJudge:{enabled:p.aiJudge&&!study,model:p.aiJudgeModel,cases:p.aiJudgeCases},promotion:{enabled:p.promotionMode==='heldout'&&!study,maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}};
+     const workflowConfig={enabled:true,automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,modelRoots:await rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:choice.configuration.contextTokens??p.contextTokens,...(choice.configuration.studyKind?{study:{kind:choice.configuration.studyKind,identity:choice.configuration.studyIdentity,contextStudy:choice.configuration.contextStudy??null,seeds:choice.configuration.seeds,workload:choice.configuration.workload},sampling:choice.configuration.sampling}:{})},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},domainStudy:{enabled:p.domainStudy&&!study,tier:p.domainTier,maxCases:p.domainTier==='professional'?p.professionalCases:p.domainCases,maxDurationMs:p.domainMinutes*60000},aiJudge:{enabled:p.aiJudge&&!study,model:p.aiJudgeModel,cases:p.aiJudgeCases},promotion:{enabled:p.promotionMode==='heldout'&&!study,maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}};
      const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
      const run=w.results?.find(x=>x.status==='completed');
      if(!run){
@@ -648,7 +652,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         const stagedImage=cell.studyKind==='sampling'?(image??await (deps.sandboxChoice??sandboxChoice)(p)):undefined;
         if(cell.studyKind==='sampling'&&!stagedImage){settleStageCell(queue,{status:'failed',cleanupVerified:true,reason:'approved-sandbox-unavailable',now:now()});save();}
         else {
-        const w=await (deps.execute??runScheduledWorkflow)({config:{enabled:true,automationIdentity:key,profile:{id:'staged-'+key},benchmarkMode:cell.studyKind==='context'?'inference':'agent',fitPolicy:p.fitPolicy,modelRoots:rootsFor(p,home),sandboxImage:stagedImage,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:a.sha256,modelPath:entry.file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:cell.launchConfig}}],benchmark:{contextTokens:cell.contextTokens,study:{kind:cell.studyKind,identity:cell.studyIdentity,contextStudy:cell.contextStudy??null,seeds:cell.seeds,workload:cell.workload},sampling:cell.sampling},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},limits:{maxCandidates:1,maxRuntimeMs:budget,maxJobMs:budget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}},home,store,signal:deadline,dryRun:false});
+        const w=await (deps.execute??runScheduledWorkflow)({config:{enabled:true,automationIdentity:key,profile:{id:'staged-'+key},benchmarkMode:cell.studyKind==='context'?'inference':'agent',fitPolicy:p.fitPolicy,modelRoots:await rootsFor(p,home),sandboxImage:stagedImage,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:a.sha256,modelPath:entry.file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:cell.launchConfig}}],benchmark:{contextTokens:cell.contextTokens,study:{kind:cell.studyKind,identity:cell.studyIdentity,contextStudy:cell.contextStudy??null,seeds:cell.seeds,workload:cell.workload},sampling:cell.sampling},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},limits:{maxCandidates:1,maxRuntimeMs:budget,maxJobMs:budget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)}},home,store,signal:deadline,dryRun:false});
         const lifecycle=w.results?.find(r=>r.resultId)?.resultId;
         if(lifecycle)reconcilePending();
         else if(w.executed===0){settleStageCell(queue,{status:'failed',cleanupVerified:true,reason:'study-preflight-not-admitted',now:now()});save();}

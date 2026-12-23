@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import {sanitizePublicEvaluations,singlePublicBase,fetchPinnedPublicEvaluations} from './public-evaluation.js';
 import {constants as FSC} from 'node:fs';
 import path from 'node:path';
+import {verifyWindowsPrivatePaths,windowsAncestorRequests} from './windows-private-path.js';
+import {exactStat,sameFullMetadata,hasExactWindowsIdentity,canonicalPathEqual,normalWindowsPath} from './file-identity.js';
 const ENDPOINT='https://api.openai.com/v1/responses';
 const MAX_RESPONSE=64*1024;
 const MAX_INPUT=48*1024;
@@ -27,18 +29,37 @@ async function resolveKey(apiKey){
  if(apiKey!==undefined)return apiKey;
  const keyFile=process.env.BADGR_OPENAI_KEY_FILE;
  if(keyFile!==undefined){
-  if(!path.isAbsolute(keyFile)||typeof process.getuid!=='function'||!FSC.O_NOFOLLOW)return null;
-  let handle;
+  const windows=process.platform==='win32';
+  if(!path.isAbsolute(keyFile)||!windows&&(typeof process.getuid!=='function'||!FSC.O_NOFOLLOW))return null;
+  let handle,buffer,before,requests,actual=keyFile;
+  const same=sameFullMetadata,canonical=canonicalPathEqual;
+  const safeWin=s=>s.isFile()&&!s.isSymbolicLink()&&s.nlink===1&&hasExactWindowsIdentity(s);
   try{
-   handle=await fs.open(keyFile,FSC.O_RDONLY|FSC.O_NOFOLLOW|FSC.O_NONBLOCK);
-   const stat=await handle.stat();
-   if(!stat.isFile()||stat.uid!==process.getuid()||(stat.mode&0o777)!==0o600||stat.size<1||stat.size>4096)return null;
-   const buffer=Buffer.alloc(stat.size+1);const {bytesRead}=await handle.read(buffer,0,buffer.length,0);
+   if(windows){
+    if(!normalWindowsPath(keyFile))return null;
+    before=await exactStat(o=>fs.lstat(keyFile,o));actual=normalWindowsPath(await fs.realpath(keyFile));
+    if(!safeWin(before)||!actual)return null;
+    // Windows absolute paths can name the same file via a short DOS name or
+    // equivalent ancestor alias. Never open the alias after resolving it:
+    // verify its exact identity against the canonical local-drive target,
+    // then check the canonical target/ancestor DACL and reparse points.
+    const target=await exactStat(o=>fs.lstat(actual,o));
+    if(!safeWin(target)||!same(before,target)||!canonical(await fs.realpath(actual),actual))return null;
+    requests=[...windowsAncestorRequests(actual),{file:actual,directory:false,policy:'secret'}];
+    if(!await verifyWindowsPrivatePaths(requests))return null;
+   }
+   handle=await fs.open(actual,FSC.O_RDONLY|(windows?0:(FSC.O_NOFOLLOW??0)|(FSC.O_NONBLOCK??0)));
+   const stat=await exactStat(o=>handle.stat(o));
+   if(!stat.isFile()||(windows?(!safeWin(stat)||!same(stat,before)):stat.uid!==process.getuid()||(stat.mode&0o777)!==0o600)||stat.size<1||stat.size>4096)return null;
+   buffer=Buffer.alloc(stat.size+1);let bytesRead=0;while(bytesRead<buffer.length){const n=(await handle.read(buffer,bytesRead,buffer.length-bytesRead,bytesRead)).bytesRead;if(!n)break;bytesRead+=n;}
    if(bytesRead!==stat.size)return null;
+   if(windows){
+    const nominated=await exactStat(o=>fs.lstat(keyFile,o)),target=await exactStat(o=>fs.lstat(actual,o));
+    if(!same(await exactStat(o=>handle.stat(o)),stat)||!safeWin(nominated)||!safeWin(target)||!same(nominated,stat)||!same(target,stat)||!canonical(await fs.realpath(keyFile),actual)||!canonical(await fs.realpath(actual),actual)||!await verifyWindowsPrivatePaths(requests))return null;
+   }
    const key=buffer.subarray(0,bytesRead).toString('utf8').trim();
-   buffer.fill(0);
    return /^[A-Za-z0-9_-]{8,1024}$/.test(key)?key:null;
-  }catch{return null;}finally{await handle?.close().catch(()=>{});}
+  }catch{return null;}finally{buffer?.fill(0);await handle?.close().catch(()=>{});}
  }
  return process.env.BADGR_OPENAI_API_KEY??process.env.OPENAI_API_KEY;
 }
