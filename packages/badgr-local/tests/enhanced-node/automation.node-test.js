@@ -299,3 +299,12 @@ test('autonomous balanced research recovers an exact interrupted partial across 
  assert.equal(requests,2);assert.equal(counters().executions,1);
  assert.ok(!result.results.some(x=>x.id==='b'&&x.status==='completed'));
 }));
+
+test('actual flag parser accepts every native research and hosted opt-in preference',()=>exchange(async(home,store)=>{
+ let output,err;
+ const flags=['--research-mode','balanced','--research-knobs','cache','--max-research-configs','5','--promotion-mode','heldout','--promotion-cases','12','--promotion-min-strict','0.8','--promotion-min-correct-per-minute','2','--max-job-minutes','15','--ai-research','true','--ai-model','gpt-6.2-sol','--ai-daily-call-limit','0','--ai-judge','true','--ai-judge-model','gpt-6.3-astra','--ai-judge-cases','2'];
+ assert.equal(await enhancedCli(['automation-config','--home',home,...flags],{say:s=>output=JSON.parse(s),err:s=>err=s}),0,err);
+ assert.equal(output.researchMode,'balanced');assert.equal(output.researchKnobs,'cache');assert.equal(output.maxResearchConfigs,5);
+ assert.equal(output.promotionMode,'heldout');assert.equal(output.promotionCases,12);assert.equal(output.promotionMinStrict,.8);assert.equal(output.promotionMinCorrectPerMinute,2);assert.equal(output.maxJobMinutes,15);
+ assert.equal(output.aiResearch,true);assert.equal(output.aiModel,'gpt-6.2-sol');assert.equal(output.aiDailyCallLimit,0);assert.equal(output.aiJudge,true);assert.equal(output.aiJudgeModel,'gpt-6.3-astra');assert.equal(output.aiJudgeCases,2);
+}));
