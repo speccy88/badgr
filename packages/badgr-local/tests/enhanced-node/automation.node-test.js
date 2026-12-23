@@ -517,3 +517,24 @@ test('exact owned reuse still requires full publisher SHA even if prior ownershi
  const second=await runAutomation({home,store,deps,force:true});assert.equal(second.status,'partial-or-blocked');
  assert.match(second.results[0].reason,/checksum mismatch/);assert.equal(counters().executions,1);assert.equal(transfers,1);assert.deepEqual(fs.readFileSync(output),changed);
 }));
+test('opt-in staged model promotion retains only exact owned artifact, ordinary discovery continues, and study does not replace winner',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',researchMode:'balanced',researchKnobs:'all',maxResearchConfigs:1,maxCandidates:1,stagedStudy:true,maxContextTokens:4096,maxRunMinutes:10,stagedStudyMinutes:4}});
+ const {deps}=fixtureDeps(store,[model('a',buffers.a),model('b',buffers.b)]);
+ deps.researchHelp=async()=> '--n-gpu-layers N\n--ctx-size N';
+ let ordinary=0,studies=0,downloads=0;const normalExecute=deps.execute;
+ deps.download=async opts=>{downloads++;const p=await downloadHfGguf({...opts,dryRun:true});mkdirSync(dirname(p.output),{recursive:true});writeFileSync(p.output,buffers[opts.filename[0]],{flag:'wx'});return {output:p.output,downloadedBytes:buffers[opts.filename[0]].length,reused:false};};
+ deps.execute=async req=>{
+  const config=req.config;if(!config.benchmark.study){ordinary++;return normalExecute(req);}
+  studies++;const c=config.candidates[0],artifactId='sha256:'+c.sha256,scheduleRunId='staged-'+studies;
+  if(studies===1){
+   assert.equal(config.benchmark.study.kind,'context');
+   const report=envelope('plan',{kind:'scheduled-study',automationIdentity:config.automationIdentity,artifactId,scheduleRunId,studyIdentity:config.benchmark.study.identity,workload:config.benchmark.study.workload,matched:true,repetitions:1,strictSuccessRate:1,report:{contextEvidence:{verified:true},completed:true,validatedThreshold:{actualPromptTokenRange:{min:2400}},correctRate:1}});store.add(report);
+   const result=envelope('plan',{kind:'scheduled-result',automationIdentity:config.automationIdentity,artifactId,scheduleRunId,completed:true,reportIds:[report.id],memorySafety:{breach:null,cleanup:{attempted:true,confirmed:true}}});store.add(result);return{executed:1,results:[{status:'completed',resultId:result.id}]};
+  }
+  assert.equal(config.benchmark.study.kind,'sampling');
+  // Explicitly unsupported / incomplete with confirmed owned cleanup.
+  const result=envelope('plan',{kind:'scheduled-result',automationIdentity:config.automationIdentity,artifactId,scheduleRunId,completed:false,reportIds:[],memorySafety:{breach:null,cleanup:{attempted:true,confirmed:true}}});store.add(result);return{executed:1,results:[{status:'failed',resultId:result.id}]};
+ };
+ const r1=await runAutomation({home,store,deps});assert.equal(ordinary,1);assert.equal(studies,1);assert.equal(downloads,1);assert.ok(r1.stagedStudy.active);assert.equal(r1.stagedStudy.active.results.length,1);assert.equal(getAutomationStatus({home,store}).ownedArtifacts,1);
+ const r2=await runAutomation({home,store,deps,force:true});assert.equal(ordinary,2);assert.equal(studies,2);assert.equal(downloads,2);assert.equal(r2.stagedStudy.active,null);assert.equal(r2.stagedStudy.history.at(-1).reason,'study-lifecycle-incomplete');assert.ok(r2.best?.model);assert.equal(r2.best.benchmarkMode,'agent');assert.equal(getAutomationStatus({home,store}).ownedArtifacts,0);
+}));
