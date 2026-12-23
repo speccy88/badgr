@@ -65,7 +65,7 @@ test('strict managed runtime fails on partial/spilled readiness and verifies val
  const backend=createBackend({kind:'llama.cpp-cuda',binary:fixture,modelPath:fixture,model:'full',strictGpu:true,config:{contextTokens:4096,gpuLayers:99},optimization:{mode:'ngram-cache',directory:path.join(root,'ssd'),maxBytes:4096,staticCachePath:input},onChildSpawn:child=>{spawned=child.pid;},startTimeoutMs:3000});
  try{
   const r=await backend.load();assert.equal(r.residency,'gpu-reported-full');assert.equal(r.engine.version,'1234 (synthetic-fixture)');assert.ok(spawned);
-  assert.ok(r.command.args.includes('--lookup-cache-static'));assert.equal((await backend.stats()).optimization.bytes,15);
+  assert.ok(r.command.args.includes('--lookup-cache-static'));assert.equal((await backend.stats()).optimization.bytes,15);assert.equal((await backend.stats()).strictCudaEvidence.state,'verified');
   const u=await backend.unload();assert.equal(u.ok,true);assert.equal(u.optimization.cleaned,true);assert.deepEqual(await fs.readdir(path.join(root,'ssd')),[]);
   assert.equal(await fs.readFile(input,'utf8'),'synthetic bytes');
  }finally{await backend.unload();}

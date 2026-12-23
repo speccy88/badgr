@@ -12,6 +12,8 @@ const roadmap=Object.freeze({
  omlx:{source:'https://github.com/jundot/omlx',managed:false,reason:'Tiered SSD KV cache; no verified managed adapter'},
  'mlx-dspark':{source:'https://github.com/ARahim3/mlx-dspark',managed:false,reason:'DSpark/DFlash drafters; no verified managed adapter'},
  exllamav3:{source:'https://github.com/turboderp-org/exllamav3',managed:false,reason:'EXL3 GPU runtime; requires separate artifact and verified memory-policy adapter'},
+ vllm:{source:'https://github.com/vllm-project/vllm',managed:false,reason:'PagedAttention and speculative serving; generic attached API only, no managed launch'},
+ sglang:{source:'https://github.com/sgl-project/sglang',managed:false,reason:'Independent KV cache and speculative serving; no managed launch'},
 });
 const expected=kind=>kind.startsWith('llama.cpp')?'llama.cpp':kind==='mlx'?'mlx-lm':kind==='ollama'?'ollama':'openai-compatible';
 export function validateEngineProfile(kind,profile,optimization,{managed=false}={}){

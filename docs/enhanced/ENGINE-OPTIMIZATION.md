@@ -38,6 +38,9 @@ These are candidate engineering investigations, **not managed integrations or cl
 | [mlx-dspark](https://github.com/ARahim3/mlx-dspark) | Model-paired DSpark/DFlash speculative decoding on Apple Silicon | Candidate; require exact installed target/draft files and agreement tests, never remotely resolve draft weights automatically |
 | [ExLlamaV3](https://github.com/turboderp-org/exllamav3) | NVIDIA-accelerated EXL3 model format and native kernels, optional host offload | Candidate; verify hardware/compute capability and prohibit host offload where strict CUDA is required |
 
+| [vLLM](https://github.com/vllm-project/vllm) | PagedAttention and speculative n-gram/draft decoding | Existing generic attached API support only; no managed launch or SSD policy |
+| [SGLang](https://github.com/sgl-project/sglang) | Independent KV cache scheduling and speculative decoding | Candidate; no managed runtime or verified memory admission integration |
+
 The engine registry permits registered managed llama.cpp and MLX-LM adapters, existing attached Ollama and OpenAI-compatible APIs, and records the selected variant when explicitly configured. Named roadmap engines are refused for managed launch. Their existing loopback APIs may be benchmarked separately using the generic supported protocol with no assumed engine-specific controls. DFlash, DFlash2, DSpark, MTP and draft models are important potential performance paths, but model-specific drafters cannot be substituted for ordinary local n-gram lookup.
 
 ## Validation boundary
