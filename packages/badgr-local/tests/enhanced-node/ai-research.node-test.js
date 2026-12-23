@@ -68,7 +68,7 @@ test('keyfile must be an absolute regular 0600 file, owned by caller, not symlin
    ...(secure?[]:["$acl.AddAccessRule(([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-1-0'),[Security.AccessControl.FileSystemRights]::Read,[Security.AccessControl.AccessControlType]::Allow)))"]),
    "[IO.File]::SetAccessControl($file,$acl)"
   ].join(';');
-  execFileSync('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{timeout:10000,env:{...process.env,BADGR_FIXTURE_ACL_PATH:keyfile}});
+  execFileSync('powershell.exe',['-NoLogo','-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{timeout:30000,env:{...process.env,BADGR_FIXTURE_ACL_PATH:keyfile}});
  };
  const candidates=[c('one'),c('two')];
  try{
