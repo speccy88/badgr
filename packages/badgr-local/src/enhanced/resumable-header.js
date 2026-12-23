@@ -75,7 +75,12 @@ export async function revalidateResumableHeaderSource(variant,managed,observed){
 // names. Only reinterpret that legacy pair when the exact header explicitly
 // supplies both matching SWA lengths. A header-derived pin is never rewritten.
 export function comparePinnedShape(pin={},header={}){
- const oldGemma4=pin.metadataSource==='model-config'&&/^gemma4(?:_text)?$/.test(pin.architecture??'')&&header.architecture==='gemma4'&&!pin.headDimensionSemantics&&pin.keyHeadDimSwa==null&&pin.valueHeadDimSwa==null;
+ // discovery.js also explicitly labels a retrieved immutable base config
+ // base-model-config@<SHA>; it has the same legacy fromConfig semantics.
+ // Never recognize an arbitrary/prefix-only provenance label or a complete
+ // GGUF-derived pin as legacy configuration metadata.
+ const configSource=pin.metadataSource==='model-config'||(typeof pin.metadataSource==='string'&&/^base-model-config@(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(pin.metadataSource));
+ const oldGemma4=configSource&&pin.metadataComplete!==true&&header.metadataComplete===true&&/^gemma4(?:_text)?$/.test(pin.architecture??'')&&header.architecture==='gemma4'&&!pin.headDimensionSemantics&&pin.keyHeadDimSwa==null&&pin.valueHeadDimSwa==null;
  const legacy=oldGemma4&&positive(pin.keyHeadDim)&&positive(pin.valueHeadDim)&&pin.keyHeadDim===header.keyHeadDimSwa&&pin.valueHeadDim===header.valueHeadDimSwa;
  const normalized=legacy?{...pin,keyHeadDim:null,valueHeadDim:null,keyHeadDimSwa:pin.keyHeadDim,valueHeadDimSwa:pin.valueHeadDim}:pin;
  const equal=(a,b,key)=>{

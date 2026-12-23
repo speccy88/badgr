@@ -33,3 +33,17 @@ test('Legacy model-config only: reconcile old SWA pair; do not suppress header o
  assert.ok(comparePinnedShape({...pin,layerTypes:Array(42).fill('full')},gguf).includes('slidingWindowPattern'));
  assert.ok(comparePinnedShape(pin,{...gguf,kvHeads:[4,...Array(41).fill(2)]}).includes('kvHeads'));
 });
+
+test('Immutable base-model-config provenance has exactly the same legacy SWA semantics',()=>{
+ const pin={architecture:'gemma4',layers:42,hiddenSize:2560,attentionHeads:8,kvHeads:2,keyHeadDim:256,valueHeadDim:256,contextLength:131072,vocabSize:262144,slidingWindow:512,layerTypes:pattern.map(x=>x?'sliding':'full'),experts:null,activeExperts:null,quantization:null,metadataSource:'base-model-config@'+'a'.repeat(40),totalParameters:7463013674};
+ assert.deepEqual(comparePinnedShape(pin,gguf),[]);
+ assert.deepEqual(comparePinnedShape({...pin,metadataSource:'base-model-config@'+'b'.repeat(64)},gguf),[]);
+ for(const metadataSource of ['base-model-config','base-model-config@main','base-model-config@'+'a'.repeat(39),'base-model-config@'+'a'.repeat(41),'gguf-header','gguf-owned-header','gguf-resumable-prefix',undefined]){
+  assert.deepEqual(comparePinnedShape({...pin,metadataSource},gguf),['keyHeadDim','valueHeadDim']);
+ }
+ assert.deepEqual(comparePinnedShape({...pin,metadataComplete:true},gguf),['keyHeadDim','valueHeadDim']);
+ assert.deepEqual(comparePinnedShape(pin,{...gguf,metadataComplete:false}),['keyHeadDim','valueHeadDim']);
+ assert.ok(comparePinnedShape(pin,{...gguf,keyHeadDimSwa:128}).includes('keyHeadDim'));
+ assert.ok(comparePinnedShape({...pin,layerTypes:Array(42).fill('full')},gguf).includes('slidingWindowPattern'));
+ assert.ok(comparePinnedShape({...pin,contextLength:8192},gguf).includes('contextLength'));
+});
