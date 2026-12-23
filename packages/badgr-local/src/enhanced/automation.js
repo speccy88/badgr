@@ -201,7 +201,13 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       if(downloaded+c.bytes>p.maxDownloadGiB*GIB){result.reason='Cycle download budget exhausted';base.results.push(result);continue;}
       const available=Math.floor(p.maxDownloadGiB*GIB-downloaded);
       acquisitions++;const d=await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:available,enabled:true,dryRun:false,signal:deadline});
-      downloaded+=d.downloadedBytes;file=d.output;fp=await fingerprint(file,deadline);
+      downloaded+=d.downloadedBytes;
+      // Canonicalize the acquired regular file, not an arbitrary returned path.
+      // macOS temporary homes commonly have /var -> /private/var aliases.
+      fp=await fingerprint(d.output,deadline);file=await fsp.realpath(d.output);
+      if(!within(await fsp.realpath(managed),file))throw Error('Acquired artifact outside managed model root');
+      const canonical=await fsp.lstat(file);
+      if(!canonical.isFile()||canonical.isSymbolicLink()||canonical.ino!==fp.ino||canonical.dev!==fp.dev||canonical.size!==fp.size||canonical.mtimeMs!==fp.mtimeMs)throw Error('Acquired artifact changed during canonicalization');
       if(fp.sha256!==c.sha256)throw Error('Downloaded checksum mismatch');
       if(!d.reused){s.owned[fp.sha256]={file,...fp,createdAt:nowISO(now)};save();}
      }
