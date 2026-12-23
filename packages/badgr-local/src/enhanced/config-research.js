@@ -126,6 +126,68 @@ export function selectConfiguration({configurations,baseScope,artifactSha,settin
  }
  return null;
 }
+/** Terminality is not the same as having no due selection. In particular,
+ * future backoff, prelaunch deferral, and the bounded global-swap retry remain
+ * pending. A terminal failure needs archived owned-child cleanup evidence. */
+export function assessTerminalResearchGroup({configurations,planVerified,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,now=Date.now()}={}){
+ const rows=[],proofs=[];
+ const output=(terminal,reason)=>({terminal,reason,configurations:rows,guardedCompleted:proofs.length,archiveIds:proofs});
+ if(!planVerified||!Array.isArray(configurations)||!configurations.length||!HASH.test(artifactSha??'')||settings?.researchMode!=='balanced'||!store?.findCompletedAutomation||!store?.findLatestScheduledAutomation)return output(false,'configuration-plan-or-archive-unverified');
+ const sameArtifact=Object.values(attempts).filter(a=>a.sha256===artifactSha);
+ if(sameArtifact.some(a=>['running','acquiring'].includes(a.status)))return output(false,'owned-artifact-job-active');
+ function validArchive(row,key,completed){
+  const p=row?.payload;
+  return !!(p&&p.automationIdentity===key&&p.artifactId==='sha256:'+artifactSha&&p.completed===completed&&p.memorySafety?.cleanup?.attempted===true&&p.memorySafety.cleanup.confirmed===true);
+ }
+ function guardedScore(row){
+  const p=row.payload,m=p.memorySafety;if(m.breach!==null||!Array.isArray(p.reportIds)||!p.reportIds.length)return false;
+  return p.reportIds.some(id=>{
+   const record=store.get(id),r=record?.payload;
+   if(!r||r.automationIdentity!==p.automationIdentity||r.artifactId!==p.artifactId||r.scheduleRunId!==p.scheduleRunId||r.kind!=='run')return false;
+   if(settings.benchmarkMode==='inference')return record.kind==='performance'&&r.comparable===true&&r.summary?.completed===3&&Number.isFinite(r.summary.generationTokensPerSecond?.median)&&r.summary.generationTokensPerSecond.median>0;
+   return record.kind==='agent'&&r.level==='quick'&&r.summary?.measured===4&&r.summary?.attempted===4&&Number.isFinite(r.summary.strictSuccessRate)&&r.summary.strictSuccessRate>=0&&r.summary.strictSuccessRate<=1&&Number.isFinite(r.summary.correctTasksPerMinute)&&r.summary.correctTasksPerMinute>=0&&!r.summary.infrastructureFailures&&!r.summary.disabled&&!r.summary.cancelled;
+  });
+ }
+ // Any pending retry in this workload remains outstanding even when a user
+ // reduces the number of planned native configurations.
+ for(const a of sameArtifact.filter(a=>a.scope===baseScope||a.workloadScope===baseScope)){
+  if(a.status==='failed'&&(a.partialPreserved===true||a.resourceDeferred===true||a.retryAt&&(!Number.isFinite(Date.parse(a.retryAt))||Date.parse(a.retryAt)>now)))return output(false,'pending-retry-or-deferral');
+ }
+ for(const cfg of configurations){
+  const scope=configurationScope(baseScope,{binary:settings.binary,version:hardware?.runtimes?.[runtime]?.version??null,fitPolicy:settings.fitPolicy,configuration:cfg});
+  let key=researchArtifactKey(scope,artifactSha),entry=attempts[key],completed=store.findCompletedAutomation(key);
+  if(!entry&&!completed&&cfg.baseline){
+   const legacyKey=researchArtifactKey(baseScope,artifactSha),legacy=attempts[legacyKey];
+   if(legacyBaselineMatch(legacy,cfg,store,settings,runtime)){key=legacyKey;entry=legacy;completed=store.findCompletedAutomation(key);}
+  }
+  if(completed){
+   if(!validArchive(completed,key,true)||!guardedScore(completed))return output(false,'completed-guarded-score-unverified');
+   proofs.push(completed.id);rows.push({id:cfg.id,status:'guarded-completed',archiveId:completed.id});continue;
+  }
+  if(!entry){
+   // A measured group's other supported configuration may permanently exceed
+   // the explicit operator ceiling. Dynamic headroom/metadata failure is not
+   // proof that the remaining configuration is exhausted.
+   if(!cfg.eligible&&cfg.fit?.reason==='Outside configured memory ceiling'){rows.push({id:cfg.id,status:'outside-explicit-memory-ceiling'});continue;}
+   return output(false,cfg.eligible?'untested-supported-configuration':'temporarily-ineligible-configuration');
+  }
+  if(entry.status!=='failed')return output(false,'configuration-state-unverified');
+  if(globalSwapOnlyRetry(entry,store,key,artifactSha))return output(false,'bounded-global-swap-retry-pending');
+  const failed=store.findLatestScheduledAutomation(key);
+  if(!validArchive(failed,key,false))return output(false,'failed-runtime-cleanup-unconfirmed');
+  rows.push({id:cfg.id,status:'terminal-failure',archiveId:failed.id});
+ }
+ // Prior exact-scope failed work outside the current plan must also be
+ // demonstrably terminal, otherwise a reduced max-config setting could erase
+ // a model whose interrupted job still needs review.
+ for(const [key,a] of Object.entries(attempts)){
+  if(a.sha256!==artifactSha||a.status!=='failed'||!(a.scope===baseScope||a.workloadScope===baseScope))continue;
+  if(globalSwapOnlyRetry(a,store,key,artifactSha))return output(false,'bounded-global-swap-retry-pending');
+  if(!validArchive(store.findLatestScheduledAutomation(key),key,false))return output(false,'failed-runtime-cleanup-unconfirmed');
+ }
+ if(!proofs.length)return output(false,'no-completed-guarded-benchmark');
+ return output(true,'all-supported-configurations-terminal');
+}
 /** Same quick workload/hardware/context scope; compare quality first, speed second.
  * No held-out/historical suite mixing or ranking unobserved outcomes. */
 export function bestResearchResult(attempts,baseScope,benchmarkMode){

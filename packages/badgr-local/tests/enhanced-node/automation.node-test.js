@@ -22,10 +22,10 @@ function fixtureDeps(store,variants){
  const deps={detect:async()=>hw,discover:async()=>({variants,errors:[],incomplete:false}),sandboxChoice:async()=> 'fixture-image',verifySandbox:async()=>{probes++},
   download:async({destinationRoot,filename,sha256})=>{downloads++;const file=join(destinationRoot,filename),b=buffers[filename[0]];assert.equal(hash(b),sha256);writeFileSync(file,b,{flag:'wx'});return{output:file,downloadedBytes:b.length,reused:false};},
   execute:async({config})=>{
-   executions++;const c=config.candidates[0],id=c.id,rate=id==='b'?1:.75;
-   const agent=envelope('agent',{kind:'run',level:'quick',model:c.modelName,artifactId:'sha256:'+c.sha256,summary:{measured:4,attempted:4,strictSuccessRate:rate,correctTasksPerMinute:2}});
+   executions++;const c=config.candidates[0],id=c.id,rate=id==='b'?1:.75,artifactId='sha256:'+c.sha256,scheduleRunId='fixture-run-'+executions;
+   const agent=envelope('agent',{kind:'run',level:'quick',model:c.modelName,artifactId,automationIdentity:config.automationIdentity,scheduleRunId,summary:{measured:4,attempted:4,strictSuccessRate:rate,correctTasksPerMinute:2}});
    store.add(agent);
-   const result=envelope('plan',{kind:'scheduled-result',automationIdentity:config.automationIdentity,completed:true,reportIds:[agent.id]});store.add(result);
+   const result=envelope('plan',{kind:'scheduled-result',automationIdentity:config.automationIdentity,artifactId,scheduleRunId,completed:true,reportIds:[agent.id],memorySafety:{breach:null,cleanup:{attempted:true,confirmed:true}}});store.add(result);
    return {results:[{status:'completed',resultId:result.id}]};
   }};
  return {deps,counters:()=>({executions,downloads,probes})};
@@ -417,3 +417,42 @@ test('rotated remote catalog incomplete GGUF shape recovers from exact partial h
  const recovered=preview.candidates.find(c=>c.id==='a');assert.ok(recovered?.eligible,recovered?.reason);assert.equal(recovered.variant.shape.metadataSource,'gguf-resumable-prefix');assert.equal(recovered.variant.shape.metadataComplete,true);assert.equal(recovered.acquired.prefixHeader.publisherShaVerified,false);assert.equal(recovered.acquired.prefixHeader.provisional,true);
  const resumed=await runAutomation({home,store,deps,now,force:true});assert.equal(resumed.status,'completed');assert.equal(resumed.results[0].id,'a');assert.equal(resumed.results[0].resumedBytes,prefixSize);assert.equal(counters().executions,1);assert.equal(requests,2);
 }));
+
+async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-after-test'}={}){
+ return exchange(async(home,store)=>{
+  configureAutomation({home,updates:{enabled:true,allowDownloads:true,researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:2,intervalHours:.01,retention}});
+  const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]),execute=deps.execute;
+  deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
+  let output,requests=0,runs=0;
+  deps.download=async o=>{const d=await downloadHfGguf({...o,fetchImpl:async()=>{requests++;return new Response(buffers.a,{headers:{'content-length':String(buffers.a.length)}})}});output=d.output;return d;};
+  deps.execute=async o=>{
+   runs++;
+   if(runs===1)return execute(o);
+   const key=o.config.automationIdentity,artifactId='sha256:'+hash(buffers.a),scheduleRunId='terminal-failure-fixture';
+   const result=envelope('plan',{kind:'scheduled-result',automationIdentity:key,artifactId,scheduleRunId,completed:false,stage:'load',failure:'Host swap-outs increased during guarded workflow',reportIds:[],memorySafety:{kind:'llama.cpp-cuda',breach:{code:'host_swap_pressure',phase:'loading'},cleanup:{attempted:true,confirmed:cleanupConfirmed},peakSwapBytes:0}});store.add(result);
+   return{results:[{status:'failed',resultId:result.id}]};
+  };
+  const t={value:Date.now()},now=()=>t.value;
+  const first=await runAutomation({home,store,deps,now});assert.equal(first.results[0].status,'completed');assert.ok(fs.existsSync(output));
+  const second=await runAutomation({home,store,deps,now,force:true});assert.equal(second.results[0].status,'failed');assert.ok(fs.existsSync(output));
+  const pending=await runAutomation({home,store,deps,now,force:true});assert.ok(fs.existsSync(output));assert.equal(runs,2);
+  if(retention==='delete-after-test')assert.equal(pending.retentionActions[0].reason,'pending-retry-or-deferral');
+  t.value+=3600000;
+  const done=await runAutomation({home,store,deps,now,force:true});
+  assert.equal(runs,2);assert.equal(requests,1);
+  if(cleanupConfirmed&&retention==='delete-after-test'){
+   assert.equal(fs.existsSync(output),false);assert.equal(done.retentionActions[0].status,'deleted');assert.equal(done.retentionActions[0].guardedCompleted,1);
+   assert.deepEqual(done.retentionActions[0].configurations.map(c=>c.status),['guarded-completed','terminal-failure']);
+   assert.equal(getAutomationStatus({home,store}).ownedArtifacts,0);
+   assert.ok(store.list({kind:'plan',payloadKind:'scheduled-result'}).some(x=>x.payload.completed===true));
+   assert.ok(store.list({kind:'plan',payloadKind:'scheduled-result'}).some(x=>x.payload.completed===false));
+  }else{
+   assert.ok(fs.existsSync(output));assert.equal(getAutomationStatus({home,store}).ownedArtifacts,1);
+   if(!cleanupConfirmed&&retention==='delete-after-test')assert.equal(done.retentionActions[0].reason,'failed-runtime-cleanup-unconfirmed');
+  }
+  assert.equal(counters().executions,1);
+ });
+}
+test('terminal final configuration failure releases exact guarded-success owned model only after normal cooldown',()=>terminalGroupFixture());
+test('terminal failure with unconfirmed child cleanup never releases owned model',()=>terminalGroupFixture({cleanupConfirmed:false}));
+test('keep-best retains its selected owned model even when configuration group terminal',()=>terminalGroupFixture({retention:'keep-best'}));

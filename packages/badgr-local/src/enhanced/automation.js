@@ -20,7 +20,7 @@ import {evaluateFitPolicy,FIT_POLICIES} from './fit-policy.js';
 import {downloadHfGguf} from './hf-download.js';
 import {runScheduledWorkflow} from './scheduled-workflow.js';
 import {PodmanSandbox,redact} from './agent.js';
-import {RESEARCH_MODES,RESEARCH_KNOBS,baseLaunchConfig,planConfigurations,selectConfiguration,configurationScope,researchArtifactKey,bestResearchResult,bestHeldoutResearchResult} from './config-research.js';
+import {RESEARCH_MODES,RESEARCH_KNOBS,baseLaunchConfig,planConfigurations,selectConfiguration,configurationScope,researchArtifactKey,bestResearchResult,bestHeldoutResearchResult,assessTerminalResearchGroup} from './config-research.js';
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
@@ -101,7 +101,7 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=n
  else if(!installed&&(!Number.isFinite(h.disk?.freeBytes)||h.disk.freeBytes<(acquired?.owned?0:Math.max(0,bytes-(acquired?.resumeBytes??0))+2*GIB)))reason='Outside guarded disk headroom (2 GiB reserve; downloader rechecks actual disk and resumable bytes)';
  const known=sha&&!installed?state.attempts[artifactKey(scope,sha)]:null;
  if(!reason&&!research&&known?.status==='completed')reason='Already tested for this hardware/runtime/benchmark identity';
- return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v,...(acquired?{acquired}:{}),...(research?{configurations,researchChoice,baselineFit}:{})};
+ return {selection,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v,...(acquired?{acquired}:{}),...(research?{configurations,researchChoice,baselineFit,configurationPlanVerified:typeof research.help==='string'&&/--(?:ctx-size|n-gpu-layers|gpu-layers)\b/.test(research.help)&&typeof h.runtimes?.[r]?.version==='string'&&h.runtimes[r].version.trim().length>0}:{})};
 }
 async function managedFreeBytes(home,deps,observed){
  try{
@@ -226,7 +226,7 @@ export function getAutomationStatus({home,store,now=Date.now}){
  const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
  const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
   const p=r.payload;
-  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
  })??[];
  return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
 }
@@ -312,9 +312,9 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   try{
    previewed=await preview({home,store,refresh:!manual||!store.list({kind:'catalog',limit:100}).some(r=>r.payload.automationCatalog===true),signal:deadline,persist:!dryRun,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force});
    base.catalogId=previewed.catalogId;base.acquisition=previewed.acquisition;
-   const pendingTransfers=pendingAcquisitions(previewed.candidates);
+   let pendingTransfers=pendingAcquisitions(previewed.candidates);
    if(dryRun)return {...base,status:'preview',runtime:previewed.runtime,candidates:previewed.candidates,errors:previewed.errors};
-   const candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
+   let candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
    if(manual&&!candidates.length)throw Error('Model is not in the current discovered catalog; refresh discovery');
    if(!previewed.runtime&&candidates.length)throw Error('No installed supported llama-server runtime detected');
    if(previewed.errors.length)failed=true;
@@ -338,6 +338,49 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     return selectConfiguration({configurations,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,manual:allowManual&&manual,force:allowManual&&force,verifiedResume:c.acquired?.resumeBytes>0,verifiedOwned:c.acquired?.owned===true,now:now()});
    };
    const bestCurrent=()=>research?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
+   const retentionReports=new Map();
+   const cleanTerminalOwned=async()=>{
+    if(!research||p.retention==='keep-all'||deadline.aborted)return 0;
+    s.best=bestCurrent();
+    if(p.retention==='keep-best'&&!s.best)return 0;
+    // Coordinate with the scheduler's owned-runtime lock as well as the
+    // automation lock we already hold. Never remove a model while another job
+    // can be starting/running; a stale or unknown lock is not bypassed.
+    let releaseSchedule,removed=0;
+    try{releaseSchedule=acquireLock(path.join(home,'schedule'));}
+    catch{return 0;}
+    try{
+     const managed=path.join(home,'managed-models');
+     for(const [sha,entry] of Object.entries(s.owned)){
+      if(deadline.aborted)break;
+      if(entry.deletedAt||p.retention==='keep-best'&&sha===s.best?.sha256)continue;
+      // Manual cycles may clean only their own selected exact artifact.
+      const c=previewed.candidates.find(x=>!x.installed&&x.sha256===sha&&(!manual||x.id===modelId));
+      if(!c)continue;
+      const report=assessTerminalResearchGroup({configurations:configFor(c),planVerified:c.configurationPlanVerified===true,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,now:now()});
+      if(!report.terminal){retentionReports.set(sha,{sha256:sha,status:'retained',reason:report.reason});continue;}
+      try{
+       if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){
+        entry.deletedAt=nowISO(now);entry.retentionReason=report.reason;entry.retentionArchiveIds=report.archiveIds;removed++;
+        retentionReports.set(sha,{sha256:sha,status:'deleted',reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,configurations:report.configurations,archiveIds:report.archiveIds});
+        save();
+       }
+      }catch(e){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'owned-identity-or-delete-unconfirmed'});failed=true;}
+     }
+    }finally{releaseSchedule();}
+    return removed;
+   };
+   // A terminal failure's ordinary cooldown may have expired between cycles.
+   // Reclaim eligible owned weights before evaluating the next disk-fit queue.
+   if(await cleanTerminalOwned()){
+    previewed=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force});
+    base.catalogId=previewed.catalogId;base.acquisition=previewed.acquisition;pendingTransfers=pendingAcquisitions(previewed.candidates);
+    // Local catalog entries were captured before the deletion. Do not
+    // fingerprint a stale local alias of a just-deleted owned artifact.
+    const deletedPaths=new Set(Object.values(s.owned).filter(x=>x.deletedAt).map(x=>x.file));
+    for(const c of previewed.candidates)if(c.installed&&c.variant.files?.some(f=>deletedPaths.has(f.path))){c.eligible=false;c.reason='Owned artifact cleaned under retention';}
+    candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
+   }
    let selected=candidates.filter(c=>c.eligible&&(manual||!c.selection?.backoffActive||research));
    // Never ask the adviser to choose ineligible, previously completed or backed-off
    // artifacts. It only reorders already admitted objects and cannot alter config.
@@ -482,10 +525,9 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(!metrics.archiveIds.length||(p.benchmarkMode==='agent'?(!Number.isFinite(metrics.strictSuccessRate)||metrics.measured!==4):metrics.measured!==3))throw Error('Missing complete benchmark archive');
      Object.assign(result,{status:'completed',sha256:fp.sha256,...metrics});
      s.attempts[key]={...s.attempts[key],...result,scope:attemptScope,workloadScope:previewed.scope,finishedAt:nowISO(now),retryAt:null};
-     if(research)s.attempts[key].configurationGroupComplete=!choose(c,fp.sha256,{allowManual:false});
      s.best=bestCurrent();save();
-     if(p.retention==='delete-after-test'||p.retention==='keep-best'&&s.best){
-      const completeGroup=sha=>!research||Object.values(s.attempts).some(a=>a.sha256===sha&&a.workloadScope===previewed.scope&&a.configurationGroupComplete===true&&a.status==='completed');
+     if(!research&&(p.retention==='delete-after-test'||p.retention==='keep-best'&&s.best)){
+      const completeGroup=()=>true;
       const remove=p.retention==='delete-after-test'?(completeGroup(fp.sha256)?[fp.sha256]:[]):Object.keys(s.owned).filter(sha=>sha!==s.best?.sha256&&completeGroup(sha)&&Object.values(s.attempts).some(a=>a.sha256===sha&&(a.scope===previewed.scope||a.workloadScope===previewed.scope)&&a.status==='completed'));
       for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt)continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
      }
@@ -496,6 +538,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     }
     base.results.push(result);
    }
+   await cleanTerminalOwned();if(retentionReports.size)base.retentionActions=[...retentionReports.values()];
    if(dispatched===0&&acquisitions===0&&pendingTransfers.size&&!base.reason)base.reason='Waiting for an incomplete download: current backoff or guarded disk reserve blocks new work';
    base.acquisitionAfter=acquisitionSummary(pendingTransfers,await managedFreeBytes(home,deps),p.maxPendingDownloads);
    if(deadline.aborted)failed=true;
