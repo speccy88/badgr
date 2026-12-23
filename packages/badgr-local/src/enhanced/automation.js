@@ -289,7 +289,7 @@ async function deleteOwned(entry,managed,signal){
 }
 function studySummaries(attempts,scope){
  const groups=new Map();
- for(const row of Object.values(attempts)){if(!row.configuration?.studyKind||!row.sha256||(scope&&row.workloadScope!==scope))continue;const key=row.sha256+':'+row.workloadScope;const group=groups.get(key)??[];group.push(row);groups.set(key,group);}
+ for(const row of Object.values(attempts)){if(!row.configuration?.studyKind||!row.sha256||(scope&&row.workloadScope!==scope))continue;const key=row.sha256+':'+row.workloadScope+':'+(row.configuration.studyGroupIdentity??'legacy-unverified');const group=groups.get(key)??[];group.push(row);groups.set(key,group);}
  return [...groups.values()].map(rows=>({artifact:rows[0].sha256,workloadScope:rows[0].workloadScope,kind:rows[0].configuration.studyKind,attempted:rows.length,completed:rows.filter(r=>r.status==='completed').length,failed:rows.filter(r=>r.status==='failed').length,...(rows[0].configuration.studyKind==='context'?contextCapacity(rows):taguchiSummary(rows))}));
 }
 function resultSummary(store,result){

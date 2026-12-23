@@ -28,7 +28,7 @@ test('sampling bounds, actual API names, and complete-array summaries',()=>{
 test('complete L9 predicts best marginal combination outside observed array and confirms with independent seeds',()=>{
  const plans=planContextSampling({...base,kind:'sampling'});
  const score=s=>.42+.08*Number(s.temperature===.7)+.1*Number(s.topP===.8)+.12*Number(s.topK===40);
- const observations=plans.map(p=>({configuration:p,studyIdentity:p.studyIdentity,status:'completed',matched:true,studyMatched:true,strictSuccessRate:score(p.sampling),correctTasksPerMinute:2,repetitions:2,studyReport:{summary:{wilson95:{lower:.2,upper:.9}}}}));
+ const observations=plans.map(p=>({configuration:p,studyIdentity:p.studyIdentity,status:'completed',matched:true,studyMatched:true,strictSuccessRate:score(p.sampling),correctTasksPerMinute:2,repetitions:2,studyReport:{summary:{measured:8,attempted:8,wilson95:{lower:.2,upper:.9}}}}));
  const analysis=taguchiSummary(observations);
  const prediction={temperature:.7,topP:.8,topK:40,thinking:false};
  assert.deepEqual(analysis.predictedCombination.sampling,prediction);
@@ -43,5 +43,11 @@ test('complete L9 predicts best marginal combination outside observed array and 
  assert.equal(confirmed.confirmation[0].uncertainty.lower,.2);
  const damaged=[...observations];damaged[8]={...damaged[8],configuration:{...damaged[8].configuration,sampling:{...damaged[8].configuration.sampling,topK:40}}};
  assert.equal(taguchiSummary(damaged).complete,false);
+ const other=planContextSampling({...base,settings:{...base.settings,binary:'other-server'},kind:'sampling'});
+ assert.notEqual(other[0].studyGroupIdentity,plans[0].studyGroupIdentity);
+ const mixed=[...observations];mixed[8]={...mixed[8],configuration:other[8]};
+ assert.equal(taguchiSummary(mixed).complete,false);
+ const invalidConfirmation={...observations[0],configuration:next[0],strictSuccessRate:.8,correctTasksPerMinute:3,studyReport:{}};
+ assert.deepEqual(taguchiSummary([...observations,invalidConfirmation]).confirmation,[]);
  assert.equal(planContextSampling({...base,kind:'sampling',prior:[...observations,observations[0]]}).length,0);
 });

@@ -31,11 +31,12 @@ export function planContextSampling({model,hardware,runtime,settings,baseLaunchC
  if(!runtime?.startsWith('llama.cpp-')||hardware?.runtimes?.[runtime]?.available!==true)return [];
  const fit=contextTokens=>evaluateFitPolicy(model,hardware,{runtime,contextTokens,fitPolicy:settings.fitPolicy,maxMemoryBytes:Math.floor((settings.maxMemoryGiB??8)*GIB),cacheTypeK:baseLaunchConfig.cacheTypeK??'f16',cacheTypeV:baseLaunchConfig.cacheTypeV??'f16',microbatch:baseLaunchConfig.microbatchSize??512});
  const plans=[];
+ const studyGroupIdentity=stableHash({schema:'study-group-v1',baseScope,runtime,runtimeVersion:hardware.runtimes[runtime].version??null,binary:settings.binary??null,fitPolicy:settings.fitPolicy,maxMemoryGiB:settings.maxMemoryGiB??8,kind,baseLaunchConfig,contextTokens:requested});
  const add=(id,contextTokens,sampling,contextStudy,confirm=false)=>{
    const f=fit(contextTokens),repetitions=kind==='sampling'?2:1;
    const workload=kind==='context'?'long-context-retrieval-v1':confirm?'sampling-confirmation-v1':'sampling-quick-repeat-v1';
-   const identity=studyIdentity({baseScope,contextTokens,contextStudy,sampling,seed:confirm?223344:42,repetitions,workload});
-   plans.push({id,studyKind:kind,studyIdentity:identity,contextTokens,sampling:normalizeSampling(sampling),contextStudy,workload,repetitions,seeds:repetitions===2?(confirm?[223344,557799]:[42,100045]):[42],launchConfig:{...baseLaunchConfig,contextTokens},fit:f,eligible:f.allowed,reason:f.allowed?null:f.reason});
+   const identity=studyIdentity({baseScope:studyGroupIdentity,contextTokens,contextStudy,sampling,seed:confirm?223344:42,repetitions,workload});
+   plans.push({id,studyKind:kind,studyIdentity:identity,studyGroupIdentity,contextTokens,sampling:normalizeSampling(sampling),contextStudy,workload,repetitions,seeds:repetitions===2?(confirm?[223344,557799]:[42,100045]):[42],launchConfig:{...baseLaunchConfig,contextTokens},fit:f,eligible:f.allowed,reason:f.allowed?null:f.reason});
  };
  if(kind==='context'){
    const cap=Math.min(max,trained);
@@ -90,6 +91,7 @@ function analyseL9(cells){
  const partial={complete:false,cells:cells.length,mainEffects:{},observedBest:null,predictedCombination:null};
  if(cells.length!==9||!cells.every(validL9Cell)||new Set(cells.map(r=>r.configuration.id)).size!==9||new Set(cells.map(r=>r.configuration.studyIdentity)).size!==9)return partial;
  if(new Set(cells.map(r=>stableHash({context:r.configuration.contextTokens,launch:r.configuration.launchConfig,seeds:r.configuration.seeds,workload:r.configuration.workload}))).size!==1)return partial;
+ if(new Set(cells.map(r=>r.configuration.studyGroupIdentity)).size!==1||!cells[0].configuration.studyGroupIdentity)return partial;
  if(cells.some(r=>JSON.stringify(r.configuration.seeds)!==JSON.stringify([42,100045])))return partial;
  // Verify every two-factor pair occurs exactly once, not just marginals.
  for(let i=0;i<FACTORS.length;i++)for(let j=i+1;j<FACTORS.length;j++){
@@ -109,15 +111,15 @@ function analyseL9(cells){
   sampling[factor]=best.level;
  }
  const observedBest=observation([...cells].sort(metricsOrder)[0]);
- return {complete:true,cells:9,mainEffects,observedBest,predictedCombination:{sampling:normalizeSampling(sampling),criterion:'quality-first-throughput-tiebreak',observedInArray:cells.some(r=>JSON.stringify(normalizeSampling(r.configuration.sampling))===JSON.stringify(normalizeSampling(sampling)))}};
+ return {complete:true,cells:9,studyGroupIdentity:cells[0].configuration.studyGroupIdentity,mainEffects,observedBest,predictedCombination:{sampling:normalizeSampling(sampling),criterion:'quality-first-throughput-tiebreak',observedInArray:cells.some(r=>JSON.stringify(normalizeSampling(r.configuration.sampling))===JSON.stringify(normalizeSampling(sampling)))}};
 }
 export function taguchiSummary(rows){
  const candidates=rows.filter(r=>r?.configuration?.workload==='sampling-quick-repeat-v1'&&r.status==='completed'&&r.studyMatched===true);
  const analysis=analyseL9(candidates);
- const confirmation=rows.filter(r=>r?.status==='completed'&&r.studyMatched===true&&r.configuration?.workload==='sampling-confirmation-v1'&&r.repetitions===2&&number(r.strictSuccessRate,0,1)&&number(r.correctTasksPerMinute,0,1e6)).map(r=>({
-   ...observation(r),
-   predictedMatch:analysis.complete&&JSON.stringify(normalizeSampling(r.configuration.sampling))===JSON.stringify(analysis.predictedCombination.sampling),
-   deltaVsObservedBest:analysis.complete?{strictSuccessRate:r.strictSuccessRate-analysis.observedBest.strictSuccessRate,correctTasksPerMinute:r.correctTasksPerMinute-analysis.observedBest.correctTasksPerMinute,comparison:'descriptive-only-independent-seeds'}:null
- }));
+ const matchedConfirmation=rows.filter(r=>r?.status==='completed'&&r.studyMatched===true&&r.configuration?.workload==='sampling-confirmation-v1'&&r.repetitions===2&&number(r.strictSuccessRate,0,1)&&number(r.correctTasksPerMinute,0,1e6)&&analysis.complete&&r.configuration.studyGroupIdentity===analysis.studyGroupIdentity&&r.configuration.id==='taguchi-confirm-predicted'&&JSON.stringify(r.configuration.seeds)===JSON.stringify([223344,557799])&&r.studyReport?.summary?.measured===8&&r.studyReport?.summary?.attempted===8&&number(r.studyReport?.summary?.wilson95?.lower,0,1)&&number(r.studyReport?.summary?.wilson95?.upper,0,1)&&r.studyReport.summary.wilson95.lower<=r.studyReport.summary.wilson95.upper&&JSON.stringify(normalizeSampling(r.configuration.sampling))===JSON.stringify(analysis.predictedCombination.sampling));
+ const confirmation=matchedConfirmation.length===1?matchedConfirmation.map(r=>({
+   ...observation(r),predictedMatch:true,
+   deltaVsObservedBest:{strictSuccessRate:r.strictSuccessRate-analysis.observedBest.strictSuccessRate,correctTasksPerMinute:r.correctTasksPerMinute-analysis.observedBest.correctTasksPerMinute,comparison:'descriptive-only-independent-seeds'}
+ })):[];
  return {...analysis,confirmation,limitations:['Marginal main effects do not resolve interactions.','Independent confirmation compares different seeds descriptively, not proof of global or continuous optimum.']};
 }
