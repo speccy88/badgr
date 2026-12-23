@@ -39,7 +39,7 @@ function compactConfig(c){
 }
 function detailTrial(r){
  const x=r.payload?.trial??r;
- return {recordId:r.id??null,caseId:text(x.id??x.caseId),category:text(x.category,'Unspecified'),seed:num(x.seed),status:text(x.status),strictSuccess:typeof x.strictSuccess==='boolean'?x.strictSuccess:typeof x.correct==='boolean'?x.correct:null,elapsedSeconds:num(x.elapsedSeconds??(Number.isFinite(x.elapsedMs)?x.elapsedMs/1000:null)),toolCalls:num(x.stats?.toolCalls),tokens:num(x.stats?.completionTokens??x.usage?.outputTokens),generationRate:num(x.metrics?.generationTokensPerSecond),promptRate:num(x.metrics?.promptTokensPerSecond),ttftMs:num(x.metrics?.ttftMs),detail:short(x.error?.message??x.error??null,300)};
+ return {recordId:r.id??null,caseId:text(x.id??x.caseId),category:text(x.category,'Unspecified'),seed:num(x.seed),status:text(x.status)+(x.warmup?' (warmup)':''),strictSuccess:typeof x.strictSuccess==='boolean'?x.strictSuccess:typeof x.correct==='boolean'?x.correct:null,elapsedSeconds:num(x.elapsedSeconds??(Number.isFinite(x.elapsedMs)?x.elapsedMs/1000:null)),toolCalls:num(x.stats?.toolCalls),tokens:num(x.stats?.completionTokens??x.usage?.outputTokens),generationRate:num(x.metrics?.generationTokensPerSecond),promptRate:num(x.metrics?.promptTokensPerSecond),ttftMs:num(x.metrics?.ttftMs),detail:short(x.error?.message??x.error??null,300)};
 }
 function exactTrialKey(t){return {id:t.id,version:t.version,seed:t.seed,fixtureHash:t.fixtureHash,budget:t.budget,mode:t.mode,category:t.category,framework:t.framework??null,frameworkVersion:t.frameworkVersion??null};}
 function agentMetrics(p,trs){
@@ -110,7 +110,8 @@ export function buildBenchmarkMatrix(records,{allowDemo=false,inputLimit=10000,d
    const kind=native||mlx?'inference':'endpoint-quality';
    row.runtime=text(v?.runtime??inferRuntime(p));row.config=v?.config||row.config;row.metrics={generationRate:num(v?.generationRate),promptRate:num(v?.promptRate),ttftMs:num(v?.ttft),strictRate:num(s.strictSuccess?.rate??s.strictSuccessRate),strictSuccesses:num(s.strictCorrect??s.strictSuccesses),measured:num(s.validatedCases??s.matchedTokenLengths??s.completed??p.settings?.repetitions),correctTasksPerMinute:num(s.correctTasksPerMinute),peakRamBytes:stat(s,'peakRamBytes','max')??(Number.isFinite(s.reportedPeakMemoryGB?.max)?s.reportedPeakMemoryGB.max*1e9:null),peakVramBytes:stat(s,'peakVramBytes','max')};
    const hw=hardwareKey(p.hardware), rt=inferRuntime(p,row.runtime),version=runtimeVersion(p,rt)??(native?p.tests?.find(t=>t.buildCommit)?.buildCommit:null);
-   const ts=linked.length?linked.map(x=>x.payload.trial).filter(Boolean):Array.isArray(p.trials)?p.trials:[];
+   const allTrials=linked.length?linked.map(x=>x.payload.trial).filter(Boolean):Array.isArray(p.trials)?p.trials:[];
+   const ts=allTrials.filter(t=>t.warmup!==true);
    const settings=p.settings??{}, dims=settings.promptTokens&&settings.generationTokens;
    const exactNative=Boolean((native||mlx)&&dims&&row.metrics.generationRate!==null&&row.metrics.promptRate!==null&&(native?(p.tests??[]).some(t=>t.test==='pp'+settings.promptTokens)&&(p.tests??[]).some(t=>t.test==='tg'+settings.generationTokens):p.summary?.matchedTokenLengths>0));
    const endpointMatched=Boolean(!native&&!mlx&&ts.length&&ts.length===s.trials&&ts.every(t=>t.caseId&&Number.isInteger(t.seed)&&!badStatus.has(t.status)&&typeof t.correct==='boolean'&&Number.isFinite(t.elapsedMs))&&row.metrics.strictRate!==null&&row.metrics.correctTasksPerMinute!==null&&p.benchmarkVersion&&(p.profileConfig?.launchConfig?.contextTokens??p.config?.contextTokens??p.loadInfo?.config?.contextTokens));
@@ -118,10 +119,11 @@ export function buildBenchmarkMatrix(records,{allowDemo=false,inputLimit=10000,d
    const autoInference=Boolean(!native&&!mlx&&p.benchmarkVersion==='automation-inference-v1'&&p.comparable===true&&p.matchedGenerationLength&&ts.length===s.trials&&ts.every(t=>t.caseId&&Number.isInteger(t.seed)&&t.status==='ok'&&t.usage?.outputTokens===p.matchedGenerationLength)&&row.metrics.generationRate!==null);
    const comparable=exactNative||endpointMatched||autoInference;
    const finalKind=autoInference?'inference':kind;
+   if(p.benchmarkVersion==='automation-inference-v1'){row.metrics.measured=num(s.completed);row.metrics.strictRate=null;row.metrics.strictSuccesses=null;row.metrics.correctTasksPerMinute=null;}
    const rankable=Boolean(comparable&&hw&&(version||allowDemo));
    const reason=!comparable?'Different or incomplete measurement protocol; no overall rank':!hw?'Hardware identity unavailable':!version&&!allowDemo?'Runtime version unavailable; no overall rank':'';
    row.status=rankable?'Measured matched set':reason;
-   let details=linked.length?linked.map(detailTrial):ts.map(detailTrial);
+   let details=linked.length?linked.map(detailTrial):allTrials.map(detailTrial);
    if(native)details=(p.tests??[]).map(t=>({recordId:r.id,caseId:text(t.test),status:'native observed',generationRate:t.test?.startsWith('tg')?num(t.rateTokensPerSecond):null,promptRate:t.test?.startsWith('pp')?num(t.rateTokensPerSecond):null,samples:(t.samplesTokensPerSecond??[]).slice(0,30)}));
    setDetails(row,details);
    const protocol=v?.protocol??text(p.benchmarkVersion,'Endpoint observation');

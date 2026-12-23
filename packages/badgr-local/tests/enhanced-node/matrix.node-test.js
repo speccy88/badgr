@@ -74,3 +74,12 @@ test('UI sorting preserves missing measurements last and formatting uses em dash
  assert.equal(formatMatrixValue(null),'—');assert.equal(formatMatrixValue(0),'0');
  assert.equal(formatMatrixValue(.5,'percent'),'50%');assert.equal(formatMatrixValue(2**30,'gib'),'1');
 });
+
+test('automated inference ranks three timed trials and retains but excludes warmup from ranking',()=>{
+ const id='automatic-run';
+ const base={id,at,kind:'performance',payload:{kind:'run',runId:id,model:'Test model',backend:'llama.cpp-cuda',hardware:hw,benchmarkVersion:'automation-inference-v1',matchedGenerationLength:128,comparable:true,qualityEvaluated:false,profileConfig:{runtimeKind:'llama.cpp-cuda',launchConfig:{contextTokens:2048,gpuLayers:99}},summary:{trials:3,completed:3,validatedCases:0,strictCorrect:0,strictSuccess:{rate:null},generationTokensPerSecond:{median:42},promptTokensPerSecond:{median:200}}}};
+ const trials=[true,false,false,false].map((warmup,i)=>({id:'trial-'+i,at,kind:'performance',payload:{kind:'trial',runId:id,trial:{caseId:'case-'+(i===0?1:i),seed:i===0?1:i,warmup,status:'ok',usage:{outputTokens:128},elapsedMs:100}}}));
+ const m=buildBenchmarkMatrix([base,...trials]);
+ const row=m.groups.find(g=>g.rankable&&g.kind==='inference').rows[0];
+ assert.equal(row.metrics.measured,3);assert.equal(row.rank,1);assert.equal(row.metrics.generationRate,42);assert.equal(row.metrics.strictRate,null);assert.equal(row.details.length,4);assert.ok(row.details.some(t=>t.status.includes('warmup')));
+});

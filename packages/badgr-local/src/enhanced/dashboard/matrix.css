@@ -52,3 +52,7 @@
 #matrix-results .bm-overview-table .bm-number small{white-space:normal;max-width:135px;overflow-wrap:anywhere}
 #matrix-results .bm-overview-table .bm-inspect{display:block;margin-top:6px}
 #matrix-results .bm-ranklabel{color:var(--winner)!important;font-weight:800}
+
+/* Keep the rank header readable rather than wrapping "Rank" mid-word. */
+#matrix-results .bm-table .bm-rankcol{min-width:72px;width:72px;white-space:nowrap}
+#matrix-results .bm-table .bm-rankcol .bm-sort{white-space:nowrap;overflow-wrap:normal}
