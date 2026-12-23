@@ -31,4 +31,28 @@ const result=await runSuite({level:'quick',adapter,sandbox,framework})
 ```
 Compare the exact same cases, seeds and sandbox with the reference loop by omitting framework. Native Pi core orchestrates turns and validates tools; Badgr supplies a custom stream function with the same controlled local model adapter, and registers **only** the synthetic benchmark tools. The normal Pi coding CLI, native filesystem and shell tools, sessions, plugins, account resolution and network providers are not instantiated. Framework packages are trusted installed code, not code downloaded or executed on a model's request. Model-requested code never executes outside the verified sandbox. Pi tool rejection, budget termination and tool responses are instrumented in the same evaluator. Actual Pi core tests use a scripted model transport and the non-executing sandbox double; they verify orchestration and rejected-tool handling, not live model performance. A specific real machine's Pi results must not be claimed until a live model and verified sandbox run succeed. The original Pi numreport multi-file benchmark was reconstructed from preserved behavior checks; run level historical-pi-numreport, distinct from the original historical result.
 
-Nanobot [AgentRunner and ToolRegistry](https://github.com/HKUDS/nanobot/tree/c6bbf0cd560abb2562f5678961de04c7a0317396/nanobot/agent) were inspected. A native RPC transport and restricted registry still require verification; probeFramework('nanobot') reports unavailable and createFramework('nanobot') refuses to execute it. Do not substitute the unrestricted Nanobot CLI or a host shell. The historical reconstructed Nanobot-style suites remain fully available through the reference and Pi core loops; that does not imply Nanobot framework performance measurements.
+## Optional native Nanobot runner
+Official [Nanobot AgentRunner and ToolRegistry](https://github.com/HKUDS/nanobot/tree/c6bbf0cd560abb2562f5678961de04c7a0317396/nanobot/agent) were inspected at c6bbf0cd. The matching MIT-licensed nanobot-ai 0.5.1 native Python runner is supported through a separate, networkless verified rootless Podman container. Install/create the separate image **only when required**, using an operator-reviewed immutable official Python 3.12-slim base image digest and the exact 109-package binary wheel dependency lock:
+```sh
+# Use an independently verified official Python image digest, not the literal placeholder.
+podman build --build-arg BASE_IMAGE=docker.io/library/python@sha256:<verified-python-3.12-slim-digest> \
+  -t localhost/badgr-nanobot:0.5.1 packages/badgr-local/frameworks/nanobot
+```
+The image is not fetched or built automatically. Installation occurs inside the build container; no repository code or source-build hooks are allowed (binary wheels only). Verify package provenance and update locks deliberately. Base-image digest selection is explicit so a moving tag cannot silently alter the dependency base. The framework container uses the same rootless restrictions as tools, with 512 MiB memory and no network, host volumes, sockets, credentials, conversation files or native provider configuration. It runs the trusted checked-in JSONL worker, checks the exact installed package version, and registers only proxied schemas. Every model request goes through Badgr's existing configured endpoint and budget guard; every model-requested tool must match a pending call exactly and is handled by Badgr's independently verified tool sandbox. Neither agent code nor the native runner can open a network connection to an inference service. No automatic provider retries; follow-up requests remain budgeted. Frameworks can alter transcript formatting and tool rejection/recovery behavior, so preserve framework identity/version in comparisons.
+
+```js
+import {createFramework,probeFramework} from './packages/badgr-local/src/enhanced/frameworks.js'
+const image='localhost/badgr-nanobot:0.5.1'
+console.log(await probeFramework('nanobot',{image}))
+const framework=await createFramework('nanobot',{image})
+// Pass framework into runSuite with the same model adapter, separate verified tool sandbox and cases.
+```
+If the image, cgroup limitations or version probe fail, the native framework is unavailable. The native 0.5.1 runner and restricted RPC registry were tested using real installed Nanobot with scripted model/tool doubles in a sanitized temporary test process; this is a framework orchestration test, **not** a live-container or model benchmark. Production Podman RPC, live Nanobot model performance, and cross-hardware framework comparisons remain unverified until actually executed on a suitable machine. Do not substitute the unrestricted Nanobot CLI or host shell. The historical reconstructed Nanobot-style fixtures can also be run through reference/Pi loops without implying native Nanobot measurements.
+
+Optional regression tests (with previously prepared exact trusted dependency trees):
+```sh
+BADGR_PI_DEPS_DIR=/absolute/path/to/frameworks/pi \
+BADGR_NANOBOT_PYTHON=/absolute/path/to/test-venv/bin/python \
+npx vitest run tests/enhanced-agent.test.js
+```
+These optional tests execute trusted framework libraries on scripted synthetic data; tool stubs do not execute arbitrary model-provided code in the test process. Never use the test-only RPC stub for a live benchmark.

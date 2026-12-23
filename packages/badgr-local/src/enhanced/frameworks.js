@@ -1,6 +1,7 @@
 // Optional framework orchestration; all executable tools remain behind Badgr's verified sandbox.
 // SPDX-License-Identifier: Apache-2.0
 import { readFile } from 'node:fs/promises';
+import {isDeepStrictEqual} from 'node:util';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { InfrastructureError } from './agent.js';
@@ -108,18 +109,72 @@ export async function createPiDriver({depsDir}={}){
   }};
 }
 
-export async function probeFramework(name,{depsDir}={}){
+export async function probeFramework(name,{depsDir,frameworkSandbox,image}={}){
  if(name==='reference')return {id:name,available:true,execution:'Badgr reference loop'};
  if(name==='pi'||name==='pi-core'){
    try{const driver=await createPiDriver({depsDir});return {id:driver.id,version:driver.version,upstream:driver.upstream,available:true,execution:'Pi core with custom Badgr transport and sandbox-backed tools; secure sandbox still required for executable missions'};}
    catch(e){return {id:'pi-core',version:PI_VERSION,upstream:PI_UPSTREAM,available:false,reason:e.message};}
  }
- if(name==='nanobot')return {id:name,available:false,upstream:'c6bbf0cd560abb2562f5678961de04c7a0317396',reason:'Native AgentRunner/ToolRegistry RPC adapter not yet verified; never run Nanobot CLI with its host workspace, native shell/file tools, plugins, sessions or network providers as a benchmark substitute.'};
+ if(name==='nanobot'){
+   try{const d=await createNanobotDriver({frameworkSandbox,image});return {id:d.id,version:d.version,upstream:d.upstream,available:true,isolation:d.isolation,execution:'Verified networkless container; restricted RPC provider and registry'};}
+   catch(e){return {id:'nanobot-runner',version:NANOBOT_VERSION,upstream:NANOBOT_UPSTREAM,available:false,reason:e.message};}
+ }
  return {id:name,available:false,reason:'Unknown framework'};
 }
 export async function createFramework(name,options){
  if(!name||name==='reference')return undefined;
  if(name==='pi'||name==='pi-core')return createPiDriver(options);
+ if(name==='nanobot')return createNanobotDriver(options);
  const capability=await probeFramework(name,options);
  throw new InfrastructureError(capability.reason);
+}
+
+// Nanobot is installed in a separate audited OCI image and the native AgentRunner
+// receives only RPC tool proxies. It never sees an endpoint, secret, or host workspace.
+const NANOBOT_VERSION='0.5.1';
+const NANOBOT_UPSTREAM='c6bbf0cd560abb2562f5678961de04c7a0317396';
+export async function createNanobotDriver({frameworkSandbox,image='localhost/badgr-nanobot:0.5.1'}={}){
+ const {PodmanSandbox}=await import('./agent.js');
+ const isolated=frameworkSandbox??new PodmanSandbox({image,memoryMiB:512});
+ const workerSource=await readFile(new URL('./frameworks/nanobot_bridge.py',import.meta.url),'utf8');
+ let isolation;
+ try{
+   isolation=await isolated.verify();
+   const probe=await isolated.runRpc({workerSource,input:{probe:true},onRequest:()=>{throw new InfrastructureError('Probe attempted a model/tool request')},timeoutMs:20000,maxRequests:0});
+   if(!isolation.verified||probe?.version!==NANOBOT_VERSION||probe?.runner!=='AgentRunner')throw new Error('Native Nanobot version/runner probe failed');
+ }catch(e){throw new InfrastructureError('Nanobot cannot be enabled: '+errorText(e));}
+ return {id:'nanobot-runner',version:NANOBOT_VERSION,upstream:NANOBOT_UPSTREAM,isolation,async run({initialMessages,tools,complete,invoke,signal,budget,model}){
+   let pending=[], sequence=0,directToolError=false;
+   const flushRejected=async()=>{
+     for(const call of pending)await invoke(call,{rejected:'Nanobot rejected or did not dispatch this tool call'});
+     pending=[];
+   };
+   const onRequest=async(kind,payload)=>{
+     if(kind==='model'){
+       await flushRejected();
+       if(!Array.isArray(payload.messages)||!Array.isArray(payload.toolNames))throw new InfrastructureError('Malformed native model request');
+       const result=await complete(payload.messages,{allowedToolNames:payload.toolNames});
+       const msg=result.message;
+       if(!tools.length&&msg.tool_calls?.length){directToolError=true;throw new Error('Tool calls on direct mission');}
+       const calls=(msg.tool_calls??[]).map(call=>({...call,id:'nb-'+(++sequence)}));
+       pending=[...calls];
+       return {...result,message:{...msg,tool_calls:calls}};
+     }
+     if(kind==='tool'){
+       const i=pending.findIndex(c=>{if(c.function?.name!==payload.name)return false;try{return isDeepStrictEqual(JSON.parse(c.function?.arguments??'{}'),payload.args)}catch{return false}});
+       if(i<0)throw new InfrastructureError('Native framework attempted an unrequested tool');
+       const raw=pending.splice(i,1)[0];
+       return invoke(raw);
+     }
+     throw new InfrastructureError('Unknown native RPC request');
+   };
+   let result;
+   try{result=await isolated.runRpc({workerSource,input:{initialMessages,tools,budget,model},onRequest,timeoutMs:budget.timeoutMs,signal,maxRequests:budget.maxIterations+budget.maxToolCalls+8});}
+   catch(e){if(directToolError)return {content:'',status:'model_failure',error:'Tool calls on direct mission'};throw e;}
+   await flushRejected();
+   const stop=String(result?.stopReason??'');
+   if(['completed','stop'].includes(stop))return {content:String(result.content??''),status:'completed'};
+   if(stop.includes('iteration')||stop.includes('budget'))return {content:String(result.content??''),status:'budget_exceeded',error:result.error??stop};
+   return {content:String(result?.content??''),status:'model_failure',error:String(result?.error??stop??'Native runner failed')};
+ }};
 }

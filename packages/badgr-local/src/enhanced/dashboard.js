@@ -50,6 +50,11 @@ export async function createDashboard({dir,port=8765}={}){
         const records=store.list({kind,limit:1000});
         return reply(200,'application/json',JSON.stringify({schema:1,records,summary:quantileSummary(records)}));
       }
+      if(url.pathname==='/api/recommend'){
+        const {recommendRuns}=await import('./recommendation.js');
+        const workload=url.searchParams.get('workload')??'agent',sort=url.searchParams.get('sort')??'throughput';
+        return reply(200,'application/json',JSON.stringify(recommendRuns(store.list({kind:'agent',limit:10000}),{workload,sort})));
+      }
       if(url.pathname==='/api/estimate'){
         const hardware=store.list({kind:'hardware',limit:1000}).find(r=>r.id===url.searchParams.get('hardware'));
         const catalog=store.list({kind:'catalog',limit:1000}).find(r=>r.id===url.searchParams.get('catalog'));

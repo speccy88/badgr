@@ -3,7 +3,9 @@ import {mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {buildCases,runSuite,runMission,summarize,createOpenAIAdapter,PodmanSandbox,redact,InfrastructureError,ModelProtocolError} from '../src/enhanced/agent.js';
-import {createPiDriver,probeFramework,createFramework} from '../src/enhanced/frameworks.js';
+import { createInterface } from 'node:readline';
+import { spawn } from 'node:child_process';
+import {createPiDriver,createNanobotDriver,probeFramework,createFramework} from '../src/enhanced/frameworks.js';
 const adapter=(replies)=>({model:'scripted-test-only',kind:'test-double',complete:async({messages})=>{
  const next=replies.shift();if(typeof next==='function')return next(messages);
  if(next===undefined)throw new Error('unexpected call');
@@ -101,7 +103,7 @@ describe('benchmark cases',()=>{
    expect(r.checks.outputMarkers).toBe(false);expect(r.strictSuccess).toBe(false);
  });
  it('reports unavailable optional frameworks explicitly without invoking native CLI',async()=>{
-   const c=await probeFramework('nanobot');expect(c.available).toBe(false);await expect(createFramework('nanobot')).rejects.toThrow('not yet verified');
+   const options={frameworkSandbox:{verify:async()=>{throw Error('no verified container')}}};const c=await probeFramework('nanobot',options);expect(c.available).toBe(false);await expect(createFramework('nanobot',options)).rejects.toThrow('cannot be enabled');
    const pi=await probeFramework('pi',{depsDir:'/nonexistent'});expect(pi.available).toBe(false);
  });
  it.skipIf(!process.env.BADGR_PI_DEPS_DIR)('native Pi core executes same instrumented multi-turn loop without default tools',async()=>{
@@ -115,6 +117,32 @@ describe('benchmark cases',()=>{
    const c=buildCases('quick').find(c=>c.mode==='agent'),sandbox=fakeSandbox();
    const r=await runMission(c,{framework,sandbox,adapter:adapter([call('1','unknown_tool',{}),call('2','read_file',{path:'answer.txt'}),response(c.expected.final.value)])});
    expect(r.strictSuccess).toBe(true);expect(r.stats.hallucinatedTools).toBe(1);expect(sandbox.executions).toBe(1);
+ });
+ it.skipIf(!process.env.BADGR_NANOBOT_PYTHON)('native Nanobot AgentRunner sends model and tool RPC only (scripted adapter)',async()=>{
+   const frameworkSandbox={
+     verify:async()=>({verified:true,adapter:'trusted-test-process-not-real-isolation'}),
+     async runRpc({workerSource,input,onRequest}){
+       const dir=await mkdtemp(join(tmpdir(),'badgr-nanobot-test-'));
+       const child=spawn(process.env.BADGR_NANOBOT_PYTHON,['-I','-B','-c',workerSource],{cwd:dir,env:{HOME:dir,PATH:'/usr/bin:/bin',LANG:'C.UTF-8'},stdio:['pipe','pipe','pipe']});
+       let errorText='',final;
+       const close=new Promise(res=>child.once('close',res));
+       child.stderr.on('data',d=>errorText+=d);
+       child.stdin.write(JSON.stringify(input)+'\n');
+       try{
+         for await(const line of createInterface({input:child.stdout})){
+           const e=JSON.parse(line);
+           if(e.type==='request')child.stdin.write(JSON.stringify({id:e.id,result:await onRequest(e.kind,e.payload)})+'\n');
+           else if(e.type==='done'){final=e.result;child.stdin.end();}
+           else throw Error(e.error);
+         }
+         expect(await close).toBe(0);return final;
+       }finally{child.kill('SIGKILL');await rm(dir,{recursive:true,force:true});}
+     }
+   };
+   const framework=await createNanobotDriver({frameworkSandbox});
+   const c=buildCases('quick').find(c=>c.mode==='agent'),sandbox=fakeSandbox();
+   const r=await runMission(c,{framework,sandbox,adapter:adapter([call('1','read_file',{path:'answer.txt'}),messages=>{expect(messages.at(-1).role).toBe('tool');expect(messages.at(-1).content).toContain(c.expected.final.value);return {message:response(c.expected.final.value),usage:{prompt_tokens:15,completion_tokens:1},finishReason:'stop'};}])});
+   expect(r.strictSuccess).toBe(true);expect(r.framework).toBe('nanobot-runner');expect(sandbox.executions).toBe(1);
  });
  it('expires missing container executable safely and redacts credentials',async()=>{
    const sandbox=new PodmanSandbox({command:'badgr-nonexistent-container-executable'});

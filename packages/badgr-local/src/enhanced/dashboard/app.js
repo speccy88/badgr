@@ -43,6 +43,12 @@ function renderComparisons(){
 function renderHistory(){const kind=id('filter').value;const subset=rows.filter(r=>!kind||kind===r.kind);id('history').replaceChildren(...(subset.length?subset.map(details):[empty('No matching records.')]));}
 for(const b of document.querySelectorAll('[data-tab]'))b.addEventListener('click',()=>{for(const x of document.querySelectorAll('main>section'))x.hidden=x.id!==b.dataset.tab;for(const x of document.querySelectorAll('[data-tab]'))x.classList.toggle('selected',x===b);});
 id('filter').addEventListener('change',renderHistory);
+id('recommend-form').addEventListener('submit',async ev=>{ev.preventDefault();const target=id('recommend-results');target.replaceChildren(empty('Calculating matched sets…'));try{
+ const data=await json('/api/recommend?'+new URLSearchParams({workload:id('recommend-workload').value,sort:id('recommend-sort').value}));
+ const blocks=[];for(const g of data.groups){const card=el('article');card.append(el('h2',(g.comparative?'Matched ranking':'Single measured configuration')+' · '+g.matchedCases+' trials'));const table=el('table'),head=el('tr');for(const h of ['Model','Strict success','Correct/min','Median s','Pareto'])head.append(el('th',h));table.append(head);
+ for(const r of g.rows){const row=el('tr');row.append(el('td',r.model??'Unknown model'),el('td',r.strictSuccesses+'/'+r.cases),el('td',fmt(r.correctTasksPerMinute)),el('td',fmt(r.medianLatencySeconds)),el('td',g.paretoFrontier.includes(r.runId)?'Yes':'No'));table.append(row);}card.append(table);if(g.topTwoPaired)card.append(el('p','Top-two exact paired p-value: '+fmt(g.topTwoPaired.pValue)+' (conditional, no cross-group inference).'));blocks.push(card);}
+ target.replaceChildren(...(blocks.length?blocks:[empty('No complete measured matching workload sets.')]),el('p',data.skipped.length+' run(s) excluded for incomplete/unmatched evidence. Ranking is conditional, not universal intelligence.'));
+ }catch(e){target.replaceChildren(empty(e.message));}});
 id('estimate').addEventListener('submit',async ev=>{ev.preventDefault();const target=id('ladder-results');target.replaceChildren(empty('Calculating…'));try{
  const qs=new URLSearchParams({hardware:id('hardware-select').value,catalog:id('catalog-select').value,context:id('context').value,runtime:id('runtime').value});
  const data=await json('/api/estimate?'+qs);const table=el('table'),head=el('tr');for(const h of ['Model','Quantization','Fit','Estimate details'])head.append(el('th',h));table.append(head);

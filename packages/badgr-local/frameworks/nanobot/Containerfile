@@ -1,0 +1,7 @@
+# Pass an operator-reviewed immutable official Python 3.12-slim image digest.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+COPY requirements.lock /tmp/badgr-nanobot-requirements.lock
+RUN python -m pip install --no-cache-dir --only-binary=:all: -r /tmp/badgr-nanobot-requirements.lock \
+ && python -I -c "from importlib.metadata import version; assert version('nanobot-ai') == '0.5.1'"
+# Badgr overrides the entrypoint, applies rootless limits and disables networking at runtime.

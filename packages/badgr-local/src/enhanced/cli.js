@@ -22,6 +22,8 @@ const HELP=`Usage: badgr enhance <command> [options]
   sync-serve --config FILE      Start authenticated result-only coordinator
   sync-push --config FILE       Push summary records to private coordinator
   framework-probe --config FILE Inspect optional agent framework
+  recommend [--config FILE]      Rank matched measured workload results
+  calibrate --config FILE        Compare matched footprint samples; optional scope calibration
   history [--kind KIND]         Read versioned private records
   export --format json|csv|html|md|svg --file FILE
   import --file FILE            Merge compatible records from a trusted offline export
@@ -52,7 +54,7 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','estimate','probe','perf','native-bench','native-mlx','tune','agent','plan','scheduled-run','sync-serve','sync-push','framework-probe']);
+const configCommands=new Set(['discover','estimate','probe','perf','native-bench','native-mlx','tune','agent','plan','scheduled-run','sync-serve','sync-push','framework-probe','calibrate']);
 const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
@@ -124,11 +126,11 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     const adapter=createOpenAIAdapter({baseUrl:c.baseUrl,model:c.model,apiKey:c.apiKey,extensions:c.extensions,allowRemote:false});
     const sandbox=c.image?new PodmanSandbox({image:c.image,rootDir:c.rootDir}):null;
     const hardware=await profile(),runId=randomUUID();
-    const {createFramework}=await import('./frameworks.js');const framework=c.framework?await createFramework(c.framework,{depsDir:c.depsDir}):undefined;
+    const {createFramework}=await import('./frameworks.js');const framework=c.framework?await createFramework(c.framework,{depsDir:c.depsDir,image:c.frameworkImage}):undefined;
     const r=await runSuite({level:c.level??'quick',adapter,sandbox,framework,signal:abort.signal,budget:c.budget,
-      onResult:row=>store.add(envelope('agent',safePayload({kind:'trial',runId,model:c.model,hardware,trial:row})))});
+      onResult:row=>store.add(envelope('agent',safePayload({kind:'trial',runId,model:c.model,artifactId:c.artifactId??null,hardware,trial:row})))});
     const {results,...summaryRecord}=r;
-    persist('agent',summaryRecord,{kind:'run',runId,model:c.model,hardware});
+    persist('agent',summaryRecord,{kind:'run',runId,model:c.model,artifactId:c.artifactId??null,hardware});
     if(r.summary?.disabled||r.summary?.infrastructureFailures)return 1;break;
   }
   case 'plan':{
@@ -140,8 +142,19 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     const known=store.list({kind:'performance',limit:10000}).flatMap(r=>r.payload.kind==='run'&&r.payload.artifactId&&!r.payload.loadFailure&&!r.payload.cleanupFailure&&r.payload.summary?.completed>0&&!r.payload.summary?.infrastructureFailures?[{id:r.payload.artifactId}]:[]);
     persist('plan',planCandidates({variants:catalog.variants,hardware,estimate:estimateCompatibility,limits:c.limits,known}));break;
   }
+  case 'recommend':{
+    const {recommendRuns}=await import('./recommendation.js');
+    print(recommendRuns(store.list({kind:'agent',limit:10000}),c));break;
+  }
+  case 'calibrate':{
+    const {compareMeasuredFootprint,buildOverheadCalibration,predictCalibratedFootprint}=await import('./compatibility.js');
+    if(Array.isArray(c.samples)&&c.scope){const calibration=buildOverheadCalibration(c.scope,c.samples);const prediction=c.estimate?predictCalibratedFootprint(c.estimate,calibration,c.scope,{diagnosticExtrapolation:c.diagnosticExtrapolation===true}):null;persist('compatibility',{source:'calibration-diagnostic',calibration,prediction});}
+    else if(c.estimate&&c.observation)persist('compatibility',{source:'calibration-diagnostic',comparison:compareMeasuredFootprint(c.estimate,c.observation)});
+    else throw new Error('Expected estimate and observation, or scoped samples');
+    break;
+  }
   case 'framework-probe':{
-    const {probeFramework}=await import('./frameworks.js');const r=await probeFramework(c.framework??'reference',{depsDir:c.depsDir});print(r);if(!r.available)return 1;break;
+    const {probeFramework}=await import('./frameworks.js');const r=await probeFramework(c.framework??'reference',{depsDir:c.depsDir,image:c.frameworkImage});print(r);if(!r.available)return 1;break;
   }
   case 'scheduled-run':{
     if(!o['dry-run'])throw new Error('CLI scheduled-run currently supports dry-run only; trusted application callbacks may use runScheduled with a verified pre-job guard.');

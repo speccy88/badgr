@@ -199,21 +199,69 @@ export class PodmanSandbox {
     }return dir;}catch(e){await this.cleanup(dir);throw e;}
   }
   async cleanup(dir){await rm(dir,{recursive:true,force:true});}
-  async #run(dir,argv,input,{timeoutMs=20000,signal}={}){
+  #containerArgs(name,argv){
     if(!this.#verifiedImage)throw new InfrastructureError('Sandbox not verified');
-    const name='badgr-eval-'+randomUUID();
     // Avoid inheriting arbitrary image entrypoint; no remote pulls, network or host socket.
     const uid=process.getuid?.(),gid=process.getgid?.();
     if(uid===undefined||uid===0)throw new InfrastructureError('Unprivileged Linux or macOS client required');
-    if(dir.includes(',')||dir.includes(':'))throw new InfrastructureError('Sandbox workspace path contains reserved characters');
     const args=['run','--name',name,'--rm','--pull=never','--network=none','--userns=keep-id','--user',uid+':'+gid,
       '--cap-drop=ALL','--security-opt=no-new-privileges','--read-only','--tmpfs','/tmp:rw,nosuid,nodev,noexec,size=32m',
       '--pids-limit',String(this.maxPids),'--memory',this.memoryMiB+'m','--memory-swap',this.memoryMiB+'m',
       '--cpus',String(this.cpus),'--ulimit','fsize=524288:524288','--ulimit','nofile=128:128','--ulimit','core=0:0',
       '--tmpfs','/work:rw,nosuid,nodev,noexec,size=16m,mode=1777','--workdir','/work','--env','HOME=/tmp','--env','PYTHONDONTWRITEBYTECODE=1','--env','BADGR_MEMORY_LIMIT='+this.memoryMiB*1024*1024,'--env','BADGR_PID_LIMIT='+this.maxPids,'--env','BADGR_CPU_LIMIT='+this.cpus,'--entrypoint',argv[0],'-i',this.#verifiedImage,...argv.slice(1)];
-    try{return await bounded(this.command,args,{stdin:input,timeoutMs,signal,maxOutput:MAX_STATE*2+MAX_OUTPUT});}
+    return args;
+  }
+  async #run(dir,argv,input,{timeoutMs=20000,signal}={}){
+    const name='badgr-eval-'+randomUUID();
+    try{return await bounded(this.command,this.#containerArgs(name,argv),{stdin:input,timeoutMs,signal,maxOutput:MAX_STATE*2+MAX_OUTPUT});}
     catch(e){throw new InfrastructureError('Container invocation failed: '+e.message);}
     finally{await bounded(this.command,['rm','--force','--ignore',name],{timeoutMs:5000,maxOutput:4096}).catch(()=>{});}
+  }
+  async runRpc({workerSource,input,onRequest,timeoutMs=240000,signal,maxRequests=128}){
+    // The trusted framework worker lives in a verified, networkless container. No volumes,
+    // native agent host paths, provider credentials or sockets. Only bounded JSONL crosses.
+    if(typeof workerSource!=='string'||workerSource.length>65536)throw new InfrastructureError('Invalid framework worker');
+    const name='badgr-framework-'+randomUUID(),args=this.#containerArgs(name,['python','-I','-B','-c',workerSource]);
+    const child=spawn(this.command,args,{stdio:['pipe','pipe','pipe'],windowsHide:true});
+    const endSignal=AbortSignal.any([AbortSignal.timeout(timeoutMs),...(signal?[signal]:[])]);
+    const abort=()=>child.kill('SIGKILL');
+    endSignal.addEventListener('abort',abort,{once:true});if(endSignal.aborted)abort();
+    let stderr='',requestCount=0,sequence=0,final,buffer=Buffer.alloc(0),done=false;
+    const close=new Promise((resolvePromise)=>{child.once('error',e=>resolvePromise({error:e.message}));child.once('close',code=>resolvePromise({code}));});
+    child.stderr.on('data',b=>{if(stderr.length<4096)stderr+=(b.toString('utf8')).slice(0,4096-stderr.length)});
+    child.stdin.on('error',()=>{});
+    const send=async(obj)=>{
+      const line=JSON.stringify(obj)+'\n';
+      if(Buffer.byteLength(line)>2_000_000)throw new InfrastructureError('Framework message exceeds protocol budget');
+      await new Promise((res,rej)=>child.stdin.write(line,e=>e?rej(e):res()));
+    };
+    try{
+      await send(input);
+      for await(const data of child.stdout){
+        buffer=Buffer.concat([buffer,data]);
+        while(buffer.includes(10)){
+          const i=buffer.indexOf(10);if(i>2_000_000)throw new InfrastructureError('Framework line exceeded budget');
+          const line=buffer.subarray(0,i);buffer=buffer.subarray(i+1);
+          let event;try{event=JSON.parse(line.toString('utf8'));}catch{throw new InfrastructureError('Invalid framework protocol message');}
+          if(done)throw new InfrastructureError('Extra framework messages after completion');
+          if(event.type==='request'){
+            if(++requestCount>maxRequests||event.id!==++sequence||!['model','tool'].includes(event.kind))throw new InfrastructureError('Framework RPC budget or sequence exceeded');
+            const result=await onRequest(event.kind,event.payload);
+            await send({id:event.id,result});
+          }else if(event.type==='done'){done=true;final=event.result;child.stdin.end();}
+          else if(event.type==='error'){throw new InfrastructureError('Framework worker error: '+String(event.error).slice(0,600));}
+          else throw new InfrastructureError('Unexpected framework message');
+        }
+        if(buffer.length>2_000_000)throw new InfrastructureError('Framework line exceeded budget');
+      }
+      const exited=await close;
+      if(endSignal.aborted)throw new Error('Framework timed out or cancelled');
+      if(!done||exited.code!==0||buffer.length)throw new InfrastructureError('Framework container failed: '+(exited.error??stderr.slice(0,600)));
+      return final;
+    }finally{
+      endSignal.removeEventListener('abort',abort);child.kill('SIGKILL');
+      await bounded(this.command,['rm','--force','--ignore',name],{timeoutMs:5000,maxOutput:4096}).catch(()=>{});
+    }
   }
   async execute(dir,tool,args,limits={}){
     const state=await readState(dir);
@@ -370,14 +418,14 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
       dir=await sandbox.createWorkspace(mission.fixture);
     }
     const tools=mission.mode==='agent'?TOOLS:[];
-    const complete=async (history)=>{
+    const complete=async (history,{allowedToolNames}={})=>{
       if(stats.iterations>=budget.maxIterations)throw new BenchmarkBudgetError('Iteration budget exceeded');
       if(missionSignal.aborted)throw new Error('Mission timeout or cancellation');
       stats.iterations++;
       const callStart=performance.now();
       const requestSignal=AbortSignal.any([missionSignal,AbortSignal.timeout(budget.requestTimeoutMs)]);
       let r;
-      try{r=await adapter.complete({messages:[...history],tools,seed,budget,signal:requestSignal});}
+      try{r=await adapter.complete({messages:[...history],tools:allowedToolNames===undefined?tools:tools.filter(t=>allowedToolNames.includes(t.function.name)),seed,budget,signal:requestSignal});}
       catch(e){if(requestSignal.aborted)throw new Error('Model request timed out or cancelled');if(e instanceof ModelProtocolError)throw e;throw new InfrastructureError('Model request failed: '+e.message);}
       const msg=r?.message;
       if(!msg||typeof msg!=='object'||Array.isArray(msg)||(msg.content!==undefined&&msg.content!==null&&typeof msg.content!=='string')||(msg.tool_calls!==undefined&&msg.tool_calls!==null&&!Array.isArray(msg.tool_calls)))throw new ModelProtocolError('Invalid model message protocol');
