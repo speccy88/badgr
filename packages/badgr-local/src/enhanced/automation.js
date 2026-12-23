@@ -1,3 +1,4 @@
+import {rankResearchCandidates} from './ai-research.js';
 import {childEnvironment} from './child-environment.js';
 // Local-first autonomous benchmark orchestration. Apache-2.0.
 import fs from 'node:fs';
@@ -20,7 +21,7 @@ import {RESEARCH_MODES,RESEARCH_KNOBS,baseLaunchConfig,planConfigurations,select
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,promotionMode:'off',promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,promotionMode:'off',promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -29,10 +30,11 @@ function read(file,otherwise,max=64*1024*1024){
 }
 function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
- for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
- for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,6,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
+ for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,6,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true],['aiDailyCallLimit',0,10000,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
  if(!['off','ngram-cache','ngram-dynamic'].includes(p.ssdMode)||typeof p.ssdCachePath!=='string'||p.ssdCachePath.length>4096||(p.ssdCachePath&&!path.isAbsolute(p.ssdCachePath)))throw Error('Invalid SSD cache settings');
  if(p.ssdMode==='ngram-cache'&&!p.ssdCachePath)throw Error('SSD cache requires an explicitly selected existing local cache file');
+ if(typeof p.aiModel!=='string'||!/^gpt-[A-Za-z0-9._-]{1,80}$/.test(p.aiModel))throw Error('Invalid OpenAI research model');
  if(!RESEARCH_MODES.includes(p.researchMode)||!RESEARCH_KNOBS.includes(p.researchKnobs)||!['off','heldout'].includes(p.promotionMode))throw Error('Invalid research or promotion preference');
  if(p.researchMode==='balanced'&&p.ssdMode!=='off')throw Error('Configuration research requires SSD optimization off; benchmark each decoding strategy separately');
  if(p.promotionMode==='heldout'&&p.benchmarkMode!=='agent')throw Error('Held-out promotion requires agent benchmark mode');
@@ -163,9 +165,9 @@ export function getAutomationStatus({home,store,now=Date.now}){
  const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
  const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
   const p=r.payload;
-  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
  })??[];
- return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,archives};
+ return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,aiDaily:s.aiDaily??null,archives};
 }
 async function sandboxChoice(p){
  if(p.sandboxImage!=='auto')return p.sandboxImage;
@@ -271,7 +273,39 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     return selectConfiguration({configurations,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,manual:allowManual&&manual,force:allowManual&&force});
    };
    const bestCurrent=()=>research?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
-   const selected=candidates.filter(c=>c.eligible&&(manual||!c.selection?.backoffActive||research));
+   let selected=candidates.filter(c=>c.eligible&&(manual||!c.selection?.backoffActive||research));
+   // Never ask the adviser to choose ineligible, previously completed or backed-off
+   // artifacts. It only reorders already admitted objects and cannot alter config.
+   if(p.aiResearch&&!manual&&selected.length&& !deadline.aborted){
+    const eligible=selected.filter(c=>!c.installed&&c.sha256&&!c.selection?.backoffActive&&(()=>{
+      const x=choose(c,c.sha256,{allowManual:false});if(!x)return false;
+      const a=s.attempts[x.key];return a?.status!=='completed'&&!archiveCompletion(store,x.key)&&!(a?.retryAt&&Date.parse(a.retryAt)>now())&&(research||!previousComparable(store,x.scope,c.sha256,previewed.runtime,p.contextTokens));
+    })());
+    const day=new Date(now()).toISOString().slice(0,10);
+    const calls=s.aiDaily?.day===day?s.aiDaily.calls:0;
+    if(eligible.length<2)base.aiDecision={source:'deterministic-fallback',model:p.aiModel,reason:'insufficient-eligible-candidates',usage:{},selected:[]};
+    else if(p.aiDailyCallLimit&&calls>=p.aiDailyCallLimit)base.aiDecision={source:'deterministic-fallback',model:p.aiModel,reason:'daily-adviser-call-limit',usage:{},selected:[]};
+    else try{
+     // Reserve the attempt before network I/O; crash/restart does not reset cap.
+     s.aiDaily={day,calls:calls+1};save();
+     // Only current public immutable catalog objects can contribute matched
+     // synthetic numeric observations. No prompts, generated text or paths.
+     const observations=Object.values(s.attempts).filter(a=>a.status==='completed'&&(a.workloadScope===previewed.scope||a.scope===previewed.scope)).flatMap(a=>{
+      const c=candidates.find(x=>!x.installed&&x.sha256===a.sha256&&x.variant?.source==='huggingface');
+      if(!c)return [];
+      return [{synthetic:true,matched:true,completed:true,repo:c.variant.repo,generationTokensPerSecond:a.generationTokensPerSecond,strictSuccessRate:a.strictSuccessRate,correctTasksPerMinute:a.correctTasksPerMinute}];
+     }).slice(-32);
+     const advise=deps.rankResearch??rankResearchCandidates;
+     const response=await advise({candidates:eligible,observations,enabled:true,model:p.aiModel,strategy:p.fitPolicy,signal:deadline,timeoutMs:15000,maxOutputTokens:768});
+     const order=response?.candidates,decision=response?.decision;
+     const exact=Array.isArray(order)&&order.length===eligible.length&&new Set(order).size===eligible.length&&order.every(c=>eligible.includes(c));
+     if(!exact||!decision||!['openai-responses','deterministic-fallback'].includes(decision.source))throw Error('Invalid adviser result');
+     if(decision.source==='openai-responses'){const slots=new Set(eligible);let i=0;selected=selected.map(c=>slots.has(c)?order[i++]:c);}
+     // The actual provider returns a strict enum/opaque-ID decision; archive
+     // only its validated labels, numeric API usage and selected public IDs.
+     base.aiDecision=decision;
+    }catch{base.aiDecision={source:'deterministic-fallback',model:p.aiModel,reason:'adviser-unavailable-or-invalid',usage:{},selected:[]};}
+   }
 
    if(!selected.length){base.reason=manual?candidates[0]?.reason:'No new compatible candidates';}
    const needsSandbox=selected.length&&p.benchmarkMode==='agent';

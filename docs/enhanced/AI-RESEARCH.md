@@ -94,3 +94,15 @@ node --test packages/badgr-local/tests/enhanced-node/ai-research.node-test.js
 Mock-based tests verify ranking, secret and metadata filter boundaries, strict
 output rejection, cancellation/timeouts, absence of retries, keyfile
 permissions and symlink rejection. They do not spend API credits.
+
+## Enable the bounded adviser in automation
+
+The default remains local deterministic discovery and selection. Explicitly enable the optional adviser:
+
+```sh
+badgr enhance automation-config --ai-research true --ai-model gpt-6.2-sol --ai-daily-call-limit 48
+```
+
+Equivalent preferences are available in the Automation web and terminal interfaces. The key is read only by the parent process from a protected keyfile or supported environment variable, not from preferences. Enhanced child runtimes, probes and sandbox subprocesses receive an environment with the hosted API credential and keyfile path removed; this is not a security boundary against arbitrary untrusted native software installed by the operator.
+
+The adviser is called at most once per non-manual actual cycle, only when at least two eligible public immutable artifacts remain after fit/dedup/backoff. It receives bounded metadata and matched synthetic numeric measurements from currently public catalog artifacts, never local names, files, prompts, outputs or credentials. Calls use a 15-second bound and a maximum 768 output tokens. The UTC daily limit defaults to 48 authorized attempts; set 0 explicitly for no daily limit. A reservation is persisted before I/O. Failed requests fall back to deterministic ordering, without retries. Dry runs, manual model selection and disabled automation do not call the adviser. The archived advisory model, reason and token usage describe a suggestion, never a benchmark result or authority to bypass memory admission, native config, download, sandbox, or watchdog checks.

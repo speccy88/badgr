@@ -8,10 +8,10 @@ const fields={
  mode:'auto-mode',intervalHours:'auto-interval',retention:'auto-retention',runtime:'auto-runtime',
  benchmarkMode:'auto-benchmark-mode',fitPolicy:'auto-fit-policy',discoveryRepos:'auto-discovery-repos',discoveryPages:'auto-discovery-pages',minModelGiB:'auto-min-size',maxModelGiB:'auto-max-size',maxMemoryGiB:'auto-memory-limit',ssdMode:'auto-ssd-mode',maxSsdGiB:'auto-ssd-limit',ssdCachePath:'auto-ssd-path',maxCandidates:'auto-max-candidates',query:'auto-query',enabled:'auto-enabled',
  binary:'auto-binary',modelRoots:'auto-root',sandboxImage:'auto-sandbox',localOnly:'auto-local-only',
- researchMode:'auto-research-mode',researchKnobs:'auto-research-knobs',maxResearchConfigs:'auto-max-research-configs',promotionMode:'auto-promotion-mode',promotionCases:'auto-promotion-cases',promotionMinStrict:'auto-promotion-strict',promotionMinCorrectPerMinute:'auto-promotion-throughput',maxJobMinutes:'auto-max-job-minutes',maxDownloadGiB:'auto-download-limit',maxRunMinutes:'auto-duration',contextTokens:'auto-context',allowDownloads:'auto-downloads',allowMissingTemperature:'auto-temperature'
+ aiResearch:'auto-ai-research',aiModel:'auto-ai-model',aiDailyCallLimit:'auto-ai-daily-limit',researchMode:'auto-research-mode',researchKnobs:'auto-research-knobs',maxResearchConfigs:'auto-max-research-configs',promotionMode:'auto-promotion-mode',promotionCases:'auto-promotion-cases',promotionMinStrict:'auto-promotion-strict',promotionMinCorrectPerMinute:'auto-promotion-throughput',maxJobMinutes:'auto-max-job-minutes',maxDownloadGiB:'auto-download-limit',maxRunMinutes:'auto-duration',contextTokens:'auto-context',allowDownloads:'auto-downloads',allowMissingTemperature:'auto-temperature'
 };
-const numberKeys=new Set(['intervalHours','minModelGiB','maxModelGiB','maxMemoryGiB','maxSsdGiB','maxCandidates','maxDownloadGiB','maxRunMinutes','contextTokens','discoveryRepos','discoveryPages','maxResearchConfigs','promotionCases','promotionMinStrict','promotionMinCorrectPerMinute','maxJobMinutes']);
-const boolKeys=new Set(['enabled','localOnly','allowDownloads','allowMissingTemperature']);
+const numberKeys=new Set(['intervalHours','minModelGiB','maxModelGiB','maxMemoryGiB','maxSsdGiB','maxCandidates','maxDownloadGiB','maxRunMinutes','contextTokens','discoveryRepos','discoveryPages','maxResearchConfigs','promotionCases','promotionMinStrict','promotionMinCorrectPerMinute','maxJobMinutes','aiDailyCallLimit']);
+const boolKeys=new Set(['enabled','localOnly','allowDownloads','allowMissingTemperature','aiResearch']);
 export function initAutomation({demo=false,onRefresh=()=>{}}={}){
  if(demo){byId('auto-disabled-demo').hidden=false;for(const element of byId('auto-controls').querySelectorAll('input,select,textarea,button'))element.disabled=true;}
  let token=null,active=false,ownedActive=false,selected=null,initialized=false,poll=null,preview=null,busyRequest=false;
@@ -74,6 +74,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
    }
    const winner=report.best;
    target.replaceChildren(node('p',display(report.status)+' · '+humanDate(report.finishedAt??report.startedAt)));
+   const ai=report.aiDecision;if(ai)target.append(node('p','Adviser: '+display(ai.source)+' · '+display(ai.model)+' · '+display(ai.reason)+(Number.isFinite(ai.usage?.totalTokens)?' · '+ai.usage.totalTokens+' API tokens':'')));
    if(winner)target.append(node('h3','Best measured candidate'),node('p',display(winner.model??winner.id??winner)+(winner.configuration?.label?' · '+winner.configuration.label:'')));
    if(list.childElementCount)target.append(list);
  }
@@ -82,7 +83,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
    const state=data.automation??data;active=ownedActive||state.running===true||state.lock?.locked===true;
    const s=state.settings??{};
    const tiles=node('div',undefined,'auto-state');
-   const entries=[['Execution',active?(data.job?.watching?'Watching schedule':ownedActive?'Running':'External runner active'):(s.enabled?'Enabled':'Manual / disabled')],['Selection',s.mode==='manual'?'Manual':'Automatic'],['Next discovery',humanDate(state.nextDueAt)],['Archive',display(state.completed===undefined?undefined:state.completed+' completed')],['Retention',display(s.retention)],['Runtime',display(state.runtime??s.runtime)],['Fit strategy',s.fitPolicy==='maximum-capacity'?'Maximum capacity':'Safe fit'],['Memory ceiling',display(s.maxMemoryGiB)+' GiB'],['SSD cache',s.ssdMode==='ngram-cache'?'Static cache (opt-in)':s.ssdMode==='ngram-dynamic'?'Dynamic cache (opt-in)':'Off'],['Workload',s.benchmarkMode==='inference'?'Inference speed only':'Agent quality and inference'],['Research',s.researchMode==='balanced'?'Bounded native configurations':'Baseline only'],['Promotion',s.promotionMode==='heldout'?'Separate held-out suite':'Quick only']];
+   const entries=[['Execution',active?(data.job?.watching?'Watching schedule':ownedActive?'Running':'External runner active'):(s.enabled?'Enabled':'Manual / disabled')],['Selection',s.mode==='manual'?'Manual':'Automatic'],['Next discovery',humanDate(state.nextDueAt)],['Archive',display(state.completed===undefined?undefined:state.completed+' completed')],['Retention',display(s.retention)],['Runtime',display(state.runtime??s.runtime)],['Fit strategy',s.fitPolicy==='maximum-capacity'?'Maximum capacity':'Safe fit'],['Memory ceiling',display(s.maxMemoryGiB)+' GiB'],['SSD cache',s.ssdMode==='ngram-cache'?'Static cache (opt-in)':s.ssdMode==='ngram-dynamic'?'Dynamic cache (opt-in)':'Off'],['Workload',s.benchmarkMode==='inference'?'Inference speed only':'Agent quality and inference'],['Research',s.researchMode==='balanced'?'Bounded native configurations':'Baseline only'],['Hosted adviser',s.aiResearch?'Enabled: '+s.aiModel:'Off'],['Promotion',s.promotionMode==='heldout'?'Separate held-out suite':'Quick only']];
    for(const [k,v] of entries){const tile=node('div',undefined,'hw-tile');tile.append(node('span',k),node('strong',v));tiles.append(tile);}
    status.replaceChildren(tiles);
    if(data.job?.error)status.append(node('p',data.job.error,'notice'));

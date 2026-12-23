@@ -249,3 +249,27 @@ test('owned model survives unfinished configuration group and is deleted only wh
  const second=await runAutomation({home,store,deps,force:true});assert.equal(second.results[0].status,'completed');assert.ok(!fs.existsSync(join(home,'managed-models','a.gguf')));
  await runAutomation({home,store,deps,force:true});assert.equal(counters().executions,2);assert.equal(counters().downloads,1);
 }));
+
+test('optional AI ranking reorders only eligible public artifacts and archives safe advisory metadata',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,aiResearch:true,aiModel:'gpt-6.2-sol',aiDailyCallLimit:1}});
+ const ineligible=model('oversize',buffers.a);ineligible.weightBytes=20*2**30;
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a),model('b',buffers.b),ineligible]);
+ let calls=0;deps.rankResearch=async(o)=>{
+  calls++;assert.equal(o.enabled,true);assert.equal(o.model,'gpt-6.2-sol');assert.equal(o.timeoutMs,15000);assert.equal(o.maxOutputTokens,768);
+  assert.equal(o.candidates.length,2);assert.ok(o.candidates.every(c=>c.eligible&&!c.installed&&c.id!=='oversize'));
+  return {candidates:[o.candidates.find(c=>c.id==='b'),o.candidates.find(c=>c.id==='a')],decision:{source:'openai-responses',model:o.model,usage:{totalTokens:20},reason:'validated-advisory-ranking',selected:[{id:'b',reason:'near-capacity',action:'benchmark'}]}};
+ };
+ const preview=await runAutomation({home,store,deps,dryRun:true});assert.equal(preview.status,'preview');assert.equal(calls,0);
+ const run=await runAutomation({home,store,deps});assert.equal(run.results[0].id,'b');assert.equal(run.aiDecision.source,'openai-responses');assert.equal(run.aiDecision.usage.totalTokens,20);assert.equal(calls,1);assert.equal(counters().executions,1);
+ assert.equal(getAutomationStatus({home,store}).archives[0].aiDecision.model,'gpt-6.2-sol');
+ // Previously completed b is not considered for ranking again. Only one
+ // eligible artifact remains, so the adviser is never called unnecessarily.
+ const next=await runAutomation({home,store,deps,force:true});assert.equal(next.results[0].id,'a');assert.equal(next.aiDecision.reason,'insufficient-eligible-candidates');assert.equal(calls,1);
+}));
+test('invalid or unavailable AI cannot fabricate or mutate a deterministic selection',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,aiResearch:true}});
+ const {deps}=fixtureDeps(store,[model('a',buffers.a),model('b',buffers.b)]);
+ let deterministic;const preview=await runAutomation({home,store,deps,dryRun:true});deterministic=preview.candidates.find(c=>c.eligible).id;
+ deps.rankResearch=async(o)=>({candidates:[{...o.candidates[0],id:'fabricated'},o.candidates[1]],decision:{source:'openai-responses'}});
+ const run=await runAutomation({home,store,deps});assert.equal(run.aiDecision.source,'deterministic-fallback');assert.equal(run.results[0].id,deterministic);
+}));

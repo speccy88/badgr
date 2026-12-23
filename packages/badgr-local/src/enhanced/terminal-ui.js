@@ -299,7 +299,7 @@ export class TerminalUI {
     }else this.notice=label+' completed.';
     if(detail&&result&&typeof result==='object'){
       const lines=[];
-      const pairs=[['Executed',result.executed],['Archive',result.archiveId],['Downloaded bytes',result.downloadedBytes],['Records',result.archived??result.recordsArchived],['Pruned',result.pruned??result.recordsPruned],['Kept',result.kept??result.recordsKept],['Matched',result.matched],['Status',result.status],['Message',result.message],['Reason',result.reason??result.stopped]];
+      const pairs=[['Executed',result.executed],['Archive',result.archiveId],['Downloaded bytes',result.downloadedBytes],['Records',result.archived??result.recordsArchived],['Pruned',result.pruned??result.recordsPruned],['Kept',result.kept??result.recordsKept],['Matched',result.matched],['Status',result.status],['Message',result.message],['Reason',result.reason??result.stopped],['AI adviser',result.aiDecision?.source],['Adviser model',result.aiDecision?.model],['Adviser reason',result.aiDecision?.reason],['Adviser API tokens',result.aiDecision?.usage?.totalTokens]];
       for(const [k,v] of pairs)if(v!==undefined&&['string','number','boolean'].includes(typeof v))lines.push(k+': '+v);
       if(Array.isArray(result.guardStops))for(const g of result.guardStops.slice(0,8))lines.push('Guard: '+(g.reason??'denied'));
       if(Array.isArray(result.results))for(const r of result.results.slice(0,8))lines.push((r.id??r.model??'candidate')+': '+(r.status??'reported'));
@@ -486,6 +486,9 @@ export const automationPreferenceFields=Object.freeze([
  {key:'enabled',label:'Enable unattended execution',type:'bool',confirm:true,help:'Explicit opt-in. No permanent system schedule is installed by this app.'},
  {key:'intervalHours',label:'Discovery interval (hours)',type:'number',min:.01,max:720},
  {key:'benchmarkMode',label:'Benchmark workload',type:'enum',choices:['agent','inference'],help:'Agent quality and inference, or inference speed only.'},
+ {key:'aiResearch',label:'Optional hosted AI adviser',type:'bool',confirm:true,help:'Opt in to sending bounded public model metadata to OpenAI; selected local benchmark safety gates remain unchanged.'},
+ {key:'aiModel',label:'OpenAI adviser model',type:'string'},
+ {key:'aiDailyCallLimit',label:'Daily adviser call cap (0 = unlimited)',type:'number',min:0,max:10000},
  {key:'researchMode',label:'Native configuration research',type:'enum',choices:['off','balanced'],help:'Explore bounded advertised native cache/flash/batch settings. SSD must be off.'},
  {key:'researchKnobs',label:'Research strategy',type:'enum',choices:['all','cache','flash','batch']},
  {key:'maxResearchConfigs',label:'Configurations per artifact',type:'int',min:1,max:6},

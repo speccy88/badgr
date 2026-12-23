@@ -9,6 +9,7 @@ const HELP=`Usage: badgr enhance <command> [options]
   automation-config [flags]     Inspect or save preferences (no JSON required)
   automation-status             Current cadence, best result and archive summaries
   automation-discover           Refresh compatible local/Hub candidates (metadata only)
+  automation-config --ai-research true --ai-model gpt-6.2-sol  Optional hosted adviser
   automation-preview            Review the last discovered catalog
   automation-run [--force] [--model ID] [--dry-run]  Run only new eligible models
   automation-summary            Machine-readable cycle archive and best result
@@ -117,12 +118,12 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   case 'tui':case 'automation-menu':{const {runAutomationTerminalUI}=await import('./terminal-ui.js');return await runAutomationTerminalUI({home:dir,store,signal:abort.signal});}
   case 'automation-config':{
     const {readAutomationSettings,configureAutomation}=await import('./automation.js');
-    const map={'enabled':'enabled','interval-hours':'intervalHours','mode':'mode','retention':'retention','fit-policy':'fitPolicy','runtime':'runtime','binary':'binary','model-root':'modelRoots','min-model-gib':'minModelGiB','max-model-gib':'maxModelGiB','max-memory-gib':'maxMemoryGiB','ssd-mode':'ssdMode','max-ssd-gib':'maxSsdGiB','ssd-cache-path':'ssdCachePath','max-download-gib':'maxDownloadGiB','max-candidates':'maxCandidates','max-run-minutes':'maxRunMinutes','query':'query','context-tokens':'contextTokens','sandbox-image':'sandboxImage','allow-downloads':'allowDownloads','local-only':'localOnly','allow-missing-temperature':'allowMissingTemperature','discovery-repos':'discoveryRepos','discovery-pages':'discoveryPages','benchmark-mode':'benchmarkMode','research-mode':'researchMode','research-knobs':'researchKnobs','max-research-configs':'maxResearchConfigs','promotion-mode':'promotionMode','promotion-cases':'promotionCases','promotion-min-strict':'promotionMinStrict','promotion-min-correct-per-minute':'promotionMinCorrectPerMinute','max-job-minutes':'maxJobMinutes'};
+    const map={'enabled':'enabled','interval-hours':'intervalHours','mode':'mode','retention':'retention','fit-policy':'fitPolicy','runtime':'runtime','binary':'binary','model-root':'modelRoots','min-model-gib':'minModelGiB','max-model-gib':'maxModelGiB','max-memory-gib':'maxMemoryGiB','ssd-mode':'ssdMode','max-ssd-gib':'maxSsdGiB','ssd-cache-path':'ssdCachePath','max-download-gib':'maxDownloadGiB','max-candidates':'maxCandidates','max-run-minutes':'maxRunMinutes','query':'query','context-tokens':'contextTokens','sandbox-image':'sandboxImage','allow-downloads':'allowDownloads','local-only':'localOnly','allow-missing-temperature':'allowMissingTemperature','discovery-repos':'discoveryRepos','discovery-pages':'discoveryPages','benchmark-mode':'benchmarkMode','research-mode':'researchMode','research-knobs':'researchKnobs','max-research-configs':'maxResearchConfigs','promotion-mode':'promotionMode','promotion-cases':'promotionCases','promotion-min-strict':'promotionMinStrict','promotion-min-correct-per-minute':'promotionMinCorrectPerMinute','max-job-minutes':'maxJobMinutes','ai-research':'aiResearch','ai-model':'aiModel','ai-daily-call-limit':'aiDailyCallLimit'};
     const updates={};
     for(const [flag,key] of Object.entries(map)){if(o[flag]===undefined)continue;
       const raw=o[flag];
-      if(['enabled','allowDownloads','localOnly','allowMissingTemperature'].includes(key)){if(!['true','false'].includes(raw))throw Error('--'+flag+' requires true or false');updates[key]=raw==='true';}
-      else if(['intervalHours','minModelGiB','maxModelGiB','maxMemoryGiB','maxSsdGiB','maxDownloadGiB','maxCandidates','maxRunMinutes','contextTokens','discoveryRepos','discoveryPages','maxResearchConfigs','promotionCases','promotionMinStrict','promotionMinCorrectPerMinute','maxJobMinutes'].includes(key)){if(!raw.trim())throw Error('Invalid --'+flag);updates[key]=Number(raw);}
+      if(['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch'].includes(key)){if(!['true','false'].includes(raw))throw Error('--'+flag+' requires true or false');updates[key]=raw==='true';}
+      else if(['intervalHours','minModelGiB','maxModelGiB','maxMemoryGiB','maxSsdGiB','maxDownloadGiB','maxCandidates','maxRunMinutes','contextTokens','discoveryRepos','discoveryPages','maxResearchConfigs','promotionCases','promotionMinStrict','promotionMinCorrectPerMinute','maxJobMinutes','aiDailyCallLimit'].includes(key)){if(!raw.trim())throw Error('Invalid --'+flag);updates[key]=Number(raw);}
       else updates[key]=raw;
     }
     print(Object.keys(updates).length?configureAutomation({home:dir,updates}):readAutomationSettings(dir));break;
