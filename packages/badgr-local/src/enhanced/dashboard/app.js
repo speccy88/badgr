@@ -1,4 +1,6 @@
 import {isRun,hardwareLabel,inferenceView,agentView,tuningView} from './presentation.js';
+import {initSimulator} from './simulator-ui.js';
+import {chartWithExport,matchedPlot} from './charts.js';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n;};
 const id=x=>document.getElementById(x);
 let rows=[],counts={};
@@ -13,13 +15,24 @@ function details(r){
 }
 function render(){
  clear(id('cards'));for(const [k,key,trialKey] of [['Hardware profiles','hardwareProfiles'],['Catalog snapshots','catalogSnapshots'],['Performance runs','performanceRuns','performanceTrials'],['Agent runs','agentRuns','agentTrials']]){const c=el('div',null,'card');c.append(el('strong',counts[key]??0),el('span',k));if(trialKey)c.append(el('small',fmt(counts[trialKey]??0)+' stored trial records','muted'));id('cards').append(c);}
- const h=rows.find(r=>r.kind==='hardware');id('hardware').replaceChildren(h?details(h):empty('No profile stored. Run badgr enhance hardware first.'));
+ const h=rows.find(r=>r.kind==='hardware'&&r.payload.source==='detected')??rows.find(r=>r.kind==='hardware');const hardware=id('hardware');hardware.replaceChildren();
+ if(h){const p=h.payload,tiles=el('div',undefined,'hardware-tiles'),gpus=(p.gpus??[]).map(g=>g.name).filter(Boolean);
+ const vram=(p.gpus??[]).map(g=>g.totalBytes).filter(Number.isFinite),items=[['CPU',p.cpu?.model??(typeof p.cpu==='string'?p.cpu:'Unavailable')],['GPU',gpus.length?gpus.join(' + '):'Unavailable'],['RAM',Number.isFinite(p.memory?.totalBytes)?fmt(p.memory.totalBytes/2**30)+' GiB':'Unavailable'],['VRAM',p.memory?.unified?'Unified memory':vram.length?vram.map(b=>fmt(b/2**30)+' GiB').join(' + '):'Unavailable']];
+ hardware.append(el('p',p.source==='detected'?'Detected hardware snapshot · '+new Date(h.at).toLocaleString():'Manual / unverified hardware profile'));
+ for(const [k,v] of items){const tile=el('div',undefined,'hw-tile');tile.append(el('span',k),el('strong',v));tiles.append(tile);}hardware.append(tiles,details(h));}
+ else hardware.append(empty('No profile stored. Run badgr enhance hardware first.'));
+ const latest=rows.map(inferenceView).find(v=>v&&(v.promptRate!==null||v.generationRate!==null||v.ttft!==null));
+ const feature=id('latest-model');feature.replaceChildren();
+ if(latest){feature.append(el('div',latest.model,'feature-name'),el('p',latest.runtime+' · '+latest.hardware),el('small',latest.protocol,'muted'));const stats=el('div',undefined,'feature-metrics');for(const [label,v,unit,cls] of [['Tokens / sec',latest.generationRate,'','speed'],['First response',latest.ttft===null?null:latest.ttft/1000,' s','response'],['Prompt tok / sec',latest.promptRate,'','coding']]){const metric=el('div',undefined,'metric');metric.append(el('strong',v===null?'Unavailable':fmt(v)+unit,cls),el('span',label));stats.append(metric);}feature.append(stats);}
+ else feature.append(empty('No observed inference results yet.'));
  id('recent').replaceChildren(...(rows.length?rows.slice(0,6).map(details):[empty('No records yet. Run the CLI to add real measurements.')]));
  for(const [select,kind] of [['hardware-select','hardware'],['catalog-select','catalog']]) {
    clear(id(select));for(const r of rows.filter(r=>r.kind===kind)){const opt=el('option',(kind==='hardware'?hardwareLabel(r.payload)+' · ':'')+new Date(r.at).toLocaleString()+' · '+r.id.slice(0,8));opt.value=r.id;id(select).append(opt);}
  }
+ renderRuntimes();
  renderHistory();
  renderComparisons();
+ initSimulator(rows);
 }
 function makeTable(headings,entries){
  const outer=el('div',null,'table'),table=el('table'),head=el('tr');
@@ -58,21 +71,34 @@ function renderComparisons(){
  else tuned.append(empty('No selected measured tuning configurations yet.'));
  target.replaceChildren(chart,perf,tuned,...runs.map(details));
 }
+function renderRuntimes(){
+ const sel=id('runtime'),old=sel.value,hardware=rows.find(r=>r.id===id('hardware-select').value)?.payload;
+ sel.replaceChildren();const auto=el('option','Unspecified / unverified');auto.value='';sel.append(auto);
+ for(const [kind,info] of Object.entries(hardware?.runtimes??{}).sort((a,b)=>Number(b[1]?.available===true)-Number(a[1]?.available===true))){
+  const name=kind+' · '+(info?.available===true?'detected':info?.available===false?'unavailable':'unverified');
+  const opt=el('option',name);opt.value=kind;opt.disabled=info?.available===false;sel.append(opt);
+ }
+ if([...sel.options].some(o=>o.value===old&&!o.disabled))sel.value=old;
+ else {const candidate=[...sel.options].find(o=>o.value&&o.textContent.endsWith('detected'));if(candidate)sel.value=candidate.value;}
+}
 function renderHistory(){const kind=id('filter').value;const subset=rows.filter(r=>!kind||kind===r.kind);id('history').replaceChildren(...(subset.length?subset.map(details):[empty('No matching records.')]));}
 for(const b of document.querySelectorAll('[data-tab]'))b.addEventListener('click',()=>{for(const x of document.querySelectorAll('main>section'))x.hidden=x.id!==b.dataset.tab;for(const x of document.querySelectorAll('[data-tab]'))x.classList.toggle('selected',x===b);});
 id('filter').addEventListener('change',renderHistory);
+id('hardware-select').addEventListener('change',renderRuntimes);
 id('recommend-form').addEventListener('submit',async ev=>{ev.preventDefault();const target=id('recommend-results');target.replaceChildren(empty('Calculating matched sets…'));try{
  const data=await json('/api/recommend?'+new URLSearchParams({workload:id('recommend-workload').value,sort:id('recommend-sort').value}));
  const blocks=[];for(const g of data.groups){const card=el('article');card.append(el('h2',(g.comparative?'Matched ranking':'Single measured configuration')+' · '+g.matchedCases+' trials'));const table=el('table'),head=el('tr');for(const h of ['Model / framework','Hardware','Strict success','Correct/min','Median s','Pareto'])head.append(el('th',h));table.append(head);
- for(const r of g.rows){const row=el('tr');row.append(descriptiveCell(r.model??'Unknown model',r.framework),el('td',hardwareLabel(r.hardware)),el('td',r.strictSuccesses+'/'+r.cases),el('td',fmt(r.correctTasksPerMinute)),el('td',fmt(r.medianLatencySeconds)),el('td',g.paretoFrontier.includes(r.runId)?'Yes':'No'));table.append(row);}card.append(table);if(g.topTwoPaired)card.append(el('p','Top-two exact paired p-value: '+fmt(g.topTwoPaired.pValue)+' (conditional, no cross-group inference).'));blocks.push(card);}
+ for(const r of g.rows){const row=el('tr');row.append(descriptiveCell(r.model??'Unknown model',r.framework),el('td',hardwareLabel(r.hardware)),el('td',r.strictSuccesses+'/'+r.cases),el('td',fmt(r.correctTasksPerMinute)),el('td',fmt(r.medianLatencySeconds)),el('td',g.paretoFrontier.includes(r.runId)?'Yes':'No'));table.append(row);}const wrap=el('div',undefined,'table');wrap.append(table);card.append(chartWithExport(matchedPlot(g),'badgr-matched-'+g.comparisonKey.slice(0,10)),wrap);if(g.topTwoPaired)card.append(el('p','Top-two exact paired p-value: '+fmt(g.topTwoPaired.pValue)+' (conditional, no cross-group inference).'));blocks.push(card);}
  target.replaceChildren(...(blocks.length?blocks:[empty('No complete measured matching workload sets.')]),el('p',data.skipped.length+' run(s) excluded for incomplete/unmatched evidence. Ranking is conditional, not universal intelligence.'));
  }catch(e){target.replaceChildren(empty(e.message));}});
 id('estimate').addEventListener('submit',async ev=>{ev.preventDefault();const target=id('ladder-results');target.replaceChildren(empty('Calculating…'));try{
  const qs=new URLSearchParams({hardware:id('hardware-select').value,catalog:id('catalog-select').value,context:id('context').value,runtime:id('runtime').value});
  const data=await json('/api/estimate?'+qs);const table=el('table'),head=el('tr');for(const h of ['Model','Quantization','Fit','Estimate details'])head.append(el('th',h));table.append(head);
- for(const r of data.rows){const tr=el('tr'),m=r.model,e=r.estimate;tr.append(el('td',m.id??m.modelId??m.name??'Model'),el('td',m.quantization??m.quant??'—'),el('td',e.category??e.status??'Unknown'));
+ for(const r of data.rows){const tr=el('tr'),m=r.model,e=r.estimate;tr.append(el('td',m.id??m.modelId??m.name??'Model'),el('td',m.quantization??m.quant??'—'),el('td',(e.placement??'Unknown')+' · '+(e.runtime?.state??e.status??'unverified runtime')));
  const more=el('td'),d=el('details'),summary=el('summary','Memory breakdown');if(Number.isFinite(e.totalBytes)&&e.totalBytes>0){for(const [label,n] of [['Weights',e.weightsBytes],['KV cache',e.kvBytes],['Overhead',e.overheadBytes]]){if(!Number.isFinite(n))continue;const line=el('div',label+' '+fmt(n/1073741824)+' GiB '),bar=el('progress');bar.max=e.totalBytes;bar.value=n;bar.setAttribute('aria-label',label);line.append(bar);d.append(line);}}d.prepend(summary);d.append(el('pre',JSON.stringify(e,null,2)));more.append(d);tr.append(more);table.append(tr);}
  const wrap=el('div',null,'table');wrap.append(table);target.replaceChildren(data.rows.length?wrap:empty('No model rows in selected catalog.'));
  }catch(e){target.replaceChildren(empty(e.message));}});
 async function refresh(){try{const data=await json('/api/records');rows=data.records;counts=data.summary??{};render();id('error').textContent='';}catch(e){id('error').textContent=e.message;}}
+function setTheme(value){document.documentElement.dataset.theme=value;id('theme-toggle').textContent=value==='light'?'Dark theme':'Light theme';try{localStorage.setItem('badgr-theme',value);}catch{}}
+let theme='dark';try{if(localStorage.getItem('badgr-theme')==='light')theme='light';}catch{}setTheme(theme);id('theme-toggle').addEventListener('click',()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark'));
 refresh();

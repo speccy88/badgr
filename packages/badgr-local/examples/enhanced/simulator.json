@@ -1,0 +1,12 @@
+{
+  "contextTokens":8192,
+  "cacheTypeK":"f16",
+  "cacheTypeV":"f16",
+  "catalogId":"REPLACE-WITH-LOCAL-CATALOG-RECORD-ID",
+  "profiles":[
+    {"label":"Generic modest GPU","runtime":"llama.cpp-cuda","ramGiB":16,"availableRamGiB":12,"gpuCount":1,"vramGiB":8,"availableVramGiB":7,"unified":false},
+    {"label":"Generic larger GPU","runtime":"llama.cpp-cuda","ramGiB":64,"availableRamGiB":48,"gpuCount":1,"vramGiB":24,"availableVramGiB":23,"unified":false}
+  ],
+  "query":"",
+  "quantization":""
+}

@@ -82,7 +82,7 @@ const actual=await runScheduled({
 console.log(actual);
 ```
 
-The schedule state uses an atomic JSON replacement and private local lock. It records a deterministic job key before dispatch, stores only run status/record ID, and labels a previously running interrupted job on recovery. It never silently reruns a failed or interrupted mission under the same profile. Operators may deliberately retest with a separately identified profile/configuration or archive state after reviewing evidence. The global runtime and per-job time budgets propagate cancellation to cooperative adapters. **This does not forcibly terminate arbitrary callbacks that ignore the signal.** Do not use untrusted callbacks; real process cleanup is the adapter's responsibility. No next candidate starts after a deadline/guard denial. The runner does not install launchd/systemd/Task Scheduler entries, download weights, promote finalists automatically, monitor temperature continuously or provide a remote job queue. Those remain future integration tasks. For OS scheduling, use an explicit operator-reviewed command and the existing schedule guide; verify dry-run behavior before enabling execution.
+The schedule state uses an atomic JSON replacement and private local lock. It records a deterministic job key before dispatch, stores only run status/record ID, and labels a previously running interrupted job on recovery. It never silently reruns a failed or interrupted mission under the same profile. Operators may deliberately retest with a separately identified profile/configuration or archive state after reviewing evidence. The global runtime and per-job time budgets propagate cancellation to cooperative adapters. **This does not forcibly terminate arbitrary callbacks that ignore the signal.** Do not use untrusted callbacks; real process cleanup is the adapter's responsibility. No next candidate starts after a deadline/guard denial. The low-level callback runner does not install launchd/systemd/Task Scheduler entries, download weights, promote finalists automatically, monitor temperature continuously or provide a remote job queue. See the integrated owned-runtime workflow below for local promotion and periodic thermal monitoring. For OS scheduling, use an explicit operator-reviewed command and the existing schedule guide; verify dry-run behavior before enabling execution.
 
 ## Tests
 
@@ -92,3 +92,54 @@ node --test tests/enhanced-node/worker-schedule.node-test.js
 ```
 
 These use synthetic examples, temporary SQLite stores and ephemeral loopback HTTP, verify HMAC authentication, replay rejection, schema validation, public-address restrictions, idempotency, omission of private/raw fields and scheduler guard/duplicate/interrupt/budget behavior. The tests do not configure a private network or a permanent scheduler and do not report measured model performance. Real TLS across distinct machines remains to be validated when explicitly configured.
+
+## Runnable guarded CLI workflow
+
+`badgr enhance scheduled-run --config FILE --dry-run` previews an explicitly approved local candidate inventory and prior schedule state without touching model files or launching inference. A plan-only config is still supported for reviewing discovery output. To run actual benchmarks, first complete the dry-run and set `enabled: true` in a private config; then omit `--dry-run`.
+
+```json
+{
+  "enabled": false,
+  "profile": {"id":"daily-screen-v1"},
+  "modelRoots": ["/absolute/path/to/approved/local/models"],
+  "sandboxImage": "docker.io/library/python:3.12-slim",
+  "candidates": [{
+    "id":"chosen-local-artifact",
+    "modelName":"my-local-model",
+    "modelPath":"/absolute/path/to/approved/local/models/model.gguf",
+    "sha256":"REPLACE_WITH_ACTUAL_64_HEX_SHA256",
+    "backend":{"kind":"llama.cpp-cuda","binary":"llama-server","config":{"gpuLayers":99}}
+  }],
+  "limits":{"maxCandidates":1,"maxRuntimeMs":600000,"maxJobMs":500000,"maxModelBytes":8589934592,
+    "minRamBytes":2147483648,"minDiskBytes":2147483648,"minVramBytes":805306368},
+  "benchmark":{"contextTokens":4096,"maxTokens":256,"seed":42,"taskTimeoutMs":60000,"requestTimeoutMs":30000},
+  "promotion":{"enabled":true,"minQuickSuccess":0.75,"minQuickCorrectPerMinute":1,
+    "maxStandardCases":12,"minRemainingMs":60000}
+}
+```
+
+The placeholder file path, SHA and runtime must be replaced before use; the Python image must already be locally installed and independently trusted. The workflow uses only explicitly configured managed llama.cpp CPU, CUDA or Metal backends and a single-file local GGUF, not a shared daemon. The configured candidate identity is tied to the immutable file SHA and runtime settings. A local model ID can be linked to a prior discovery plan by supplying the optional `plan` with matching IDs; download-review and unknown candidate rows never execute. The automatic preflight checks approved root containment, GGUF magic, file bytes and SHA-256, AC power, CPU load, available host RAM and disk. NVIDIA CUDA requires one detected NVIDIA GPU, no other GPU compute process, adequate free VRAM, low utilization, and safe temperature. Metal and CPU check conservative memory and thermal headroom. CPUs/Metal may lack readable temperature sensors; explicit `allowMissingTemperature:true` is required to run if temperature is unavailable, and `allowBattery:true` explicitly permits non-AC/unknown AC state. Neither is enabled by default. The coarse safety memory budget is not an architecture-aware fit guarantee, actual load can fail. After loading, periodic thermal checks abort on excessive temperature or unavailable required telemetry; the runtime stops only the owned process. Thermal sampling does not measure every instantaneous peak and it does not continuously monitor all battery, memory, or service-ownership changes.
+
+Each job stores measured performance with one repetition of the three runtime smoke cases plus the actual four-case quick suite. If promotion is opted into and every quick case is measured without infrastructure failures/timeout, the configured success and correct-task-throughput thresholds pass and enough job time remains, it runs an independent standard subset excluding quick case IDs. A full disjoint standard pool is called `standard-heldout`; a capped subset is explicitly labeled `standard-heldout-screening`. This does not automatically promote to extended finalists or compare against all existing recommendations. SQLite stores trial and run records, profiling context, loaded settings and promotion outcomes. Interrupted/failed jobs remain in state, and a matching already attempted artifact+settings/profile does not silently rerun. Change the explicit profile/settings for deliberate retests. Never use the benchmark scheduler to manage unrelated GPU services. Real scheduled workflow on distinct physical machines still needs operator-controlled validation; tests here use a separate protocol fixture child, actual runtime/evaluator/SQLite plumbing, and test doubles only for promotion.
+
+## Explicit model acquisition
+
+A separate `download-model` CLI command supports one explicitly selected public single-file Hugging Face GGUF pinned to an immutable commit SHA. It does not execute repository code, auto-select a model, enable remote-code loading, or run from scheduled workflow decisions. Preview first; the selected output directory must already exist.
+
+```json
+{
+ "enabled": false,
+ "repo":"owner/model-GGUF",
+ "revision":"REPLACE_WITH_ACTUAL_IMMUTABLE_COMMIT_SHA",
+ "filename":"model-Q4_K_M.gguf",
+ "sizeBytes":123456789,
+ "sha256":"REPLACE_WITH_PUBLISHER_64_HEX_LFS_SHA256",
+ "destinationRoot":"/absolute/path/to/approved/local/models",
+ "maxDownloadBytes":1000000000,
+ "minDiskBytes":2147483648
+}
+```
+
+Use `badgr enhance download-model --config FILE --dry-run` to confirm size, disk headroom, immutable identity and target; enable and omit `--dry-run` only for the intended artifact. The downloader makes no network requests in preview. It streams exact bytes from HTTPS Hugging Face artifact domains, rejects arbitrary redirects, refuses out-of-budget, truncated, oversized, compressed or incorrect-magic data, verifies publisher SHA-256, and commits atomically without overwriting existing files. It computes SHA even if publisher SHA is missing; that case requires explicit `allowMissingChecksum:true` and reports `sourceChecksumVerified:false`. Do not confuse a computed checksum with source verification. A matching existing SHA can be reused without network access. Partial files from ordinary failures are removed; an abrupt process kill may leave a private partial file/lock, which the operator should inspect before removing. No automatic retries or automatic permanent jobs. Split GGUF, MLX and model repository scripts are outside this acquisition path.
+
+The downloader tests use mock HTTP stream responses and temporary files only; no real weights are downloaded by the automated tests.

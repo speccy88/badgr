@@ -10,8 +10,8 @@ This is an evidence ledger, not a claim of all requested acceptance criteria. Re
 - [x] Versioned 253 synthetic benchmark cases and separate recovered/adapted/reconstructed suites.
 - [x] Disposable reference-agent tool loop with fail-closed isolation and independent validators; actual physical-machine agent runs require verified isolation.
 - [x] Statistical summaries and comparison utilities.
-- [x] Responsive private dashboard, catalog ladder, record history and JSON/CSV/HTML/Markdown/SVG exports.
-- [x] Opt-in dry-run scheduler planning, guarded bounded runner API, offline result exchange and HMAC result-only coordinator tested on loopback.
+- [x] Responsive private dashboard, catalog ladder, generic hypothetical hardware/CAD simulator, matched charts and browser PNG export, record history and JSON/CSV/HTML/Markdown/SVG exports.
+- [x] Opt-in dry-run scheduler planning, guarded bounded installed-GGUF runner, explicit bounded downloader, offline result exchange and HMAC result-only coordinator tested locally.
 - [ ] Full external agent framework comparisons, workload recommendation model, automated safe model downloads, scheduled job orchestration and private TLS cross-machine validation.
 - [ ] Broad same-model hardware validation and compatibility calibration, all supported OS clean installs; private measurements and limitations.
 - [x] Source/license checks, usage, architecture, methodology, security, contribution, changelog, roadmap and handoff documentation.

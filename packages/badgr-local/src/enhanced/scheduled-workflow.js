@@ -1,0 +1,260 @@
+// Actual opt-in local scheduled benchmark workflow. SPDX-License-Identifier: Apache-2.0
+import os from 'node:os';
+import fs from 'node:fs/promises';
+import {createReadStream} from 'node:fs';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import path from 'node:path';
+import {createHash,randomUUID} from 'node:crypto';
+import {envelope,stableHash} from './store.js';
+import {runScheduled} from './schedule-runner.js';
+import {detectHardware} from './hardware.js';
+import {createBackend,BackendError} from './runtime.js';
+import {benchmarkBackend} from './tune.js';
+import {runSuite,buildCases,PodmanSandbox,redact,ModelProtocolError,InfrastructureError} from './agent.js';
+
+const exec=promisify(execFile),GIB=2**30;
+const MANAGED=new Set(['llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal']);
+const isHash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/i.test(x);
+const integer=(v,d,min,max,k)=>{const n=v??d;if(!Number.isInteger(n)||n<min||n>max)throw Error('Invalid '+k);return n};
+const number=(v,d,min,max,k)=>{const n=v??d;if(!Number.isFinite(n)||n<min||n>max)throw Error('Invalid '+k);return n};
+function candidate(c){
+ if(!c||typeof c!=='object'||typeof c.id!=='string'||!c.id||c.id.length>512||!isHash(c.sha256)||typeof c.modelPath!=='string'||!path.isAbsolute(c.modelPath)||!c.modelName||typeof c.modelName!=='string'||c.modelName.length>200||!MANAGED.has(c.backend?.kind))throw Error('Expected candidate ID, immutable SHA-256, absolute local GGUF path, modelName and owned llama.cpp CPU/CUDA/Metal backend');
+ if(path.extname(c.modelPath).toLowerCase()!=='.gguf'||/-\d{5}-of-\d{5}\.gguf$/i.test(c.modelPath))throw Error('Scheduled execution currently requires a single-file GGUF');
+ if(c.backend.binary!==undefined&&(typeof c.backend.binary!=='string'||!c.backend.binary||c.backend.binary.length>4096))throw Error('Invalid operator-selected runtime binary');
+ const options={kind:c.backend.kind,binary:c.backend.binary??'llama-server',config:c.backend.config??{}};
+ if(options.config===null||typeof options.config!=='object'||Array.isArray(options.config))throw Error('Invalid managed backend config');
+ if(Object.values(options.config).some(v=>typeof v==='object'||typeof v==='function'))throw Error('Backend config must contain scalar supported launch knobs');
+ if(c.backend.kind==='llama.cpp-cpu'&&options.config.gpuLayers!==undefined&&options.config.gpuLayers!==0)throw Error('CPU run must not offload to GPU');
+ const sha256=c.sha256.toLowerCase(),artifactId='sha256:'+sha256;
+ const key=artifactId+':'+stableHash({kind:options.kind,binary:options.binary,config:options.config}).slice(0,32);
+ return {id:c.id,key,artifactId,sha256,modelPath:c.modelPath,modelName:c.modelName,backend:options};
+}
+function settings(config){
+ const l=config.limits??{},p=config.promotion??{},b=config.benchmark??{};
+ return {
+  maxModelBytes:number(l.maxModelBytes,16*GIB,1024,512*GIB,'maxModelBytes'),
+  minDiskBytes:number(l.minDiskBytes,2*GIB,0,1024*GIB,'minDiskBytes'),
+  minRamBytes:number(l.minRamBytes,2*GIB,512*2**20,256*GIB,'minRamBytes'),
+  minVramBytes:number(l.minVramBytes,768*2**20,256*2**20,64*GIB,'minVramBytes'),
+  maxHostLoad:number(l.maxHostLoad,.8,.1,1,'maxHostLoad'),
+  maxGpuUtilization:number(l.maxGpuUtilization,10,0,30,'maxGpuUtilization'),
+  maxTemperatureC:number(l.maxTemperatureC,75,45,90,'maxTemperatureC'),
+  allowBattery:config.allowBattery===true,
+  allowMissingTemperature:config.allowMissingTemperature===true,
+  contextTokens:integer(b.contextTokens,4096,512,131072,'contextTokens'),
+  maxTokens:integer(b.maxTokens,256,16,1536,'maxTokens'), seed:integer(b.seed,42,0,2147483647,'seed'),
+  taskTimeoutMs:integer(b.taskTimeoutMs,60000,1000,240000,'taskTimeoutMs'),
+  requestTimeoutMs:integer(b.requestTimeoutMs,30000,1000,120000,'requestTimeoutMs'),
+  // No success-only denominator: all attempted cases required and scored. No default promotion.
+  promote:p.enabled===true, minQuickSuccess:number(p.minQuickSuccess,.75,0,1,'minQuickSuccess'),
+  minQuickCorrectPerMinute:number(p.minQuickCorrectPerMinute,1,0,10000,'minQuickCorrectPerMinute'),
+  maxStandardCases:integer(p.maxStandardCases,12,1,48,'maxStandardCases'),
+  minRemainingMs:integer(p.minRemainingMs,60000,1000,3600000,'minRemainingMs'),
+ };
+}
+function inside(root,file){const r=path.relative(root,file);return r!==''&&!r.startsWith('..'+path.sep)&&r!=='..'&&!path.isAbsolute(r)}
+async function inspectFile(c,roots,limit){
+ if(!Array.isArray(roots)||!roots.length||roots.length>100||roots.some(x=>typeof x!=='string'||!path.isAbsolute(x)))throw Error('Authorized local modelRoots are required');
+ const actual=await fs.realpath(c.modelPath),allowed=await Promise.all(roots.map(x=>fs.realpath(x)));
+ if(!allowed.some(r=>inside(r,actual)))throw Error('Artifact outside approved model roots');
+ const stat=await fs.stat(actual);if(!stat.isFile()||stat.size<=0||stat.size>limit)throw Error('Artifact missing or outside size limit');
+ const fd=await fs.open(actual,'r');
+ try{const buf=Buffer.alloc(4),{bytesRead}=await fd.read(buf,0,4,0);if(bytesRead!==4||buf.toString('ascii')!=='GGUF')throw Error('GGUF magic missing')}finally{await fd.close()}
+ return {actual,size:stat.size,mtimeMs:stat.mtimeMs,ino:stat.ino};
+}
+async function verifyArtifact(info,c,signal){
+ const hash=createHash('sha256');let size=0;
+ for await(const chunk of createReadStream(info.actual,{signal,highWaterMark:1024*1024})){size+=chunk.length;hash.update(chunk);if(size>info.size)throw Error('Artifact changed during verification')}
+ const stat=await fs.stat(info.actual);
+ if(size!==info.size||stat.size!==info.size||stat.mtimeMs!==info.mtimeMs||stat.ino!==info.ino||hash.digest('hex')!==c.sha256)throw Error('Artifact immutable SHA/size/date verification failed');
+}
+async function linuxAc(){
+ const base='/sys/class/power_supply';let names;
+ try{names=await fs.readdir(base)}catch{return null}
+ let battery=false,ac=false,acKnown=false;
+ for(const n of names){try{
+  const type=(await fs.readFile(path.join(base,n,'type'),'utf8')).trim();
+  if(type==='Battery')battery=true;
+  if(['Mains','USB','USB_C','USB_PD'].includes(type)){acKnown=true;ac ||= (await fs.readFile(path.join(base,n,'online'),'utf8')).trim()==='1'}
+ }catch{}}
+ return battery?(acKnown?ac:null):true;
+}
+async function onAc(){
+ if(process.platform==='darwin')try{const {stdout}=await exec('pmset',['-g','batt'],{timeout:4000,maxBuffer:4096});return /AC Power/.test(stdout)?true:/Battery Power/.test(stdout)?false:null}catch{return null}
+ if(process.platform==='linux')return linuxAc();return null;
+}
+async function gpuIdle(max){
+ try{
+  const [apps,util]=await Promise.all([exec('nvidia-smi',['--query-compute-apps=pid','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:64000}),exec('nvidia-smi',['--query-gpu=utilization.gpu','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:64000})]);
+  const vals=util.stdout.trim().split('\n').map(Number);
+  return !apps.stdout.trim()&&vals.length>0&&vals.every(n=>Number.isFinite(n)&&n<=max);
+ }catch{return false}
+}
+async function temperatures(){
+ if(process.platform!=='linux')return [];
+ const base='/sys/class/thermal';let entries=[];
+ try{entries=(await fs.readdir(base)).filter(s=>/^thermal_zone\d+$/.test(s))}catch{return []}
+ const temps=[];
+ for(const e of entries.slice(0,128)){try{
+  const n=Number((await fs.readFile(path.join(base,e,'temp'),'utf8')).trim())/1000;if(Number.isFinite(n)&&n>=-20&&n<=150)temps.push(n);
+ }catch{}}
+ return temps;
+}
+async function preflightDefault(c,info,config,s,home){
+ const hw=await detectHardware({diskPath:home,llamaBinary:c.backend.binary});
+ if(!s.allowBattery&&await onAc()!==true)return {allowed:false,reason:'Battery operation or unknown AC state'};
+ const load=os.loadavg()[0]/Math.max(1,os.availableParallelism());
+ if(!Number.isFinite(load)||load>s.maxHostLoad)return {allowed:false,reason:'Host load above configured margin'};
+ if(!Number.isFinite(hw.disk?.freeBytes)||hw.disk.freeBytes<s.minDiskBytes)return {allowed:false,reason:'Insufficient disk headroom'};
+ if(!Number.isFinite(hw.memory?.availableBytes)||hw.memory.availableBytes<s.minRamBytes)return {allowed:false,reason:'Insufficient host RAM headroom'};
+ const modelBudget=info.size*1.2+GIB; // conservative coarse safety gate, not fit proof
+ if(c.backend.kind==='llama.cpp-cuda'){
+  const nv=hw.gpus?.filter(g=>g.vendor==='nvidia')??[];
+  if(nv.length!==1)return {allowed:false,reason:'Automatic CUDA guard supports one detected NVIDIA GPU only'};
+  const g=nv[0];
+  if(!Number.isFinite(g.freeBytes)||g.freeBytes<modelBudget+s.minVramBytes)return {allowed:false,reason:'Insufficient estimated GPU headroom'};
+  if(!Number.isFinite(g.temperatureC)||g.temperatureC>s.maxTemperatureC)return {allowed:false,reason:'GPU too warm or temperature unavailable'};
+  if(!await gpuIdle(s.maxGpuUtilization))return {allowed:false,reason:'GPU busy or compute occupancy unknown'};
+ }else{
+  if(hw.memory.availableBytes<modelBudget+s.minRamBytes)return {allowed:false,reason:'Insufficient RAM for local CPU/Metal model'};
+  if(c.backend.kind==='llama.cpp-metal'&&(!hw.memory.unified||hw.platform!=='darwin'))return {allowed:false,reason:'Apple unified memory not detected'};
+  const temp=await temperatures();
+  if((!temp.length&&!s.allowMissingTemperature)||temp.some(v=>v>s.maxTemperatureC))return {allowed:false,reason:'Temperature unavailable or above margin'};
+ }
+ return {allowed:true,hardware:hw,estimatedSafetyBudgetBytes:modelBudget};
+}
+async function thermalDefault(c,s,{signal}={}){
+ if(signal?.aborted)return false;
+ if(c.backend.kind==='llama.cpp-cuda')try{
+  const {stdout}=await exec('nvidia-smi',['--query-gpu=temperature.gpu','--format=csv,noheader,nounits'],{timeout:4000,maxBuffer:1024});
+  const vals=stdout.trim().split('\n').map(Number);return vals.length===1&&Number.isFinite(vals[0])&&vals[0]<=s.maxTemperatureC;
+ }catch{return false}
+ const vals=await temperatures();return (vals.length>0||s.allowMissingTemperature)&&vals.every(v=>v<=s.maxTemperatureC);
+}
+function monitor(c,s,jobSignal,sample){
+ const stop=new AbortController();let task=null,reason=null;
+ const signal=AbortSignal.any([jobSignal,stop.signal]);
+ const check=()=>{if(task||signal.aborted)return;task=Promise.resolve().then(()=>sample(c,s,{signal})).then(ok=>{if(ok!==true){reason='Thermal or telemetry guard stopped workflow';stop.abort()}}).catch(()=>{reason='Thermal telemetry unavailable';stop.abort()}).finally(()=>{task=null})};
+ const timer=setInterval(check,5000);timer.unref?.();
+ return {signal,reason:()=>reason,async close(){clearInterval(timer);await task}};
+}
+function eligible(report,level,count,s){
+ const x=report?.summary;
+ return Boolean(x&&report.results?.length===count&&x.measured===count&&x.disabled===0&&x.infrastructureFailures===0&&x.cancelled===0&&x.timeouts===0&&Number.isFinite(x.strictSuccessRate)&&x.strictSuccessRate>=s.minQuickSuccess&&Number.isFinite(x.correctTasksPerMinute)&&x.correctTasksPerMinute>=s.minQuickCorrectPerMinute);
+}
+function backendAdapter(backend){
+ return {kind:backend.kind,model:backend.model,async complete({messages,tools,seed,budget,signal}){
+  let r;try{r=await backend.generate({messages,tools:tools.length?tools:undefined,maxTokens:budget.maxTokens,timeoutMs:budget.requestTimeoutMs,seed,temperature:budget.temperature,top_p:budget.topP,top_k:budget.topK,thinking:budget.thinking,signal})}
+  catch(e){if(e instanceof BackendError&&['protocol_error','inference_error'].includes(e.code))throw new ModelProtocolError(e.message);throw new InfrastructureError(e.message)}
+  return {message:{role:'assistant',content:r.text??'',tool_calls:r.toolCalls??[]},usage:{prompt_tokens:r.usage?.promptTokens,completion_tokens:r.usage?.outputTokens},finishReason:r.finishReason,requestSettings:{temperature:budget.temperature,topP:budget.topP,topK:budget.topK,thinking:budget.thinking,maxTokens:budget.maxTokens,seed},metrics:r.metrics}
+ }}
+}
+function persist(store,kind,payload){const row=envelope(kind,redact(payload));store.add(row);return row.id}
+function normalizedPlan(plan,candidates){
+ const byId=new Map(candidates.map(x=>[x.id,x]));
+ if(byId.size!==candidates.length)throw Error('Duplicate candidate ID');
+ const byKey=new Map(candidates.map(x=>[x.key,x]));
+ if(!plan)plan={schema:1,source:'planned-not-executed',decisions:candidates.map(x=>({id:x.id,decision:'benchmark-local'}))};
+ if(plan.schema!==1||plan.source!=='planned-not-executed'||!Array.isArray(plan.decisions)||plan.decisions.length>10000)throw Error('Invalid versioned plan');
+ const decisions=plan.decisions.map(d=>{
+  const c=byId.get(d.id);
+  if(d.decision==='benchmark-local'&&!c)return {id:d.id,decision:'review',reason:'No explicit SHA-verified local backend configuration'};
+  return {...d,id:c?.key??d.id};
+ });
+ return {plan:{...plan,decisions},byKey};
+}
+/** Actual CLI integration. Model files are never fetched, installed, changed or deleted. Inference
+ * is an owned private runtime and raw result records remain in the configured private store. */
+export async function runScheduledWorkflow({config={},home,store,signal,dryRun=true,
+ backendFactory=createBackend,suite=runSuite,perf=benchmarkBackend,preflight=preflightDefault,thermal=thermalDefault,
+ sandboxFactory=image=>new PodmanSandbox({image}),now=Date.now}={}){
+ if(!home||typeof home!=='string')throw Error('Private home required');
+ // Preserve original preview interface (no backend mutation and no model access).
+ if(dryRun&&config.plan&&(!config.candidates||config.candidates.length===0))return runScheduled({plan:config.plan,profile:config.profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
+ if(!Array.isArray(config.candidates)||!config.candidates.length||config.candidates.length>100)throw Error('Supply 1–100 explicit local GGUF candidates');
+ const s=settings(config),candidates=config.candidates.map(candidate),{plan,byKey}=normalizedPlan(config.plan,candidates);
+ const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:'badgr.synthetic.v1',settings:s,sandboxImage:config.sandboxImage??null};
+ if(dryRun)return runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
+ if(config.enabled!==true||!store?.add||!config.sandboxImage||typeof config.sandboxImage!=='string')throw Error('Real workflow requires enabled=true, private store, and an explicitly selected local sandbox image');
+ if(config.allowDownloads===true)throw Error('Scheduled automatic download is not implemented; acquire and verify artifacts separately');
+ const prepared=new Map(),guardStops=[];
+ const guard=async({id,signal})=>{
+  try{
+   const c=byKey.get(id);if(!c)return {allowed:false};
+   const info=await inspectFile(c,config.modelRoots,s.maxModelBytes);
+   const result=await preflight(c,info,config,s,home);
+   if(!result?.allowed){guardStops.push({id,reason:result?.reason??'Resource preflight denied'});return {allowed:false}}
+   if(signal?.aborted)return {allowed:false};
+   const sandbox=sandboxFactory(config.sandboxImage);await sandbox.verify();
+   prepared.set(id,{info,hardware:result.hardware??null,sandbox});return {allowed:true};
+  }catch(e){guardStops.push({id,reason:e.message});return {allowed:false}}
+ };
+ const executor=async({id,signal,maxRunMs})=>{
+  const c=byKey.get(id),p=prepared.get(id),start=now();
+  if(!c||!p)return {completed:false};
+  const reportIds=[],runId=randomUUID();
+  const m=monitor(c,s,signal,thermal);let backend,completed=false,stage='artifact-verification',failure=null;
+  const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,scheduleRunId:runId,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
+  try{
+   await verifyArtifact(p.info,c,m.signal);
+   const refreshed=await preflight(c,p.info,config,s,home);
+   if(!refreshed?.allowed){failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
+   p.hardware=refreshed.hardware??p.hardware;
+   const fresh=await fs.stat(p.info.actual);if(fresh.size!==p.info.size||fresh.ino!==p.info.ino||fresh.mtimeMs!==p.info.mtimeMs)throw Error('Artifact metadata changed after checksum verification');
+   if(m.signal.aborted)return {completed:false};
+   const launchConfig={...c.backend.config,contextTokens:s.contextTokens};
+   backend=backendFactory({...c.backend,config:launchConfig,modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.min(120000,maxRunMs)});
+   stage='load';
+   const load=await backend.load(backend.model,launchConfig,{signal:m.signal});
+   if(!load?.managed)throw Error('Scheduled workflow refuses externally owned runtime');
+   const adapter=backendAdapter(backend);
+   const budget={context:s.contextTokens,maxTokens:s.maxTokens,timeoutMs:s.taskTimeoutMs,requestTimeoutMs:s.requestTimeoutMs};
+   const profileConfig={runtimeKind:c.backend.kind,launchConfig,budget,seed:s.seed};
+   stage='performance';
+   const perfResult=await perf(backend,{load:false,unload:false,repetitions:1,warmups:0,maxTokens:Math.min(s.maxTokens,128),timeoutMs:s.requestTimeoutMs,seed:s.seed,signal:m.signal,requestSettings:{temperature:.2,top_p:.95,top_k:20,thinking:false},
+     onTrial:trial=>record('performance',{kind:'trial',runId,backend:c.backend.kind,trial})});
+   reportIds.push(record('performance',{...perfResult,kind:'run',runId,backend:c.backend.kind,profileConfig}));
+   if(m.signal.aborted||perfResult.loadFailure||perfResult.cleanupFailure||perfResult.summary?.infrastructureFailures)return {completed:false};
+   const quickCases=buildCases('quick',s.seed);
+   const runAgent=async(level,cases)=>{
+    const agentRunId=randomUUID();
+    const result=await suite({level,cases,adapter,sandbox:p.sandbox,signal:m.signal,budget,
+      onResult:trial=>record('agent',{kind:'trial',runId:agentRunId,level,trial})});
+    const {results,...rest}=result;
+    const recordId=record('agent',{...rest,kind:'run',runId:agentRunId,runtimeKind:c.backend.kind,profileConfig,requestedCases:cases.length,completedCases:results.length,caseIds:cases.map(x=>x.id)});
+    reportIds.push(recordId);return result;
+   };
+   stage='quick';
+   const quick=await runAgent('quick',quickCases);
+   if(quick.results.length!==quickCases.length||quick.summary?.infrastructureFailures||quick.summary?.disabled||m.signal.aborted)return {completed:false};
+   let promotion='not-requested';
+   if(s.promote){
+    if(!eligible(quick,'quick',quickCases.length,s))promotion='quick-screening-threshold-not-met';
+    else if(maxRunMs-(now()-start)<s.minRemainingMs)promotion='insufficient-time-budget';
+    else {
+     stage='standard-heldout';
+     const seen=new Set(quickCases.map(x=>x.id)),pool=buildCases('standard',s.seed).filter(x=>!seen.has(x.id)),cases=pool.slice(0,s.maxStandardCases);
+     if(!cases.length)throw Error('No held-out standard cases');
+     const level=cases.length===pool.length?'standard-heldout':'standard-heldout-screening';
+     const standard=await runAgent(level,cases);
+     promotion=standard.results.length===cases.length&&!standard.summary?.infrastructureFailures&&!standard.summary?.disabled&&!standard.summary?.cancelled&&!m.signal.aborted?'completed':'incomplete';
+    }
+   }
+   completed=!m.signal.aborted&&promotion!=='incomplete';
+   reportIds.push(record('plan',{kind:'scheduled-promotion',runId,stage:'quick-to-standard',promotion,requestedPromotion:s.promote,quickSuccess:quick.summary?.strictSuccessRate??null,quickCorrectTasksPerMinute:quick.summary?.correctTasksPerMinute??null,thresholds:{minSuccess:s.minQuickSuccess,minCorrectTasksPerMinute:s.minQuickCorrectPerMinute,minRemainingMs:s.minRemainingMs},reportIds:[...reportIds]}));
+  }catch(e){failure=e.message}
+  finally{
+   await m.close();
+   if(backend){try{const stopped=await backend.unload();if(stopped?.ok!==true){failure='Owned backend cleanup did not confirm';completed=false}}catch{failure='Owned backend cleanup failed';completed=false}}
+   if(m.reason()){failure=m.reason();completed=false}
+   if(signal.aborted)completed=false;
+   const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds});
+   // Abort and early-return branches still preserve a lifecycle record in finally.
+   if(completed)return {completed:true,recordId};
+  }
+  return {completed:false};
+ };
+ const result=await runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:false,enabled:true,executor,guard,signal,now});
+ return {...result,guardStops,noDownloads:true};
+}

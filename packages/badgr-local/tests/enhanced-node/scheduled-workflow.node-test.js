@@ -1,0 +1,88 @@
+// Runtime workflow integration: synthetic protocol fixture, not model measurements.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
+import {openStore} from '../../src/enhanced/store.js';
+import {createBackend} from '../../src/enhanced/runtime.js';
+import {runScheduledWorkflow} from '../../src/enhanced/scheduled-workflow.js';
+const binary=fileURLToPath(new URL('./fixture-server.mjs',import.meta.url));
+const content=Buffer.from('GGUF synthetic protocol fixture; no real model');
+const sha256=createHash('sha256').update(content).digest('hex');
+async function fixture(){
+ const dir=await fs.mkdtemp(path.join(tmpdir(),'badgr-workflow-test-'));
+ const root=path.join(dir,'model-root');await fs.mkdir(root);
+ const modelPath=path.join(root,'fixture.gguf');await fs.writeFile(modelPath,content);
+ const home=path.join(dir,'private');const store=await openStore(home);
+ const config={enabled:true,sandboxImage:'test-only-not-real-sandbox',modelRoots:[root],candidates:[{id:'fixture',modelPath,modelName:'fixture',sha256,backend:{kind:'llama.cpp-cpu',binary,config:{gpuLayers:0}}}],limits:{maxCandidates:1,maxRuntimeMs:60000,maxJobMs:50000},benchmark:{maxTokens:16,requestTimeoutMs:3000,taskTimeoutMs:5000}};
+ return {dir,root,home,store,config};
+}
+const clean=async f=>{f.store.close();await fs.rm(f.dir,{recursive:true,force:true})};
+const safePreflight=async()=>({allowed:true,hardware:{source:'TEST ONLY'}}),safeThermal=async()=>true;
+const sandboxFactory=()=>({verify:async()=>({verified:true,adapter:'test-double-not-real-isolation'}),async createWorkspace(fixtures){
+ const p=await fs.mkdtemp(path.join(tmpdir(),'badgr-workflow-fake-sandbox-'));
+ for(const [name,value] of Object.entries(fixtures)){const f=path.join(p,name);await fs.mkdir(path.dirname(f),{recursive:true});await fs.writeFile(f,value)}
+ return p;
+ },execute:async()=>{throw Error('test fixture must not execute model tools')},cleanup:async p=>fs.rm(p,{recursive:true,force:true})});
+test('scheduled workflow preview never touches model or launch and prevents unauthorized backend kinds',async()=>{
+ const f=await fixture();try{
+  await fs.unlink(f.config.candidates[0].modelPath);
+  const res=await runScheduledWorkflow({config:f.config,home:f.home,store:f.store,dryRun:true,backendFactory:()=>{throw Error('must not launch')},preflight:()=>{throw Error('must not inspect')}});
+  assert.equal(res.executed,0);assert.equal(res.dryRun,true);assert.equal(res.decisions[0].action,'benchmark-local');
+  await assert.rejects(fs.stat(path.join(f.home,'schedule')),/ENOENT/);
+  const bad={...f.config,candidates:[{...f.config.candidates[0],backend:{kind:'ollama'}}]};
+  await assert.rejects(runScheduledWorkflow({config:bad,home:f.home,dryRun:true}),/owned llama.cpp/);
+  await assert.rejects(runScheduledWorkflow({config:{...f.config,enabled:false},home:f.home,store:f.store,dryRun:false}),/enabled=true/);
+ }finally{await clean(f)}
+});
+test('owned private process + actual runtime protocol + actual evaluator + SQLite persistence, no promotion on poor test answers', {skip:process.platform==='win32'}, async()=>{
+ const f=await fixture();let owned;
+ const factory=opts=>(owned=createBackend(opts));
+ try{
+  const r=await runScheduledWorkflow({config:{...f.config,promotion:{enabled:true,minRemainingMs:1000}},home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,sandboxFactory,backendFactory:factory});
+  assert.equal(r.executed,1);assert.equal(r.results[0].status,'completed');
+  assert.equal(owned.child,null);
+  const all=f.store.list({limit:100});
+  assert.equal(all.filter(x=>x.kind==='performance'&&x.payload.kind==='trial').length,3);
+  assert.equal(all.filter(x=>x.kind==='agent'&&x.payload.kind==='trial').length,4);
+  assert.equal(all.filter(x=>x.kind==='agent'&&x.payload.kind==='run').length,1);
+  assert.equal(all.find(x=>x.payload.kind==='scheduled-promotion').payload.promotion,'quick-screening-threshold-not-met');
+  assert.ok(all.every(x=>x.payload.artifactId==='sha256:'+sha256));
+  const again=await runScheduledWorkflow({config:{...f.config,promotion:{enabled:true,minRemainingMs:1000}},home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,sandboxFactory,backendFactory:()=>{throw Error('must not duplicate benchmark')}});
+  assert.equal(again.executed,0);
+ }finally{await owned?.unload();await clean(f)}
+});
+test('matched screening promotion uses distinct held-out IDs and bounded standard case count',async()=>{
+ const f=await fixture();let stageCalls=[],ownedLoads=0,ownedUnloads=0;
+ const backendFactory=()=>({model:'fixture',kind:'fixture',load:async()=>{ownedLoads++;return {managed:true}},unload:async()=>{ownedUnloads++;return {ok:true}},generate:async()=>{throw Error('mock suite uses deterministic answers')}});
+ const perf=async()=>({summary:{infrastructureFailures:0},trials:[]});
+ const suite=async({level,cases,onResult})=>{stageCalls.push({level,cases});const results=cases.map(c=>({id:c.id,strictSuccess:true,status:'completed'}));for(const x of results)await onResult(x);return {results,summary:{measured:results.length,strictSuccessRate:1,correctTasksPerMinute:20,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}}};
+ try{
+  const r=await runScheduledWorkflow({config:{...f.config,promotion:{enabled:true,maxStandardCases:3,minRemainingMs:1000}},home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,sandboxFactory,backendFactory,perf,suite});
+  assert.equal(r.results[0].status,'completed');assert.equal(ownedLoads,1);assert.equal(ownedUnloads,1);
+  assert.deepEqual(stageCalls.map(x=>[x.level,x.cases.length]),[['quick',4],['standard-heldout-screening',3]]);
+  const ids=new Set(stageCalls[0].cases.map(x=>x.id));assert.ok(stageCalls[1].cases.every(x=>!ids.has(x.id)));
+  assert.equal(f.store.list().find(x=>x.payload.kind==='scheduled-promotion').payload.promotion,'completed');
+ }finally{await clean(f)}
+});
+test('bad checksum and guard denial prevent runtime launch; download opt-in explicitly rejected',async()=>{
+ const f=await fixture();const backendFactory=()=>{throw Error('must not launch backend')};
+ try{
+  const guard=await runScheduledWorkflow({config:f.config,home:f.home,store:f.store,dryRun:false,preflight:async()=>({allowed:false,reason:'GPU busy'}),thermal:safeThermal,sandboxFactory,backendFactory});
+  assert.equal(guard.executed,0);assert.equal(guard.guardStops[0].reason,'GPU busy');
+  await fs.appendFile(f.config.candidates[0].modelPath,'changed bytes');
+  const verification=await runScheduledWorkflow({config:f.config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,sandboxFactory,backendFactory});
+  assert.equal(verification.results[0].status,'failed');
+  assert.match(f.store.list().find(x=>x.payload.kind==='scheduled-result').payload.failure,/SHA/);
+  await assert.rejects(runScheduledWorkflow({config:{...f.config,allowDownloads:true},home:f.home,store:f.store,dryRun:false}),/download is not implemented/);
+ }finally{await clean(f)}
+});
+test('dry-run preserves plan-only compatibility',async()=>{
+ const f=await fixture();try{
+  const output=await runScheduledWorkflow({config:{plan:{schema:1,source:'planned-not-executed',decisions:[{id:'public-model',decision:'download-review'}]},profile:{id:'v1'}},home:f.home,dryRun:true});
+  assert.equal(output.dryRun,true);assert.equal(output.executed,0);assert.equal(output.decisions[0].action,'skip');
+ }finally{await clean(f)}
+});

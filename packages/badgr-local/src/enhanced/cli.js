@@ -1,6 +1,5 @@
 import {parseArgs} from 'node:util';
 import fs from 'node:fs';
-import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {openStore,defaultEnhancedHome,envelope,acquireLock,recoverLock} from './store.js';
 import {createDashboard,csvRecords,htmlReport,markdownReport,svgReport} from './dashboard.js';
@@ -9,7 +8,9 @@ import {planCandidates,scheduleGuide} from './workflow.js';
 const HELP=`Usage: badgr enhance <command> [options]
   hardware                      Detect/save hardware (or --config manual profile)
   discover --config FILE        Discover local files; Hub discovery must be opted in
+  download-model --config FILE [--dry-run]  Explicit immutable HF GGUF download
   estimate --config FILE        Calculate an architecture-aware fit or context ladder
+  simulate --config FILE        Compare hypothetical profiles and entered costs
   probe --config FILE           Check a local runtime without starting/downloading models
   perf --config FILE            Benchmark attached or explicitly configured local runtime
   native-bench --config FILE    Run an installed llama-bench binary (pp512/tg128)
@@ -18,7 +19,7 @@ const HELP=`Usage: badgr enhance <command> [options]
   agent --config FILE           Run synthetic reference-agent suite with isolation
   plan --config FILE --dry-run  Build a bounded new-model review queue; no downloads
   schedule --dry-run            Print instructions only; never install a recurring task
-  scheduled-run --config FILE --dry-run  Evaluate persisted job history and budget
+  scheduled-run --config FILE [--dry-run]  Explicit guarded installed-GGUF workflow
   sync-serve --config FILE      Start authenticated result-only coordinator
   sync-push --config FILE       Push summary records to private coordinator
   framework-probe --config FILE Inspect optional agent framework
@@ -54,7 +55,7 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','estimate','probe','perf','native-bench','native-mlx','tune','agent','plan','scheduled-run','sync-serve','sync-push','framework-probe','calibrate']);
+const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','tune','agent','plan','scheduled-run','sync-serve','sync-push','framework-probe','calibrate']);
 const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
@@ -68,7 +69,7 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   if(o.help){say(HELP);return 0;}
   if(configCommands.has(command)&&!o.config)throw new Error('--config FILE required');
   const c=configFile(o.config),print=x=>say(JSON.stringify(x,null,2));
-  if(lockedCommands.has(command))release=acquireLock(dir);
+  if(lockedCommands.has(command)||(['scheduled-run','download-model'].includes(command)&&!o['dry-run']))release=acquireLock(dir);
   if(command==='recover-lock'){print({removed:recoverLock(dir)});return 0;}
   if(command==='schedule'){if(!o['dry-run'])throw new Error('Schedule instructions require --dry-run. The CLI does not install permanent schedules.');print(scheduleGuide(c));return 0;}
   if(command==='dashboard'){
@@ -90,12 +91,23 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     const {discoverModels}=await import('./discovery.js');
     const result=await discoverModels({...c,huggingFace:c.huggingFace===true});persist('catalog',result);break;
   }
+  case 'download-model':{
+    const {downloadHfGguf}=await import('./hf-download.js');
+    const r=await downloadHfGguf({...c,dryRun:o['dry-run']===true,signal:abort.signal});
+    if(o['dry-run'])print(r);else persist('plan',{kind:'verified-download',...r});break;
+  }
   case 'estimate':{
     const {estimateCompatibility,estimateContextLadder}=await import('./compatibility.js');
     if(!c.model)throw new Error('Expected model metadata in config');
     const hardware=c.hardware??await profile();
     const estimate=c.ladder===true?estimateContextLadder(c.model,hardware,c.options??{}):estimateCompatibility(c.model,hardware,c.options??{});
     persist('compatibility',{model:c.model,hardware,estimate,source:'estimated'});break;
+  }
+  case 'simulate':{
+    const {simulateCatalog}=await import('./simulator.js');
+    const catalog=c.catalogId?store.list({kind:'catalog',limit:1000}).find(r=>r.id===c.catalogId):null;
+    const variants=c.variants??catalog?.payload?.variants;
+    persist('compatibility',simulateCatalog({...c,variants}));break;
   }
   case 'probe':{
     const {createBackend}=await import('./runtime.js');const backend=createBackend(c.backend??c);
@@ -157,8 +169,9 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     const {probeFramework}=await import('./frameworks.js');const r=await probeFramework(c.framework??'reference',{depsDir:c.depsDir,image:c.frameworkImage});print(r);if(!r.available)return 1;break;
   }
   case 'scheduled-run':{
-    if(!o['dry-run'])throw new Error('CLI scheduled-run currently supports dry-run only; trusted application callbacks may use runScheduled with a verified pre-job guard.');
-    const {runScheduled}=await import('./schedule-runner.js');const r=await runScheduled({plan:c.plan,profile:c.profile,home:path.join(dir,'schedule'),limits:c.limits,dryRun:true});print(r);break;
+    const {runScheduledWorkflow}=await import('./scheduled-workflow.js');
+    const r=await runScheduledWorkflow({config:c,home:dir,store,signal:abort.signal,dryRun:o['dry-run']===true});print(r);
+    if(r.guardStops?.length||r.results?.some(row=>row.status!=='completed')||r.stopped)return abort.signal.aborted?130:1;break;
   }
   case 'sync-serve':{
     const {createResultCoordinator}=await import('./worker-sync.js');
