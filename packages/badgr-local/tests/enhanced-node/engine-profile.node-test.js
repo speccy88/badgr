@@ -27,6 +27,7 @@ test('capabilities derive from advertised enum/flag combinations, not broad engi
 });
 test('strict CUDA requires one named CUDA device and complete GPU allocation evidence',()=>{
  assert.deepEqual(strictCudaDeviceArgs('--device NAME\n--n-gpu-layers N\n--fit on|off\n--lazy-mode on|off','Available devices:\n  CUDA0: synthetic',{}),['--device','CUDA0','--fit','off','--lazy-mode','off']);
+ assert.deepEqual(strictCudaDeviceArgs('--device NAME\n--gpu-layers N\n-lv, --verbosity, --log-verbosity N','Available devices:\n CUDA0: synthetic',{}),['--device','CUDA0','--log-verbosity','4']);
  assert.throws(()=>strictCudaDeviceArgs('--device NAME\n--n-gpu-layers N','CUDA0: startup log',{}),/exactly one/);
  assert.throws(()=>strictCudaDeviceArgs('--device NAME\n--n-gpu-layers N','Available devices:\n CUDA0: A\n CUDA1: B',{}),/exactly one/);
  assert.equal(strictCudaResidency(validLog).state,'verified');

@@ -47,7 +47,10 @@ export function strictCudaDeviceArgs(help,deviceList,config){
  if(!hasFlag(help,'--device')||!['--n-gpu-layers','--gpu-layers','-ngl'].some(f=>hasFlag(help,f)))throw Error('Strict CUDA requires installed --device and GPU-layer options');
  if(config.gpuLayers===0||config.splitMode&&config.splitMode!=='none'||config.tensorSplit!==undefined)throw Error('Strict single-device CUDA rejects CPU offload and tensor splitting');
  // llama.cpp auto-fit may alter unset memory settings; disable explicitly when supported.
- return ['--device',names[0],...(hasFlag(help,'--fit')?['--fit','off']:[]),...(hasFlag(help,'--lazy-mode')?['--lazy-mode','off']:[])];
+ // Forks can default to warning/error-only logging. Explicitly request the
+ // installed engine's diagnostic evidence without relaxing residency checks.
+ const verbosity=['--log-verbosity','--verbosity','-lv'].find(f=>hasFlag(help,f));
+ return ['--device',names[0],...(verbosity?[verbosity,'4']:[]),...(hasFlag(help,'--fit')?['--fit','off']:[]),...(hasFlag(help,'--lazy-mode')?['--lazy-mode','off']:[])];
 }
 export function strictCudaResidency(log){
  const text=String(log??''),m=[...text.matchAll(/offloaded\s+(\d+)\s*\/\s*(\d+)\s+layers to GPU/gi)].at(-1);
