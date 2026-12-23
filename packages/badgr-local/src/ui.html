@@ -426,7 +426,7 @@
         var done = function (ok) { copied.textContent = ok ? 'Copied the settings' : 'Copy failed. Select the settings and copy them.'; };
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); }); else done(false);
       } }, 'Copy settings'),
-      h('p', { class: 'muted' }, 'Create, copy and revoke keys in Settings. Setup steps for each app are in the ', h('a', { href: 'https://aibadgr.com/docs/local', target: '_blank', rel: 'noopener' }, 'documentation'), '.'),
+      h('p', { class: 'muted' }, 'Create, copy and revoke keys in Settings. Setup steps for each app are in the ', h('a', { href: 'https://github.com/speccy88/badgr/blob/main/docs/badgr-local.md', target: '_blank', rel: 'noopener' }, 'documentation'), '.'),
       g.remoteAccess ? null : h('p', { class: 'muted' }, 'Only for apps that run in Docker: they reach this computer from outside it, so turn on "Allow other computers" in Settings first (keys are still required) and restart Badgr Local.')));
 
     var apps = [h('h2', null, 'Applications and agents'),
@@ -437,10 +437,6 @@
     apps.push(h('p', { class: 'muted' }, 'Counts are per key. Agent runtimes are not detected automatically. Only requests sent through the Badgr Local API appear here.'));
     nodes.push(h('section', { class: 'card' }, apps));
 
-    nodes.push(h('section', { class: 'card' }, h('h2', null, 'Become a compute provider'),
-      h('p', { class: 'sub' }, 'Connect compatible hardware and earn with Badgr.'),
-      h('a', { class: 'act', href: 'https://aibadgr.com/earn', target: '_blank', rel: 'noopener' }, 'Sign up')));
-    nodes.push(h('p', { class: 'muted' }, h('a', { href: 'https://aibadgr.com', target: '_blank', rel: 'noopener' }, 'Badgr Cloud'), ' · ', h('a', { href: 'https://aibadgr.com/docs/local', target: '_blank', rel: 'noopener' }, 'Documentation')));
     return nodes;
   }
 
@@ -1021,7 +1017,7 @@
     play.paint = paintLog;
     paintLog();
     var facts = machineFacts(r.overview), ram = facts.ram, gpuText = facts.gpu;
-    var foot = h('div', { class: 'pg-foot', id: 'play-foot' }, h('span', null, h('span', { class: 'dot' }), 'Local'), h('span', null, 'RAM ', h('b', null, ram)), h('span', null, 'GPU: ', h('b', null, gpuText)), h('span', null, 'Cost ', h('b', null, '$0.00')), h('a', { id: 'earn-link', href: 'https://aibadgr.com/earn', target: '_blank', rel: 'noopener', title: 'Offer your spare GPU or CPU to Badgr. Eligibility and payout terms are shown before you start.' }, 'Earn with your GPU'));
+    var foot = h('div', { class: 'pg-foot', id: 'play-foot' }, h('span', null, h('span', { class: 'dot' }), 'Local'), h('span', null, 'RAM ', h('b', null, ram)), h('span', null, 'GPU: ', h('b', null, gpuText)), h('span', null, 'Cost ', h('b', null, '$0.00')));
     return [h('div', { class: 'pg' },
       h('div', { class: 'pg-bar' }, modelSel, h('span', { class: 'spacer' }), connectBtn, clearBtn),
       hero, log,
@@ -1301,7 +1297,7 @@
     'Machine': 'compute/computer', 'Models': 'workloads/models', 'Choose a model variant': 'workloads/models',
     'Backup inference': 'compute/backup', 'Backup inference with Badgr Cloud': 'compute/backup', 'Backup model (advanced: any OpenAI-compatible provider)': 'compute/backup',
     'Connect any application': 'ai-api/connect', 'Hardware': 'compute/computer', 'Applications and agents': 'ai-api/connect',
-    'Become a compute provider': 'compute/gpu', 'Connect this GPU to Badgr': 'compute/gpu',
+    'Connect this GPU to Badgr': 'compute/gpu',
     'Performance: hardware right now': 'workloads/requests', 'Performance: speed by model': 'workloads/requests',
     'Local API': 'ai-api/connect', 'Badgr Local API keys': 'ai-api/connect', 'Logging and access': 'settings/advanced', 'Use this computer from your other devices': 'settings/advanced'
   };
@@ -1363,7 +1359,7 @@
     }
     if (app.container) kids.push(h('p', { class: 'muted', id: 'guide-container-note' }, CONTAINER_NOTE + (g.remoteAccess ? ' Other computers are currently allowed to connect.' : '')));
     if (app.untested) kids.push(h('p', { class: 'muted', id: 'guide-untested' }, 'This is a setup guide. Badgr has not tested ' + app.name + ' with Badgr Local yet, and does not install or start it for you.'));
-    kids.push(h('div', { class: 'row' }, h('a', { class: 'act quiet', id: 'guide-help', href: 'https://aibadgr.com/docs/local', target: '_blank', rel: 'noopener' }, 'Connection help'), h('span', { class: 'spacer' }), msg,
+    kids.push(h('div', { class: 'row' }, h('a', { class: 'act quiet', id: 'guide-help', href: 'https://github.com/speccy88/badgr/blob/main/docs/badgr-local.md', target: '_blank', rel: 'noopener' }, 'Connection help'), h('span', { class: 'spacer' }), msg,
       h('button', { class: 'act', id: 'guide-done', onclick: function () { guide = null; lastKey = null; refresh(); } }, 'Done')));
     return kids;
   }
@@ -1402,9 +1398,6 @@
     nodes.push(h('section', { class: 'card', id: 'connect-apps' }, h('h2', { class: 'cap' }, 'Connect an app'),
       h('div', { class: 'tiles' }, appTile('open-webui'), appTile('openclaw'), appTile('api')),
       h('details', { id: 'more-apps', style: 'margin-top:0.7rem' }, h('summary', null, 'More apps'), h('div', { class: 'tiles', style: 'margin-top:0.6rem' }, appTile('other')))));
-    nodes.push(h('section', { class: 'card', id: 'earn-gpu' }, h('h2', { class: 'cap' }, 'Earn with your GPU'),
-      h('p', { class: 'sub' }, 'Have spare GPU time? Connect compatible hardware to Badgr and earn.'),
-      h('a', { class: 'act quiet', id: 'earn-gpu-link', href: 'https://aibadgr.com/earn', target: '_blank', rel: 'noopener' }, 'Earn with your GPU')));
     var f = machineFacts(o);
     nodes.push(h('div', { class: 'pg-foot', id: 'overview-foot' }, h('span', null, h('span', { class: 'dot' }), 'Local'), h('span', null, 'RAM ', h('b', null, f.ram)), h('span', null, 'GPU: ', h('b', null, f.gpu)), h('span', null, 'Local cost ', h('b', null, '$0'))));
     return nodes;

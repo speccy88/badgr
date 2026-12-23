@@ -2,7 +2,7 @@
 
 <img src="images/icon.png" alt="Badgr Run" width="72" height="72">
 
-`aibadgr/badgr-run@v1` is a GitHub Action that offloads a single workflow step to a cost-capped, time-capped [Badgr](https://aibadgr.com) remote job instead of running it on the GitHub-hosted runner. GitHub still owns the trigger (`push`, `pull_request`, `workflow_dispatch`, `schedule`, ...); the Action just hands one command — with a hard `max-cost` and `max-runtime` — to Badgr's existing `POST /v1/run` job lifecycle and streams the logs back into your step.
+`aibadgr/badgr-run@v1` is a GitHub Action that offloads a single workflow step to a cost-capped, time-capped Badgr remote job instead of running it on the GitHub-hosted runner. GitHub still owns the trigger (`push`, `pull_request`, `workflow_dispatch`, `schedule`, ...); the Action just hands one command — with a hard `max-cost` and `max-runtime` — to Badgr's existing `POST /v1/run` job lifecycle and streams the logs back into your step.
 
 ```yaml
 - uses: aibadgr/badgr-run@v1

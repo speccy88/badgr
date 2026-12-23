@@ -81,14 +81,14 @@ describe('server counts same-named clients separately', () => {
     expect(o.gateway.baseUrl).not.toContain(':11435');
   });
 
-  it('serves the simplified overview, with the key label, endpoint copy, provider sign-up and no GPU checklist on it', async () => {
+  it('serves the simplified overview, with the key label, endpoint copy, no advertisements and no GPU checklist on it', async () => {
     const html = await (await fetch(base + '/')).text();
     expect(html).toContain('Connect any application');
     expect(html).toContain('Badgr Local API key');
-    expect(html).toContain('Become a compute provider');
-    expect(html).toContain('https://aibadgr.com/earn');
+    expect(html).not.toContain('Become a compute provider');
+    expect(html).not.toContain('https://aibadgr.com/earn');
     expect(html).toContain('Backup inference');
-    expect(html).toContain('id: \'earn-gpu-link\', href: \'https://aibadgr.com/earn\''); // the Overview page links to earning with your GPU
+    expect(html).not.toContain('earn-gpu-link');
     const overview = html.slice(html.indexOf('function renderOverview'), html.indexOf('function fillByo'));
     expect(overview).not.toContain('/api/byo');
     expect(overview).not.toContain('Connect this machine to Badgr (BYO GPU)');

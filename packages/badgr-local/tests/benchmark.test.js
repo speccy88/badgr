@@ -66,7 +66,8 @@ describe('success', () => {
     expect(out.results.find((r) => r.model === 'thinker')).toMatchObject({ tokensPerSecond: 9, firstResponseMs: 100, peakRamBytes: 123456, peakVramBytes: null, contextTokens: BENCH_CONTEXT, suggestedContext: 16384 });
     expect(llama.child).toBeNull();
     const card = fs.readFileSync(out.files.card, 'utf8');
-    for (const t of ['LOCAL LLM SHOWDOWN', '🏆 CODING', '🏆 REASONING', '🏆 GENERAL', '🏆 FASTEST', '10/10', '18/20', 'Peak memory', 'context 4096 (16384 also loads)', 'QUICK-1', '3 models tested · 2 fully', 'SCREENED ONLY', '>weak<', 'CAN YOUR SETUP BEAT MINE?', 'badgr benchmark', 'Earn with Badgr', 'aibadgr.com/earn']) expect(card).toContain(t);
+    for (const t of ['LOCAL LLM SHOWDOWN', '🏆 CODING', '🏆 REASONING', '🏆 GENERAL', '🏆 FASTEST', '10/10', '18/20', 'Peak memory', 'context 4096 (16384 also loads)', 'QUICK-1', '3 models tested · 2 fully', 'SCREENED ONLY', '>weak<', 'LOCAL BENCHMARK REPORT', 'badgr benchmark']) expect(card).toContain(t);
+    expect(card).not.toMatch(/aibadgr\.com|Earn with Badgr/);
     expect(fs.readFileSync(out.files.page, 'utf8')).toContain('Save as PNG');
     expect(report(out)).toMatch(/Not ranked \(incomplete\):[\s\S]*weak[\s\S]*Coding \(basic check\): coder[\s\S]*benchmark subsets with official scoring methods/);
   }, 60000);

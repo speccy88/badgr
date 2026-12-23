@@ -25,12 +25,12 @@ function evidenceIdentity(t){
 }
 /** Never rank unmatched sets, unmeasured cases, incomplete trials, or mixed framework versions.
  * When crossMachine=true, exact trials can be compared across hardware but each row retains its hardware. */
-export function recommendRuns(records,{workload='agent',sort='throughput',crossMachine=false,minCases=1}={}){
+export function recommendRuns(records,{workload='agent',sort='throughput',crossMachine=false,minCases=1,allowDemo=false}={}){
  if(!WORKLOADS.includes(workload)||!['throughput','accuracy','latency'].includes(sort)||!Number.isInteger(minCases)||minCases<1||minCases>10000)throw Error('Invalid recommendation configuration');
  const groups=new Map(),skipped=[];
- const runs=records.filter(r=>r.kind==='agent'&&r.payload.kind==='run'&&r.payload.runId);
+ const runs=records.filter(r=>r.kind==='agent'&&r.payload.kind==='run'&&r.payload.runId&&(allowDemo||r.payload.source!=='synthetic-demo'));
  for(const run of runs){
-  const p=run.payload,trialRecords=records.filter(r=>r.kind==='agent'&&r.payload.kind==='trial'&&r.payload.runId===p.runId);
+  const p=run.payload,trialRecords=records.filter(r=>r.kind==='agent'&&r.payload.kind==='trial'&&r.payload.runId===p.runId&&(allowDemo||r.payload.source!=='synthetic-demo'));
   if(trialRecords.length!==p.summary?.attempted){skipped.push({runId:p.runId,reason:'missing trial records or duplicate results'});continue;}
   const trials=trialRecords.map(r=>r.payload.trial).filter(Boolean).filter(t=>selectedTrial(t,workload));
   if(trials.length<minCases){skipped.push({runId:p.runId,reason:'insufficient matching workload trials'});continue;}
@@ -58,5 +58,5 @@ export function recommendRuns(records,{workload='agent',sort='throughput',crossM
   const front=pareto(ordered,[{field:'strictRate',direction:'max'},{field:'correctTasksPerMinute',direction:'max'},{field:'medianLatencySeconds',direction:'min'}]).map(r=>r.runId);
   ranked.push({comparisonKey,matchedCases:ordered[0]?.cases??0,rankingBasis:metric,comparative:ordered.length>=2,paretoFrontier:front,topTwoPaired:paired,rows:ordered.map(({trials,...row})=>row)});
  }
- return {schema:1,workload,sort,crossMachine,source:'measured-matched-agent-trials',groups:ranked,skipped,warning:'A ranking is conditional on these cases/settings and verified local measurement provenance. No universal intelligence score.'};
+ return {schema:1,workload,sort,crossMachine,source:allowDemo?'synthetic-demo':'measured-matched-agent-trials',groups:ranked,skipped,warning:'A ranking is conditional on these cases/settings and verified local measurement provenance. No universal intelligence score.'};
 }

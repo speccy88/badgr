@@ -137,12 +137,12 @@ export function showdownSvg(p) {
   const height = Math.max(1350, y + 310);
   const foot = height - 270;
   out.push(`<line x1="60" y1="${foot}" x2="1020" y2="${foot}" stroke="#263247" stroke-width="2"/>`);
-  out.push(txt(540, foot + 58, 42, '#f8fafc', 'CAN YOUR SETUP BEAT MINE?', { weight: 900, anchor: 'middle' }));
+  out.push(txt(540, foot + 58, 42, '#f8fafc', 'LOCAL BENCHMARK REPORT', { weight: 900, anchor: 'middle' }));
   out.push(box(340, foot + 80, 400, 62, '#17263c', '#38bdf8', 12), txt(540, foot + 121, 30, '#7dd3fc', 'badgr benchmark', { weight: 800, anchor: 'middle' }));
   out.push(txt(540, foot + 174, 18, '#94a3b8', "Evaluated using GSM8K, MMLU and IFEval benchmark subsets with official scoring methods,", { anchor: 'middle' }));
   out.push(txt(540, foot + 198, 18, '#94a3b8', "plus Badgr's sandboxed coding checks. Optimised for fast local model comparisons.", { anchor: 'middle' }));
-  out.push(txt(540, foot + 228, 18, '#94a3b8', `aibadgr.com · Check v${p.checkVersion ?? 1}`, { anchor: 'middle' }));
-  out.push(txt(540, foot + 258, 20, '#7dd3fc', 'Earn with Badgr: spare NVIDIA GPU on Linux · aibadgr.com/earn', { weight: 700, anchor: 'middle' }));
+  out.push(txt(540, foot + 228, 18, '#94a3b8', `Badgr · Check v${p.checkVersion ?? 1}`, { anchor: 'middle' }));
+
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${WIDTH}" height="${height}" viewBox="0 0 ${WIDTH} ${height}" role="img" aria-label="${esc(`Local LLM showdown, best model: ${best?.name ?? 'none'}`)}">
 <defs><linearGradient id="win" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#17283d"/><stop offset="1" stop-color="#101725"/></linearGradient><radialGradient id="glow" cx="1" cy="0" r="0.8"><stop offset="0" stop-color="#1d4ed8" stop-opacity="0.45"/><stop offset="1" stop-color="#1d4ed8" stop-opacity="0"/></radialGradient></defs>

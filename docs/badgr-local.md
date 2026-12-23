@@ -156,7 +156,7 @@ In a terminal, without `--max`, `--select`, `--yes` or `--no-download`, it first
 4. For the winner only, and only when more than 3 models were run: compares one other quantisation (llama.cpp models from Hugging Face, asked first), and for each recommended llama.cpp model checks whether a 16384 or 8192 token context fits and loads.
 5. Recommends per task from completed results only. Screened-only, skipped, failed and cancelled results are listed unranked. A gap of two items or fewer is reported as too close to separate.
 6. Saves `benchmark.json` after every configuration, and `benchmark-card.svg` and `benchmark-card.html` (open it to save a PNG). Sharing is manual; nothing is uploaded.
-   The card is a portrait image (1080 wide, at least 1350 tall, taller with more models) showing CPU, GPU, RAM, VRAM, the best model, the coding, reasoning, general and fastest winners, every compared model (fully tested, screened only, not tested) and the run time, with one line pointing NVIDIA-on-Linux owners to aibadgr.com/earn. Anything not measured reads "Unavailable".
+   The card is a portrait image (1080 wide, at least 1350 tall, taller with more models) showing CPU, GPU, RAM, VRAM, the best model, the coding, reasoning, general and fastest winners, every compared model (fully tested, screened only, not tested) and the run time. Anything not measured reads "Unavailable".
 
 If a model cannot be unloaded, the run stops rather than loading another beside it.
 
@@ -234,7 +234,7 @@ receipt or a charge, and it needs no Badgr account. Cloud execution (`/v1/jobs`)
 
 ## BYO GPU and becoming a compute provider
 
-Compute shows no GPU registration checks on This computer. Your GPU has a short "Become a compute provider" card with a Sign up link to the existing Badgr provider application page (`https://aibadgr.com/earn`). The connect controls live in Settings and appear only on a machine that already meets the hardware requirements below, so a Mac never sees a registration warning.
+Compute shows no GPU registration checks on This computer. The promotional provider sign-up cards were removed in this fork. The existing opt-in connection controls remain in Settings and appear only on compatible hardware.
 
 Local inference is not a BYO node. A machine is offered the existing worker only if all of these hold, checked on the
 machine: Linux, an NVIDIA GPU (`nvidia-smi`), a running Docker daemon, an NVIDIA runtime in Docker, and the `badgr`
@@ -330,7 +330,7 @@ the model and the caller get `searxng_unavailable`, `searxng_json_disabled` or `
 
 Backup inference is off by default and is never turned on for you. Settings offers two ways to set it up:
 
-- **Badgr Cloud (preferred).** "Use Badgr Cloud" fills in `https://aibadgr.com/v1`, the `premium` model, Badgr's list prices and a $1 monthly limit. It sends nothing and turns nothing on. You still paste your Badgr API key (from your Badgr account, not a Badgr Local key), approve sending requests to `aibadgr.com`, and switch it on. It uses the existing Badgr AI API, so authentication, routing, billing and receipts are the existing ones, and the call is charged to your Badgr account. Badgr Local's own spend count uses the list prices as a ceiling, so it stops at your limit; your Badgr dashboard shows the exact charge.
+- **Legacy opt-in Badgr Cloud configuration.** "Use Badgr Cloud" fills in `https://aibadgr.com/v1`, the `premium` model, Badgr's list prices and a $1 monthly limit. It sends nothing and turns nothing on. You still paste your Badgr API key (from your Badgr account, not a Badgr Local key), approve sending requests to `aibadgr.com`, and switch it on. It uses the existing Badgr AI API, so authentication, routing, billing and receipts are the existing ones, and the call is charged to your Badgr account. Badgr Local's own spend count uses the list prices as a ceiling, so it stops at your limit; your Badgr dashboard shows the exact charge.
 - **Your own provider (advanced).** Any OpenAI-compatible provider, set up by hand as below.
 
 Settings holds one OpenAI-compatible provider (address, model, prices per million tokens, monthly limit, most tokens

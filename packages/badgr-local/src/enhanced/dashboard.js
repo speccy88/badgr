@@ -25,7 +25,7 @@ export function svgReport(records){
   const max=Math.max(1,...kinds.map(k=>records.filter(r=>r.kind===k).length));
   return '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="'+(100+48*kinds.length)+'" viewBox="0 0 900 '+(100+48*kinds.length)+'"><rect width="100%" height="100%" fill="#0b101a"/><g fill="#e9f2ff" font-family="system-ui,sans-serif"><text x="36" y="44" font-size="24" font-weight="bold">Badgr · Stored record inventory</text><text x="36" y="70" font-size="13">Counts only; not a performance comparison.</text>'+kinds.map((k,i)=>{const n=records.filter(r=>r.kind===k).length,y=90+i*48;return '<text x="36" y="'+(y+20)+'" font-size="15">'+enc(k)+'</text><rect x="240" y="'+y+'" width="'+(580*n/max)+'" height="26" fill="#38bdf8" rx="5"/><text x="850" y="'+(y+20)+'" text-anchor="end" font-size="14">'+n+'</text>';}).join('')+'</g></svg>';
 }
-export async function createDashboard({dir,port=8765}={}){
+export async function createDashboard({dir,port=8765,demo=false}={}){
   if(!Number.isInteger(port)||port<0||port>65535)throw new Error('Invalid port');
   const store=await openStore(dir);
   let actualPort=null;
@@ -43,12 +43,12 @@ export async function createDashboard({dir,port=8765}={}){
       if(url.pathname==='/api/records'){
         const kind=url.searchParams.get('kind');
         const records=store.list({kind,limit:1000});
-        return reply(200,'application/json',JSON.stringify({schema:1,records,summary:store.countSummary(),historyLimit:1000}));
+        return reply(200,'application/json',JSON.stringify({schema:1,demo,records,summary:store.countSummary(),historyLimit:1000}));
       }
       if(url.pathname==='/api/recommend'){
         const {recommendRuns}=await import('./recommendation.js');
         const workload=url.searchParams.get('workload')??'agent',sort=url.searchParams.get('sort')??'throughput';
-        return reply(200,'application/json',JSON.stringify(recommendRuns(store.list({kind:'agent',limit:10000}),{workload,sort})));
+        return reply(200,'application/json',JSON.stringify(recommendRuns(store.list({kind:'agent',limit:10000}),{workload,sort,allowDemo:demo})));
       }
       if(url.pathname==='/api/simulate'){
         const catalog=store.list({kind:'catalog',limit:1000}).find(r=>r.id===url.searchParams.get('catalog'));
@@ -73,6 +73,7 @@ export async function createDashboard({dir,port=8765}={}){
         return reply(200,'application/json',JSON.stringify({measurement:'estimated',rows}));
       }
       if(url.pathname.startsWith('/export/')){
+        if(demo)return reply(403,'text/plain','Synthetic demonstration data cannot be exported.');
         const rows=store.list({limit:10000});
         switch(url.pathname.slice(8)){
         case 'json':return reply(200,'application/json',JSON.stringify({schema:1,records:rows},null,2));

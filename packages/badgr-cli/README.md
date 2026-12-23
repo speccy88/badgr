@@ -1083,4 +1083,4 @@ badgr billing add 20         # add funds — $5 minimum top-up
 ## Requirements
 
 - Node.js 20.10+
-- A Badgr account — sign up at [aibadgr.com](https://aibadgr.com)
+- An existing Badgr account (only for hosted features)
