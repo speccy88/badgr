@@ -114,7 +114,8 @@ test('all-domain matrix keeps protocols separate and differentiates missing, out
  const domain=summarizeGuardedArchive(domainFixture(),args),partial=summarizeGuardedArchive(domainFixture({cap:9,completed:0}),args),professional=summarizeGuardedArchive(professionalFixture(),args),none=summarizeGuardedArchive(fixture(),args);const m=await ui([domain,partial,professional,none]);
  m['domain-matrix-panel'].open=true;m['domain-matrix-panel'].dispatch('toggle');
  const matrix=m['matrix-results'],heads=m['matrix-heads'];
- assert.equal(matrix.children.length,4);assert.equal(heads.children.length,20);assert.match(text(matrix),/Outside protocol/);assert.match(text(matrix),/No scorecard/);assert.match(text(matrix),/Not measured/);assert.match(text(matrix),/Partial/);assert.match(text(matrix),/strict/);
+ assert.equal(matrix.children.length,4);assert.equal(heads.children.length,21);assert.match(text(matrix),/Outside protocol/);assert.match(text(matrix),/No scorecard/);assert.match(text(matrix),/Not measured/);assert.match(text(matrix),/Partial/);assert.match(text(matrix),/strict/);assert.match(text(matrix.children[0]),/3 complete domains|9 complete domains/);assert.match(m['matrix-count'].textContent,/2 measured scorecards \(2 dedicated\/cumulative\) · 1 empty scorecards/);
+ change(m,'matrix-tier','measured');assert.equal(matrix.children.length,2);change(m,'matrix-tier','dedicated-measured');assert.equal(matrix.children.length,2);change(m,'matrix-tier','all');
  const py=heads.children.find(x=>x.attrs['data-key']==='python_coding');py.children[0].dispatch('click');assert.match(text(matrix.children[0]),/Domain study/);assert.match(text(matrix.children[0]),/3\/3 measured/);assert.match(m['matrix-count'].textContent,/informational ordering only/);
  change(m,'matrix-tier','missing');assert.equal(matrix.children.length,1);assert.match(text(matrix),/No scorecard/);
  change(m,'matrix-tier','dedicated');assert.equal(matrix.children.length,3);

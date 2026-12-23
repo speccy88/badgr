@@ -80,7 +80,7 @@ function sortPlan(matched){if(sortKey==='auto'&&selectedDomainProtocol())return 
 function renderHeaders(plan,shownColumns){const row=byId('heads');row.replaceChildren();for(const c of shownColumns){const th=el('th'),label=c.scope==='domain'?domains[byId('domain').value]+' '+(c.key==='domainQuality'?'strict %':'correct/min'):c.label,b=el('button',label,'sort-head');b.type='button';const rank=plan.findIndex(p=>p.key===c.key),direction=rank>=0?plan[rank].direction:null;th.setAttribute('scope','col');th.setAttribute('data-key',c.key);th.setAttribute('aria-sort',rank===0?(direction==='asc'?'ascending':'descending'):'none');if(rank>=0&&rank<2)b.append(el('span',' '+(direction==='asc'?'↑':'↓')+(rank===1?' 2':''),'sort-arrow'));b.setAttribute('aria-label','Sort '+label+(rank===0?', currently '+direction:''));b.addEventListener('click',()=>{if(sortKey===c.key)sortDirection=sortDirection==='asc'?'desc':'asc';else {sortKey=c.key;sortDirection=c.low||['hardware','model','runtime'].includes(c.key)?'asc':'desc'}byId('sort').value=sortKey;byId('direction').value=sortDirection;render()});th.append(b);row.append(th)}}
 // A separate evidence view is deliberately per scorecard, not a model-wide
 // aggregate. This avoids silently blending different workloads or attestations.
-let matrixRows=[],matrixSort='model',matrixDirection='asc';
+let matrixRows=[],matrixSort='coverage',matrixDirection='desc';
 function matrixCoverage(g){
  const cards=g.results.map(r=>({r,card:resultCard(r)})).filter(x=>x.card);
  if(cards.length)return cards.map(({r,card})=>({g,r,card}));
@@ -91,7 +91,9 @@ function matrixLabel(x){
  if(!x.card)return x.filtered?'Scorecard filtered out':'No scorecard';
  const c=x.card;return c.protocol==='coverage-resume-v1'?'Cumulative '+c.fixtureProtocol+' · '+c.batches+' batches':c.scope==='legacy-partial'?'Legacy partial':c.protocol==='professional-work-v1'?'Professional work':'Domain study';
 }
+function matrixMeasured(x){return x.card?.rows?.filter(r=>r.measured>0).length??0;}
 function matrixValue(x,key){
+ if(key==='coverage')return matrixMeasured(x);
  if(key==='model')return x.g.model.repository;
  if(key==='hardware')return x.g.hardware.device;
  if(key==='protocol')return matrixLabel(x);
@@ -100,15 +102,15 @@ function matrixValue(x,key){
 function renderDomainMatrix(){
  const panel=byId('domain-matrix-panel');if(!panel.open)return;
  const choose=byId('matrix-tier').value;
- const all=matrixRows.flatMap(matrixCoverage),covered=new Set(all.filter(x=>x.card).map(x=>x.g.contributionId));const rows=all.filter(x=>(x.card||!covered.has(x.g.contributionId))&&(choose==='all'||matrixTier(x)===choose));
+ const all=matrixRows.flatMap(matrixCoverage),covered=new Set(all.filter(x=>x.card).map(x=>x.g.contributionId));const rows=all.filter(x=>(x.card||!covered.has(x.g.contributionId))&&(choose==='all'||(choose==='measured'&&matrixMeasured(x)>0)||(choose==='dedicated-measured'&&x.card?.scope==='dedicated'&&matrixMeasured(x)>0)||matrixTier(x)===choose));
  // Raw observation mode can omit a scorecard in a runtime-only row; do not
  // duplicate a contribution in this matrix for filtered-out individual observations.
  const unique=new Map();for(const x of rows)unique.set(x.g.contributionId+'|'+(x.r?.protocolSha256??'missing'),x);
  const ordered=[...unique.values()];
  ordered.sort((a,b)=>compareVal(matrixValue(a,matrixSort),matrixValue(b,matrixSort),matrixDirection)||a.g.model.repository.localeCompare(b.g.model.repository)||a.g.contributionId.localeCompare(b.g.contributionId)||String(a.r?.protocolSha256??'').localeCompare(String(b.r?.protocolSha256??'')));
  const headers=byId('matrix-heads');headers.replaceChildren();
- for(const [k,label] of Object.entries({model:'Model / configuration',hardware:'Hardware',protocol:'Evidence protocol',...domains})){
-  const h=el('th'),b=el('button',label+(matrixSort===k?(matrixDirection==='asc'?' ↑':' ↓'):''),'sort-head');h.setAttribute('scope','col');h.setAttribute('data-key',k);h.setAttribute('aria-sort',matrixSort===k?(matrixDirection==='asc'?'ascending':'descending'):'none');b.type='button';b.addEventListener('click',()=>{matrixDirection=matrixSort===k?(matrixDirection==='asc'?'desc':'asc'):Object.hasOwn(domains,k)?'desc':'asc';matrixSort=k;renderDomainMatrix()});h.append(b);headers.append(h);
+ for(const [k,label] of Object.entries({model:'Model / configuration',hardware:'Hardware',protocol:'Evidence protocol',coverage:'Domains measured',...domains})){
+  const h=el('th'),b=el('button',label+(matrixSort===k?(matrixDirection==='asc'?' ↑':' ↓'):''),'sort-head');h.setAttribute('scope','col');h.setAttribute('data-key',k);h.setAttribute('aria-sort',matrixSort===k?(matrixDirection==='asc'?'ascending':'descending'):'none');b.type='button';b.addEventListener('click',()=>{matrixDirection=matrixSort===k?(matrixDirection==='asc'?'desc':'asc'):(k==='coverage'||Object.hasOwn(domains,k))?'desc':'asc';matrixSort=k;renderDomainMatrix()});h.append(b);headers.append(h);
  }
  const body=byId('matrix-results');body.replaceChildren();
  // Cap rendering only, never calculation; disclose omitted count.
@@ -116,6 +118,7 @@ function renderDomainMatrix(){
   const tr=el('tr'),g=x.g,c=x.card;cell(tr,g.model.repository,g.model.quantization+' · '+g.model.artifactSha256.slice(0,12)+' · '+g.runtime.backend+' · '+g.runtime.version+' · '+g.runtime.contextTokens+' ctx · '+(g.runtime.cacheTypeK??'default')+'/'+(g.runtime.cacheTypeV??'default')+' · '+g.runtime.optimization+' · contribution '+g.contributionId.slice(0,12));
   cell(tr,g.hardware.device,gib(g.hardware.deviceMemoryBytes));
   cell(tr,matrixLabel(x),c?(c.complete?'Complete':'Partial')+' · '+x.r.protocolSha256.slice(0,12)+' · Badgr '+g.provenance.badgrCommit.slice(0,8):'');
+  cell(tr,c?matrixMeasured(x)+' / '+c.rows.length:'—',c?c.rows.reduce((n,r)=>n+r.measured,0)+' tasks measured; '+c.rows.filter(r=>r.status==='complete').length+' complete domains':'No measured domains');
   for(const key of Object.keys(domains)){const r=domainRow(c,key);
    if(!r){cell(tr,'—',c?'Outside protocol':x.filtered?'Filtered out':'No scorecard','missing');continue}
    if(!r.measured){cell(tr,'—','Not measured · '+r.requested+'/'+r.expected+' requested','missing');continue}
@@ -123,7 +126,8 @@ function renderDomainMatrix(){
    cell(tr,fmt(100*r.strictSuccessRate)+'%',r.strictSuccesses+'/'+r.measured+' strict · '+r.measured+'/'+r.expected+' measured · '+state,'quality');
   }body.append(tr);
  }
- byId('matrix-count').textContent=ordered.length+' evidence rows · '+ordered.filter(x=>x.card).length+' visible scorecards · '+ordered.filter(x=>!x.card).length+' configurations without visible scorecards'+(ordered.length>250?' · first 250 displayed, refine filters for more':'')+' · informational ordering only';
+ const measured=ordered.filter(x=>matrixMeasured(x)>0),dedicated=measured.filter(x=>x.card.scope==='dedicated');
+ byId('matrix-count').textContent=ordered.length+' evidence rows · '+measured.length+' measured scorecards ('+dedicated.length+' dedicated/cumulative) · '+ordered.filter(x=>x.card&&!matrixMeasured(x)).length+' empty scorecards · '+ordered.filter(x=>!x.card).length+' configurations without visible scorecards'+(ordered.length>250?' · first 250 displayed, refine filters for more':'')+' · informational ordering only';
 }
 function observedQuality(r){
  return r.kind==='agent'&&r.metrics.measured>0?100*r.metrics.strictSuccesses/r.metrics.measured:null;
@@ -145,5 +149,5 @@ function init(data){if(data.schemaVersion!==1||!Array.isArray(data.contributions
  for(const id of [...filterIds.filter(x=>!['protocol','workload'].includes(x)),'max-peak','max-limit','min-speed','min-quality','view','columns'])byId(id).addEventListener('input',render);
  byId('domain').addEventListener('input',()=>{domainProtocolOptions();if(byId('domain').value){sortKey='domainQuality';sortDirection='desc';byId('direction').value='desc'}syncSortOptions();render()});byId('domain-protocol').addEventListener('input',()=>{if(selectedDomainProtocol()){for(const id of ['protocol','workload','suite'])byId(id).value='';sortKey='domainQuality';sortDirection='desc';byId('direction').value='desc';syncSortOptions()}render()});
  byId('sort').addEventListener('input',()=>{sortKey=byId('sort').value;sortDirection=col(sortKey)?.low||['hardware','model','runtime'].includes(sortKey)?'asc':'desc';byId('direction').value=sortDirection;render()});byId('direction').addEventListener('input',()=>{sortDirection=byId('direction').value;if(sortKey==='auto'){sortKey=sortPlan(selectedProtocol())[0].key;byId('sort').value=sortKey}render()});byId('secondary').addEventListener('input',()=>{secondary=byId('secondary').value;render()});
- byId('workload').addEventListener('input',()=>{byId('protocol').value='';render()});byId('protocol').addEventListener('input',()=>{const key=byId('protocol').value;if(key&&byId('workload').value&&!observations.some(r=>r.result.protocolSha256===key&&workloadKey(r)===byId('workload').value))byId('workload').value='';render()});byId('all-hardware').addEventListener('click',()=>{byId('hardware').value='';render()});byId('reset').addEventListener('click',()=>{for(const id of [...filterIds,'max-peak','max-limit','min-speed','min-quality'])byId(id).value='';sortKey='auto';sortDirection='desc';secondary='none';matrixSort='model';matrixDirection='asc';byId('matrix-tier').value='all';byId('sort').value=sortKey;byId('direction').value=sortDirection;byId('secondary').value=secondary;byId('view').value='grouped';byId('columns').value='core';byId('domain').value='';domainProtocolOptions();syncSortOptions();render()});render();}
+ byId('workload').addEventListener('input',()=>{byId('protocol').value='';render()});byId('protocol').addEventListener('input',()=>{const key=byId('protocol').value;if(key&&byId('workload').value&&!observations.some(r=>r.result.protocolSha256===key&&workloadKey(r)===byId('workload').value))byId('workload').value='';render()});byId('all-hardware').addEventListener('click',()=>{byId('hardware').value='';render()});byId('reset').addEventListener('click',()=>{for(const id of [...filterIds,'max-peak','max-limit','min-speed','min-quality'])byId(id).value='';sortKey='auto';sortDirection='desc';secondary='none';matrixSort='coverage';matrixDirection='desc';byId('matrix-tier').value='all';byId('sort').value=sortKey;byId('direction').value=sortDirection;byId('secondary').value=secondary;byId('view').value='grouped';byId('columns').value='core';byId('domain').value='';domainProtocolOptions();syncSortOptions();render()});render();}
 fetch('./results.json',{cache:'no-cache'}).then(r=>{if(!r.ok)throw Error('Registry unavailable');return r.json()}).then(init).catch(()=>{byId('shown').textContent='Results unavailable';byId('empty').hidden=false;byId('empty').textContent='Could not load the public registry. Refresh later.'});
