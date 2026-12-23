@@ -58,3 +58,68 @@ test('missing publisher digest opt-in reports computed-only SHA and no verified 
   assert.equal(r.calculatedSha256,sha256);assert.equal(r.sourceChecksumVerified,false);
  }finally{await fs.rm(root,{recursive:true,force:true})}
 });
+
+const resumable=async(fn)=>{
+ const root=await fs.mkdtemp(path.join(tmpdir(),'badgr-resume-'));
+ try{
+  const input={...base,destinationRoot:root,resume:true,dryRun:false,enabled:true};
+  const plan=await downloadHfGguf({...input,dryRun:true});
+  const dir=path.dirname(plan.output),prefix=path.join(dir,'.resume-'+sha256);
+  await fs.mkdir(dir,{recursive:true});
+  await fn({input,dir,prefix,output:plan.output});
+ }finally{await fs.rm(root,{recursive:true,force:true})}
+};
+const rangeResponse=(start,body=content.subarray(start),header='bytes '+start+'-'+(content.length-1)+'/'+content.length)=>new Response(body,{status:206,headers:{'content-range':header,'content-length':String(body.length)}});
+test('interrupted immutable stream keeps only verified GGUF prefix and resumes exact remaining bytes',()=>resumable(async({input,prefix,output,dir})=>{
+ const c=new AbortController();let pulls=0;
+ const stream=new ReadableStream({async pull(controller){
+  if(!pulls++){controller.enqueue(content.subarray(0,9));return;}
+  await new Promise(resolve=>setTimeout(resolve,20));c.abort();controller.error(new DOMException('cancelled','AbortError'));
+ }});
+ let error;try{await downloadHfGguf({...input,signal:c.signal,fetchImpl:async()=>new Response(stream)});}catch(e){error=e;}
+ assert.ok(error?.partialPreserved);assert.equal(error.downloadedBytes,9);
+ assert.deepEqual(await fs.readFile(prefix),content.subarray(0,9));
+ await assert.rejects(fs.stat(output),/ENOENT/);
+ let requests=0;
+ const r=await downloadHfGguf({...input,fetchImpl:async(_url,options)=>{
+  assert.equal(options.headers.range,'bytes=9-');
+  if(!requests++)return new Response(null,{status:302,headers:{location:'https://cdn-lfs.hf.co/part'}});
+  return rangeResponse(9);
+ }});
+ assert.equal(r.resumedBytes,9);assert.equal(r.downloadedBytes,content.length-9);assert.equal(r.calculatedSha256,sha256);
+ assert.deepEqual(await fs.readFile(output),content);assert.deepEqual(await fs.readdir(dir),['test.gguf']);
+}));
+test('resumable prefix corruption is removed and cannot publish',()=>resumable(async({input,prefix,output})=>{
+ await fs.writeFile(prefix,Buffer.from('BAD! corrupted'));
+ await assert.rejects(downloadHfGguf({...input,fetchImpl:()=>{throw Error('must not fetch bad prefix')}}),/Resume prefix is not GGUF/);
+ await assert.rejects(fs.stat(prefix),/ENOENT/);await assert.rejects(fs.stat(output),/ENOENT/);
+ // A valid magic but poisoned prefix is caught by full-payload SHA after the resumed suffix.
+ await fs.writeFile(prefix,Buffer.from('GGUF bad!'));
+ await assert.rejects(downloadHfGguf({...input,fetchImpl:async()=>rangeResponse(9)}),/SHA-256 mismatch/);
+ await assert.rejects(fs.stat(prefix),/ENOENT/);await assert.rejects(fs.stat(output),/ENOENT/);
+}));
+test('server refusing or misstating Range is rejected; no fallback or overwrite',()=>resumable(async({input,prefix,output})=>{
+ await fs.writeFile(prefix,content.subarray(0,9));
+ await assert.rejects(downloadHfGguf({...input,fetchImpl:async()=>response()}),/refused exact Range/);
+ await assert.rejects(fs.stat(prefix),/ENOENT/);await assert.rejects(fs.stat(output),/ENOENT/);
+ await fs.writeFile(prefix,content.subarray(0,9));
+ await assert.rejects(downloadHfGguf({...input,fetchImpl:async()=>rangeResponse(9,content.subarray(9),'bytes 8-23/24')}),/Content-Range/);
+ await assert.rejects(fs.stat(prefix),/ENOENT/);await assert.rejects(fs.stat(output),/ENOENT/);
+}));
+test('fully accumulated valid prefix is published after full hash without network; invalid complete prefix removed',()=>resumable(async({input,prefix,output})=>{
+ const bad=Buffer.from(content);bad[bad.length-1]^=1;await fs.writeFile(prefix,bad);
+ await assert.rejects(downloadHfGguf({...input,fetchImpl:()=>{throw Error('must not fetch full prefix')}}),/SHA-256 mismatch/);
+ await assert.rejects(fs.stat(prefix),/ENOENT/);
+ await fs.writeFile(prefix,content);
+ const r=await downloadHfGguf({...input,fetchImpl:()=>{throw Error('must not fetch verified complete prefix')}});
+ assert.equal(r.downloadedBytes,0);assert.equal(r.resumedBytes,content.length);assert.deepEqual(await fs.readFile(output),content);
+ await assert.rejects(fs.stat(prefix),/ENOENT/);
+}));
+test('deterministic resume stage cannot be removed or changed by a non-owner or symlink',()=>resumable(async({input,prefix,dir,output})=>{
+ const lock=path.join(dir,'.download.lock');await fs.writeFile(prefix,content.subarray(0,9));await fs.writeFile(lock,'other process');
+ await assert.rejects(downloadHfGguf({...input,fetchImpl:()=>{throw Error('no network')}}),/EEXIST/);
+ assert.deepEqual(await fs.readFile(prefix),content.subarray(0,9));await fs.unlink(lock);await fs.unlink(prefix);
+ const target=path.join(dir,'unrelated');await fs.writeFile(target,content.subarray(0,9));await fs.symlink(target,prefix);
+ await assert.rejects(downloadHfGguf({...input,fetchImpl:()=>{throw Error('no network')}}),/not a regular file/);
+ assert.deepEqual(await fs.readFile(target),content.subarray(0,9));await assert.rejects(fs.stat(output),/ENOENT/);
+}));

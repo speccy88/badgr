@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,dirname} from 'node:path';
+import {downloadHfGguf} from '../../src/enhanced/hf-download.js';
 import {createHash} from 'node:crypto';
 import {openStore,envelope} from '../../src/enhanced/store.js';
 import {configureAutomation,getAutomationStatus,previewAutomation,runAutomation,watchAutomation} from '../../src/enhanced/automation.js';
@@ -142,4 +143,29 @@ test('automatic screening rejects imatrix and undersized non-weight artifacts',(
  const {deps,counters}=fixtureDeps(store,[aux,good]);
  const p=await previewAutomation({home,store,refresh:true,deps});assert.equal(p.candidates.find(x=>x.id==='a').eligible,false);
  const r=await runAutomation({home,store,deps});assert.equal(r.results[0].id,'b');assert.equal(counters().downloads,1);
+}));
+
+test('manual force resumes only an interrupted immutable candidate with an exact prefix; ordinary force respects backoff',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-all'}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ let requests=0;
+ deps.download=async options=>{
+  requests++;assert.equal(options.resume,true);
+  if(requests===1){
+   const p=await downloadHfGguf({...options,dryRun:true});
+   mkdirSync(dirname(p.output),{recursive:true});
+   writeFileSync(join(dirname(p.output),'.resume-'+options.sha256),buffers.a.subarray(0,8));
+   throw Object.assign(Error('Download cancelled or timed out'),{downloadedBytes:8,resumedBytes:0,partialPreserved:true});
+  }
+  return downloadHfGguf({...options,fetchImpl:async(_url,opts)=>{
+   assert.equal(opts.headers.range,'bytes=8-');
+   return new Response(buffers.a.subarray(8),{status:206,headers:{'content-range':'bytes 8-'+(buffers.a.length-1)+'/'+buffers.a.length,'content-length':String(buffers.a.length-8)}});
+  }});
+ };
+ const interrupted=await runAutomation({home,store,deps});assert.equal(interrupted.status,'partial-or-blocked');assert.equal(interrupted.downloadedBytes,8);
+ await runAutomation({home,store,deps,force:true});assert.equal(requests,1);
+ await runAutomation({home,store,deps,modelId:'a'});assert.equal(requests,1);
+ const resumed=await runAutomation({home,store,deps,modelId:'a',force:true});
+ assert.equal(resumed.status,'completed');assert.equal(resumed.downloadedBytes,buffers.a.length-8);assert.equal(resumed.results[0].resumedBytes,8);assert.equal(counters().executions,1);
+ await runAutomation({home,store,deps,force:true,modelId:'a'});assert.equal(requests,2);assert.equal(counters().executions,1);
 }));

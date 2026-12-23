@@ -132,6 +132,17 @@ async function sandboxChoice(p){
  }catch{}
  return null;
 }
+/** An explicit manual retry may bypass failed-attempt backoff only if its exact
+ * immutable artifact has a regular, recognizable resumable prefix. No completed ID is retried. */
+async function hasResumePrefix(candidate,managed){
+ try{
+  const p=await downloadHfGguf({repo:candidate.variant.repo,revision:candidate.variant.revision,filename:candidate.variant.files[0].path,sizeBytes:candidate.bytes,sha256:candidate.sha256,destinationRoot:managed,maxDownloadBytes:candidate.bytes,minDiskBytes:0,resume:true,dryRun:true});
+  const file=path.join(path.dirname(p.output),'.resume-'+candidate.sha256),root=await fsp.realpath(managed);
+  const stat=await fsp.lstat(file);
+  if(!stat.isFile()||stat.isSymbolicLink()||stat.size<4||stat.size>candidate.bytes||await fsp.realpath(file)!==file||!within(root,file))return false;
+  const f=await fsp.open(file,'r');try{const b=Buffer.alloc(4),{bytesRead}=await f.read(b,0,4,0);return bytesRead===4&&b.toString('ascii')==='GGUF';}finally{await f.close();}
+ }catch{return false;}
+}
 async function fingerprint(file,signal){
  const st=await fsp.lstat(file);if(!st.isFile()||st.isSymbolicLink())throw Error('Model is not a regular local file');
  const hash=createHash('sha256');let n=0;
@@ -202,7 +213,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    if((await fsp.lstat(managed)).isSymbolicLink())throw Error('Managed artifact directory cannot be a symlink');
    for(const c of selected){
     if(deadline.aborted||dispatched>=p.maxCandidates)break;
-    let key=null,fp,file;
+    let key=null,fp,file,resumeOverride=false;
     const result={id:c.id,model:c.model,selection:c.selection,status:'skipped'};
     try{
      if(c.installed){
@@ -216,12 +227,15 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        if(existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:c.sha256,status:'completed',...(archived?resultSummary(store,{resultId:archived.id}):{archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute})};
        result.reason='Already tested';base.results.push(result);save();continue;
       }
-      if(existing?.retryAt&&Date.parse(existing.retryAt)>now()){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
+      if(existing?.retryAt&&Date.parse(existing.retryAt)>now()){
+       resumeOverride=manual&&force&&existing.status==='failed'&&(/cancel|timeout|interrupt|network|stream|transient/i.test(existing.reason??''))&&await hasResumePrefix(c,managed);
+       if(!resumeOverride){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
+      }
       if(acquisitions>=p.maxCandidates){result.reason='Cycle acquisition budget exhausted';base.results.push(result);continue;}
       if(downloaded+c.bytes>p.maxDownloadGiB*GIB){result.reason='Cycle download budget exhausted';base.results.push(result);continue;}
       const available=Math.floor(p.maxDownloadGiB*GIB-downloaded);
-      acquisitions++;const d=await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:available,enabled:true,dryRun:false,signal:deadline});
-      downloaded+=d.downloadedBytes;
+      acquisitions++;const d=await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:available,resume:true,enabled:true,dryRun:false,signal:deadline});
+      downloaded+=d.downloadedBytes;result.downloadedBytes=d.downloadedBytes;result.resumedBytes=d.resumedBytes??0;
       // Canonicalize the acquired regular file, not an arbitrary returned path.
       // macOS temporary homes commonly have /var -> /private/var aliases.
       fp=await fingerprint(d.output,deadline);file=await fsp.realpath(d.output);
@@ -239,7 +253,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       if(historical&&!archived&&existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:fp.sha256,status:'completed',archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute};
       result.reason='Already tested';base.results.push(result);save();continue;
      }
-     if(existing?.retryAt&&Date.parse(existing.retryAt)>now()){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
+     if(existing?.retryAt&&Date.parse(existing.retryAt)>now()&&!resumeOverride){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
      const attempt=(existing?.attempt??0)+1;
      s.attempts[key]={id:c.id,model:c.model,scope:previewed.scope,sha256:fp.sha256,status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
      dispatched++;
@@ -258,6 +272,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt)continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
      }
     }catch(e){failed=true;result.status='failed';result.reason=e.message;
+     if(Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;result.downloadedBytes=e.downloadedBytes;result.resumedBytes=e.resumedBytes??0;result.partialPreserved=e.partialPreserved===true;}
      if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:previewed.scope,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,finishedAt:nowISO(now),retryAt:new Date(now()+Math.min(p.intervalHours,2**Math.min(attempt,5))*HOUR).toISOString()};save();}}
     }
     base.results.push(result);

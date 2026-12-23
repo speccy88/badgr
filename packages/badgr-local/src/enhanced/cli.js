@@ -57,6 +57,7 @@ Automation preferences (automation-config):
   --discovery-repos N --discovery-pages N (bounded per refresh)
   --allow-downloads true|false --local-only true|false --allow-missing-temperature true|false
   Run automation-run from a cron job or agent; no OS task is installed.
+  --model ID --force may resume that exact interrupted immutable artifact during failure backoff.
 
 Use Node.js 22.13+ for enhanced SQLite. Original 'badgr benchmark' stays unchanged.`;
 const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(['enabled','interval-hours','mode','retention','fit-policy','runtime','binary','min-model-gib','max-model-gib','max-download-gib','max-candidates','max-run-minutes','query','context-tokens','sandbox-image','allow-downloads','local-only','allow-missing-temperature','discovery-repos','discovery-pages','benchmark-mode'].map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true}};
