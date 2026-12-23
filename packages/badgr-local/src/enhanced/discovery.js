@@ -153,14 +153,14 @@ export async function discoverHfRepo(repo,opts={}){
     urls:revision&&!info.gated&&!info.private?v.files.map(f=>HUB+'/'+id+'/resolve/'+revision+'/'+f.path.split('/').map(encodeURIComponent).join('/')):[],gated:!!info.gated}))};
 }
 export async function discoverHuggingFace(opts={}){
- const {query='',maxPages=3,pageSize=100,maxRepos=25,sort='lastModified',formats=['gguf','mlx'],repositories=[],since=null}=opts;
+ const {query='',maxPages=3,pageSize=100,maxRepos=25,sort='lastModified',formats=['gguf','mlx'],repositories=[],since=null,pipelineTag=null}=opts;
  const byId=new Map(),pagination=[],errors=[];
  for(const repo of repositories){if(REPO.test(repo))byId.set(repo,{id:repo});}
  for(const format of formats){
   if(!['gguf','mlx','safetensors'].includes(format))continue;
   const orders=sort==='auto'?['lastModified','downloads']:[sort],lists=[];
   for(const order of orders){
-   const p=new URLSearchParams({filter:format,sort:order,direction:'-1',limit:String(boundedInt(pageSize,100,1000))});if(query)p.set('search',query);
+   const p=new URLSearchParams({filter:format,sort:order,direction:'-1',limit:String(boundedInt(pageSize,100,1000))});if(query)p.set('search',query);if(pipelineTag)p.set('pipeline_tag',pipelineTag);
    try{const result=await paginate(HUB+'/api/models?'+p,opts,boundedInt(maxPages,3,100));
     pagination.push({format,sort:order,pages:result.pages,complete:result.complete,next:result.next});lists.push(result.rows);
    }catch(e){errors.push({provider:'huggingface',format,sort:order,error:e.message});}
