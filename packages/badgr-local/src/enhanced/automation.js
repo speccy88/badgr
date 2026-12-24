@@ -1,3 +1,5 @@
+import {openNaturalDualRating,advanceNaturalDualRating,closedDualOrdinaryEvidence,hasDualAutomationEvidence} from './dual-rating-automation.js';
+import {freshDualMutationVeto} from './dual-rating-retention.js';
 import {nextHistoricalCadence,cadencePointer} from './domain-cadence.js';
 import {planDomainReacquisition,proveDomainArtifactAbsent,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition,domainReacquisitionBlocks,domainReacquisitionFilter,verifyNewDomainArtifact} from './domain-reacquisition.js';
 import {rotationEvidence,resourceRotationFor,rankResourceRotation} from './resource-rotation.js';
@@ -44,7 +46,7 @@ import {RESEARCH_MODES,RESEARCH_KNOBS,baseLaunchConfig,planConfigurations,select
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',ownedCachePolicy:'retain',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,cudaLoadMarginMiB:512,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,maxContextTokens:16384,promotionMode:'off',promotionProtocol:'badgr.synthetic.v1',practicalFollowup:false,practicalFollowupCases:6,promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2,stabilizationSeconds:10,stabilizationWaitSeconds:60,deleteTerminalFailures:false,stagedStudy:false,stagedStudyHours:48,stagedStudyMinutes:15,domainStudy:false,domainStudyPolicy:'promoted',domainCases:27,domainMinutes:30,domainTier:"screen",professionalCases:24,domainResume:false,domainBackfill:false,domainBackfillReacquire:false};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',ownedCachePolicy:'retain',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,cudaLoadMarginMiB:512,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,maxContextTokens:16384,promotionMode:'off',promotionProtocol:'badgr.synthetic.v1',practicalFollowup:false,practicalFollowupCases:6,promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2,stabilizationSeconds:10,stabilizationWaitSeconds:60,deleteTerminalFailures:false,stagedStudy:false,stagedStudyHours:48,stagedStudyMinutes:15,domainStudy:false,domainStudyPolicy:'promoted',domainCases:27,domainMinutes:30,domainTier:"screen",professionalCases:24,domainResume:false,domainBackfill:false,domainBackfillReacquire:false,dualRatings:false,dualRatingHours:48,dualRatingCutoffAt:0};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -53,8 +55,9 @@ function read(file,otherwise,max=64*1024*1024){
 }
 function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
- for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch','aiJudge','deleteTerminalFailures','stagedStudy','domainStudy','domainResume','domainBackfill','domainBackfillReacquire','practicalFollowup'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
- for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['cudaLoadMarginMiB',512,4096,true],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,12,true],['maxContextTokens',512,32768,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true],['aiDailyCallLimit',0,10000,true],['aiJudgeCases',1,2,true],['policyDailyCallLimit',0,10000,true],['maxPendingDownloads',1,8,true],['stabilizationSeconds',1,30,true],['stabilizationWaitSeconds',2,180,true],['stagedStudyHours',1,168,true],['stagedStudyMinutes',2,60,true],['domainCases',9,27,true],['domainMinutes',1,60,true],['professionalCases',8,24,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch','aiJudge','deleteTerminalFailures','stagedStudy','domainStudy','domainResume','domainBackfill','domainBackfillReacquire','practicalFollowup','dualRatings'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
+ for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['cudaLoadMarginMiB',512,4096,true],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,12,true],['maxContextTokens',512,32768,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true],['aiDailyCallLimit',0,10000,true],['aiJudgeCases',1,2,true],['policyDailyCallLimit',0,10000,true],['maxPendingDownloads',1,8,true],['stabilizationSeconds',1,30,true],['stabilizationWaitSeconds',2,180,true],['stagedStudyHours',1,168,true],['stagedStudyMinutes',2,60,true],['domainCases',9,27,true],['domainMinutes',1,60,true],['professionalCases',8,24,true],['dualRatingHours',1,48,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
+ if(!Number.isSafeInteger(p.dualRatingCutoffAt)||p.dualRatingCutoffAt<0||p.dualRatings&&p.dualRatingCutoffAt===0)throw Error('Explicit absolute dual rating cutoff required');
  if(!['off','ngram-cache','ngram-dynamic'].includes(p.ssdMode)||typeof p.ssdCachePath!=='string'||p.ssdCachePath.length>4096||(p.ssdCachePath&&!path.isAbsolute(p.ssdCachePath)))throw Error('Invalid SSD cache settings');
  if(p.ssdMode==='ngram-cache'&&!p.ssdCachePath)throw Error('SSD cache requires an explicitly selected existing local cache file');
  if([p.aiModel,p.aiJudgeModel,p.policyModel].some(m=>typeof m!=='string'||!/^gpt-[A-Za-z0-9._-]{1,80}$/.test(m)))throw Error('Invalid OpenAI research model');
@@ -400,7 +403,7 @@ export function getAutomationStatus({home,store,now=Date.now}){
  const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
  const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
   const p=r.payload;
-  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,hostLoadingDeferrals:p.hostLoadingDeferrals??[],hostLoadingSummary:p.hostLoadingSummary??null,adaptiveHostContention:p.adaptiveHostContention??null,cacheEvictionActions:p.cacheEvictionActions??[],domainReacquisition:p.domainReacquisition??null,historicalDomainCadence:p.historicalDomainCadence??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete,diskBlocked:p.diskBlocked??null,diskDispatchDeferral:p.diskDispatchDeferral??null,coverageCompletion:p.coverageCompletion??null,catalogReuse:p.catalogReuse??null};
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,hostLoadingDeferrals:p.hostLoadingDeferrals??[],hostLoadingSummary:p.hostLoadingSummary??null,adaptiveHostContention:p.adaptiveHostContention??null,cacheEvictionActions:p.cacheEvictionActions??[],domainReacquisition:p.domainReacquisition??null,historicalDomainCadence:p.historicalDomainCadence??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete,diskBlocked:p.diskBlocked??null,diskDispatchDeferral:p.diskDispatchDeferral??null,coverageCompletion:p.coverageCompletion??null,dualRating:p.dualRating??null,catalogReuse:p.catalogReuse??null};
  })??[];
  return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,stagedStudy:stagedQueue(s.stagedStudy),coverageCompletion:s.coverageCompletion?.active?{artifactId:'sha256:'+s.coverageCompletion.active.artifactSha,cohortId:s.coverageCompletion.active.cohortId,initialKnown:s.coverageCompletion.active.known,expected:s.coverageCompletion.active.expected,expires:s.coverageCompletion.active.expires,status:s.coverageReuse?.[s.coverageCompletion.active.cohortId]?.status??'held'}:null,studies:studySummaries(s.attempts),aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
 }
@@ -433,7 +436,8 @@ async function fingerprint(file,signal,{strict=false}={}){
  return {sha256:hash.digest('hex'),...metadataIdentity(st)};
 }
 const within=(root,file)=>{if(process.platform==='win32'){root=normalWindowsPath(root);file=normalWindowsPath(file);if(!root||!file)return false;}const rel=path.relative(root,file);return rel&&rel!=='..'&&!rel.startsWith('..'+path.sep)&&!path.isAbsolute(rel);};
-async function deleteOwned(entry,managed,signal,{strictProof=null}={}){
+async function deleteOwned(entry,managed,signal,{strictProof=null,assertDual}={}){
+ if(typeof assertDual!=='function')throw Error('Fresh dual retention gate required');
  if(entry.deletedAt)return false;
  const root=await fsp.realpath(managed),actual=await fsp.realpath(entry.file);
  if(!canonicalPathEqual(actual,entry.file)||!within(root,actual))throw Error('Owned artifact path no longer safe');
@@ -442,7 +446,7 @@ async function deleteOwned(entry,managed,signal,{strictProof=null}={}){
  const st=await exactStat(o=>fsp.lstat(actual,o));if(st.isSymbolicLink()||!sameMetadata(st,fp))throw Error('Owned artifact changed before deletion');
  if(strictProof&&(!st.isFile()||st.nlink!==1||st.uid!==process.getuid()||(st.mode&0o022)!==0||!sameFullMetadata(st,strictProof.metadata)||!canonicalPathEqual(await fsp.realpath(actual),entry.file)))throw Error('Strict cache eviction identity changed before unlink');
  if(signal?.aborted)throw Error('Owned artifact deletion cancelled');
- await fsp.unlink(actual);if(strictProof){const dir=await fsp.open(path.dirname(actual),fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);try{await dir.sync();}finally{await dir.close();}}return true;
+ assertDual();await fsp.unlink(actual);if(strictProof){const dir=await fsp.open(path.dirname(actual),fs.constants.O_RDONLY|fs.constants.O_DIRECTORY|fs.constants.O_NOFOLLOW);try{await dir.sync();}finally{await dir.close();}}return true;
 }
 function studySummaries(attempts,scope){
  const groups=new Map();
@@ -510,6 +514,15 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   // Ordinary unlink boundaries must consult current ledger/intent evidence, not
   // the cycle-start view: a historical transfer can create ownership mid-cycle.
   const liveDomainReacqBlocked=sha=>domainReacquisitionFilter(s,store)(sha);
+  // Fresh archive plus durable state under automation then schedule locks.
+  // Existing per-operation legacy proof remains mandatory, including its own
+  // intent replay; the dual gate is an additional veto, never authorization.
+  const dualVeto=(sha,operation)=>freshDualMutationVeto({store,state:stateAt(home),artifactSha:sha,operation});
+  const assertDual=(sha,operation)=>{const v=dualVeto(sha,operation);if(v.veto)throw Object.assign(Error('Dual rating retention veto: '+v.reason),{retryable:operation.endsWith('acquisition')||operation==='historical-reacquisition-transfer'});};
+  const deleteWithDual=async(entry,managed,operation,strictProof=null,verifySupplemental=null)=>{
+   const gate=()=>{assertDual(entry.sha256,operation);if(verifySupplemental&&!verifySupplemental())throw Error('Closed dual ordinary proof changed before unlink');};gate();
+   return (deps.deleteOwned??deleteOwned)(entry,managed,deadline,{strictProof,assertDual:gate});
+  };
   if(!dryRun)for(const a of Object.values(s.attempts))if(a.status==='acquiring'){a.status='failed';a.reason='Interrupted acquisition before publication';a.finishedAt=nowISO(now);a.partialPreserved=true;}
   if(!dryRun){s.lastStartedAt=base.startedAt;s.nextDueAt=new Date(started+Math.min(p.intervalHours,1)*HOUR).toISOString();save();}
   let failed=false,previewed=null,downloaded=0,dispatched=0,acquisitions=0,researchHelp=null,domainReacqDispatched=false;
@@ -525,6 +538,19 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    base.catalogReuse=previewed.catalogReuse;base.catalogId=previewed.catalogId;base.suppressedManagedAliases=previewed.suppressedManagedAliases;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;base.adaptiveHostContention=previewed.adaptiveRisk;
    let pendingTransfers=pendingAcquisitions(previewed.candidates);
    if(dryRun)return {...base,status:'preview',runtime:previewed.runtime,candidates:previewed.candidates,errors:previewed.errors};
+   ordinaryWork:{
+   const dualRemaining=()=>Math.max(0,p.maxRunMinutes*60000-(now()-started));
+   // Existing durable holds are reconciled even after opt-out; no new
+   // dispatch on manual/forced cycles or disabled rating preference.
+   if((!manual&&p.dualRatings)||hasDualAutomationEvidence(s,store)){
+    save(); // durable state before exact dual replay; no new legacy queue yet
+    const dualSettings=force||manual||now()>=p.dualRatingCutoffAt?{...p,dualRatings:false}:p;
+    base.dualRating=await advanceNaturalDualRating({home,state:s,store,settings:dualSettings,hardware:previewed.hardware,now,remainingMs:dualRemaining,signal:deadline,execute:deps.execute??runScheduledWorkflow,verifySource:deps.verifyRunnerSource??verifyRunnerSource,...(deps.dualCollectLocal?{collectLocal:deps.dualCollectLocal}:{}),canDispatch:freshDispatchHeadroom});
+    if(base.dualRating.attempted||base.dualRating.active&&!base.dualRating.ordinaryMayContinue&&(dualSettings.dualRatings||base.dualRating.reason==='awaiting-exact-lifecycle'||base.dualRating.reason==='unverified-evidence')){
+     if(base.dualRating.attempted)dispatched++;
+     base.reason='Independent dual rating opportunity: '+base.dualRating.reason;break ordinaryWork;
+    }
+   }
    let candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
    const admissionCycle=randomUUID();
    const commitAdmissions=rows=>rows.flatMap(c=>{
@@ -692,6 +718,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         const liveFree=await managedFreeBytes(home,deps);
         if(!Number.isSafeInteger(liveFree)||liveFree<plan.transferBytes+plan.diskReserveBytes)throw Error('Current projected transfer headroom insufficient before historical intent');
         // Archive first: orphan intents block future ordinary/coverage acquisition.
+        assertDual(plan.artifactSha,'historical-reacquisition-transfer');
         const prepared=prepareReacquisitionIntent({plan,state:s,store,now:now()}),intent=envelope('plan',prepared.payload);store.add(intent);domainReacqDispatched=true;
         entry={...prepared.entry,intentId:intent.id};s.domainReacquisitions??={};s.domainReacquisitions[plan.id]=entry;save();
         const contract=reacquisitionTransferContract({plan,entry,intent,now:now()});
@@ -700,8 +727,9 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         // sandbox verification or intent write may have consumed time/space.
         const absence=await proveDomainArtifactAbsent({managed,owned:s.owned[plan.artifactSha],descriptor:plan.descriptor,maxDownloadBytes:contract.download.maxDownloadBytes,maxTransferBytes:contract.download.maxTransferBytes,minDiskBytes:plan.diskReserveBytes});
         if(absence.status!=='verified-absent'||!canonicalPathEqual(absence.output,plan.expectedOutput)||absence.freeBytes<plan.transferBytes+plan.diskReserveBytes||deadline.aborted||plan.expiresAt-now()<plan.transferAllowanceMs+plan.requiredDomainMs)throw Error('Current transfer absence, disk or deadline changed');
+        assertDual(plan.artifactSha,'historical-reacquisition-transfer');
         acquisitions++;
-        const d=await (deps.download??downloadHfGguf)({...contract.download,destinationRoot:managed,signal:deadline});
+        const d=await (deps.download??downloadHfGguf)({...contract.download,destinationRoot:managed,signal:deadline,assertManagedMutation:()=>assertDual(plan.artifactSha,'historical-reacquisition-transfer')});
         transferred=d.downloadedBytes??0;downloaded+=transferred;
         // No reuse or resume; prove new exact canonical single-link ownership.
         const fileProof=await verifyNewDomainArtifact({managed,plan,download:d,signal:deadline}),file=fileProof.path,fp={sha256:fileProof.sha256,...metadataIdentity(fileProof)};
@@ -711,6 +739,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         if(stableHash(old)!==plan.priorOwnedDigest)throw Error('Prior ownership changed during reacquisition');
         const newOwned={file,...fp,createdAt:nowISO(now),sourceVariant:selected.variant,cacheEvictionEligible:p.ownedCachePolicy==='evict-reacquirable',domainReacquisitionId:plan.id};
         const acquisitionId=add(store,'plan',{kind:'domain-reacquisition-verified',artifactId:'sha256:'+plan.artifactSha,intentId:intent.id,planId:plan.id,priorOwnedDigest:plan.priorOwnedDigest,previousDeletionAt:old.deletedAt,priorRetentionDecisionId:old.retentionDecisionId??null,priorCacheEviction:old.cacheEviction??null,bytes:fp.size,publisherShaVerified:true,measured:false,runtimeStarted:false});
+        assertDual(plan.artifactSha,'historical-reacquisition-transfer');
         s.owned[plan.artifactSha]=newOwned;s.domainReacquisitions[plan.id]={...entry,acquisitionId,retention:plan.retention};save();
         if(plan.retention!=='retain-under-current-policy')await verifyCacheEvictionArtifact(selected.variant,newOwned,managed,{signal:deadline});
         const budgetMs=Math.min(plan.domainBudgetMs,plan.expiresAt-now(),Math.max(0,p.maxRunMinutes*60000-(now()-started)));
@@ -733,13 +762,13 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     return {choice,reacquisition};
    };
 
-   const retentionReports=new Map();
+   const retentionReports=new Map(),dualTerminalAttempted=new Set();
    const cleanTerminalOwned=async()=>{
     if(historicalSlotUsed||domainReacqDispatched)return 0;
     if(study&&p.retention==='keep-best')return false;
     if(p.retention==='keep-all'||deadline.aborted)return 0;
     const released=Object.keys(s.coverageCompletion?.used??{}).map(key=>validatedReleasedCompletion(s,store,key)).filter(h=>h&&h.scope===previewed.scope);
-    if(!research&&!released.length)return 0;
+    if(!research&&!released.length&&!Object.hasOwn(s,'dualRatingHeads'))return 0;
     if(!study)s.best=bestCurrent();
     if(p.retention==='keep-best'&&!s.best)return 0;
     // Coordinate with the scheduler's owned-runtime lock as well as the
@@ -761,9 +790,9 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       let report;
       if(research)report=assessTerminalResearchGroup({configurations:configFor(c),planVerified:c.configurationPlanVerified===true,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,now:now(),allowTerminalFailures:p.deleteTerminalFailures===true,ownedDescriptor:entry.sourceVariant});
       else{
-       const prior=released.find(h=>h.artifactSha===sha),guarded=prior&&guardedCompletionProof(store.findCompletedAutomation(prior.baselineKey),store,{artifactSha:sha,automationIdentity:prior.baselineKey,benchmarkMode:p.benchmarkMode});
+       const prior=released.find(h=>h.artifactSha===sha),legacyGuarded=prior&&guardedCompletionProof(store.findCompletedAutomation(prior.baselineKey),store,{artifactSha:sha,automationIdentity:prior.baselineKey,benchmarkMode:p.benchmarkMode}),dualGuarded=p.benchmarkMode==='agent'?closedDualOrdinaryEvidence({store,state:s,artifactSha:sha,scope:previewed.scope}):null,guarded=legacyGuarded??dualGuarded;
        if(!guarded)continue;
-       report={terminal:true,reason:'released-completion-hold-guarded-ordinary-baseline',guardedCompleted:1,configurations:[],archiveIds:guarded.archiveIds,failureEvidence:[],supersededTransfers:[]};
+       report={terminal:true,reason:legacyGuarded?'released-completion-hold-guarded-ordinary-baseline':'closed-dual-obligation-guarded-ordinary-baseline',...(!legacyGuarded?{dualBaseline:dualGuarded}:{}),guardedCompleted:1,configurations:[],archiveIds:guarded.archiveIds,failureEvidence:[],supersededTransfers:[]};
       }
       if(!report.terminal){retentionReports.set(sha,{sha256:sha,status:'retained',reason:report.reason});continue;}
       terminal.push({sha,entry,c,report});
@@ -776,12 +805,17 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        // Persist the exact archive-backed categorical decision first. This
        // record is an intent, not a claim that the file was actually deleted.
        if(liveDomainReacqBlocked(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'historical-domain-intent-unresolved'});continue;}
+       if(report.dualBaseline&&dualTerminalAttempted.has(sha))continue;
+       const verifySupplemental=report.dualBaseline?()=>stableHash(closedDualOrdinaryEvidence({store,state:s,artifactSha:sha,scope:previewed.scope}))===stableHash(report.dualBaseline):null;
+       if(verifySupplemental&&!verifySupplemental()){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'closed-dual-ordinary-proof-changed'});continue;}
+       if(dualVeto(sha,'terminal-research-retention').veto){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'dual-rating-retention-veto'});continue;}
+       if(report.dualBaseline)dualTerminalAttempted.add(sha);
        const decisionId=add(store,'plan',{kind:'owned-retention-decision',status:'verified-terminal-pending-unlink',artifactId:'sha256:'+sha,reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,noScore:report.guardedCompleted===0,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,supersededTransfers:report.supersededTransfers});
        phaseBlocked=null;
        phaseBlocked=domainReacquisitionFilter(s,store);
        if(phaseBlocked(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'historical-domain-intent-unresolved'});continue;}
        if(liveCoverageProtected(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'bounded-exact-partial-domain-completion-hold'});continue;}
-       if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){
+       if(await deleteWithDual(entry,managed,'terminal-research-retention',null,verifySupplemental)){
         entry.deletedAt=nowISO(now);entry.retentionReason=report.reason;entry.retentionArchiveIds=report.archiveIds;entry.retentionDecisionId=decisionId;removed++;
         retentionReports.set(sha,{sha256:sha,status:'deleted',reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,supersededTransfers:report.supersededTransfers,decisionId});
         save();phaseBlocked=null;
@@ -856,7 +890,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       (/^Outside guarded disk headroom/.test(c.reason??'')||c.acquisition?.allowed===false&&/disk|reserved for existing partial/i.test(c.acquisition.reason??'')));
      let target=null;
      for(const t of targets){
-      if(!t.sha256||t.selection?.backoffActive||t.acquired?.backoff||!HASH.test(t.sha256))continue;
+      if(!t.sha256||t.selection?.backoffActive||t.acquired?.backoff||!HASH.test(t.sha256)||dualVeto(t.sha256,'ordinary-acquisition').veto)continue;
       const choice=choose(t,t.sha256,{allowManual:false});if(!choice)continue;
       const prior=s.attempts[choice.key];
       if(prior?.status==='completed'||archiveCompletion(store,choice.key)||!research&&previousComparable(store,choice.scope,t.sha256,previewed.runtime,p.contextTokens))continue;
@@ -926,11 +960,13 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        if(!await exactOwnedArtifact(v.c.variant,e,managed))throw Error('Owned artifact changed after verification');
        if(liveDomainReacqBlocked(v.sha256)||liveCoverageProtected(v.sha256))continue;
        const materialKey=materialKeyFor(v.c,{runtime:previewed.runtime,version:previewed.hardware.runtimes?.[previewed.runtime]?.version,settings:p});
+       if(dualVeto(target.sha256,'ordinary-acquisition').veto)break;
+       if(dualVeto(v.sha256,'cache-eviction').veto)continue;
        const intentId=add(store,'plan',{kind:'owned-cache-eviction-intent',artifactId,repo:e.sourceVariant.repo,revision:e.sourceVariant.revision,filename:e.sourceVariant.files[0].path,bytes:e.size,category:v.category,publisherShaVerified:true,materialKey,archiveIds:v.archiveIds,reason:'explicit-cache-pressure',measured:false,runtimeStarted:false,freeBytesBefore:priorFree,goalBytes:plan.goalBytes});
        e.cacheEviction={phase:'intent',intentId,category:v.category,materialKey,revision:e.sourceVariant.revision};save();
        if(liveDomainReacqBlocked(v.sha256))throw Error('Historical domain ownership unresolved before unlink');
        if(liveCoverageProtected(v.sha256))throw Error('Exact coverage hold or ambiguous receipt prevents cache unlink');
-       if(!await deleteOwned(e,managed,deadline,{strictProof:v.proof}))throw Error('Unlink not performed');
+       if(!await deleteOwned(e,managed,deadline,{strictProof:v.proof,assertDual:()=>{assertDual(target.sha256,'ordinary-acquisition');assertDual(v.sha256,'cache-eviction');}}))throw Error('Unlink not performed');
        try{await fsp.lstat(e.file);throw Error('Owned cache path still exists after unlink');}catch(err){if(err.code!=='ENOENT')throw err;}
        const freeAfter=await managedFreeBytes(home,deps);
        const completedId=add(store,'plan',{kind:'owned-cache-eviction-completed',artifactId,intentId,category:v.category,archiveIds:v.archiveIds,measured:false,runtimeStarted:false,status:'path-absent-verified',freeBytesBefore:priorFree,freeBytesAfter:freeAfter,observedFreeBytesDelta:Number.isSafeInteger(freeAfter)?freeAfter-priorFree:null});
@@ -1073,8 +1109,14 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       const available=Math.max(0,Math.floor(p.maxDownloadGiB*GIB-downloaded));
       if(disk.transferBytes>available){result.reason='Cycle transfer budget exhausted';base.results.push(result);continue;}
       if(deadline.aborted||liveDomainReacqBlocked(c.sha256)){result.reason='Historical domain ownership unresolved before acquisition or cancelled';base.results.push(result);continue;}
+      let releaseOrdinaryAcquisition;
+      try{releaseOrdinaryAcquisition=acquireLock(path.join(home,'schedule'));}
+      catch{result.reason='Schedule lock unavailable; no acquisition';base.results.push(result);continue;}
+      try{
+      if(dualVeto(c.sha256,'ordinary-acquisition').veto){result.reason='Dual rating obligation protects artifact; no ordinary acquisition';base.results.push(result);continue;}
       if(!await linkLowDiskDescriptor(c,result)){base.results.push(result);continue;}
       if(deadline.aborted||liveDomainReacqBlocked(c.sha256)){result.reason='Historical domain ownership unresolved after dispatch provenance or cancelled';base.results.push(result);continue;}
+      if(dualVeto(c.sha256,'ordinary-acquisition').veto){result.reason='Dual rating obligation protects artifact; no ordinary acquisition';base.results.push(result);continue;}
       // Persist exact immutable acquisition descriptor before network I/O,
       // so a process interruption cannot strand an unknown partial.
       s.attempts[key]={...existing,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,sha256:c.sha256,...(result.catalogDescriptorId?{catalogDescriptorId:result.catalogDescriptorId}:{}),status:'acquiring',attempt:(existing?.attempt??0)+1,pendingVariant:c.variant,startedAt:nowISO(now),retryAt:new Date(now()+Math.max(.25,Math.min(p.intervalHours,2))*HOUR).toISOString()};save();
@@ -1090,7 +1132,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        }
        disk.diskReserveBytes=freshDisk.diskReserveBytes;
       }
-      acquisitions++;const d=ownedNow?{output:ownedEntry.file,reused:true,downloadedBytes:0,resumedBytes:0}:await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:Math.floor(p.maxDownloadGiB*GIB),maxTransferBytes:available,minDiskBytes:disk.diskReserveBytes,resume:true,enabled:true,dryRun:false,signal:deadline});
+      if(dualVeto(c.sha256,'ordinary-acquisition').veto){if(existing)s.attempts[key]=existing;else delete s.attempts[key];save();result.reason='Dual rating evidence changed before transfer';base.results.push(result);continue;}
+      acquisitions++;const d=ownedNow?{output:ownedEntry.file,reused:true,downloadedBytes:0,resumedBytes:0}:await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:Math.floor(p.maxDownloadGiB*GIB),maxTransferBytes:available,minDiskBytes:disk.diskReserveBytes,resume:true,enabled:true,dryRun:false,signal:deadline,assertManagedMutation:()=>assertDual(c.sha256,'ordinary-acquisition')});
       pendingTransfers.delete(reservationKey(c.variant));
       downloaded+=d.downloadedBytes;result.downloadedBytes=d.downloadedBytes;result.resumedBytes=d.resumedBytes??0;
       // Canonicalize the acquired regular file, not an arbitrary returned path.
@@ -1102,13 +1145,15 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       if(fp.sha256!==c.sha256)throw Error('Downloaded checksum mismatch');
       if(ownedNow&&(!canonicalPathEqual(file,ownedEntry.file)||!sameMetadata(fp,ownedEntry)||fp.sha256!==ownedEntry.sha256))throw Error('Owned artifact identity or full publisher checksum changed');
       if(c.acquired?.ownedHeader)result.ownedHeader={source:'exact-owned-gguf',bytesRead:c.acquired.ownedHeader.bytesRead,publisherShaVerified:true};
-      if(!d.reused){s.owned[fp.sha256]={file,...fp,createdAt:nowISO(now),sourceVariant:c.variant,cacheEvictionEligible:p.ownedCachePolicy==='evict-reacquirable'};save();}
+      if(!d.reused){assertDual(fp.sha256,'ordinary-acquisition');s.owned[fp.sha256]={file,...fp,createdAt:nowISO(now),sourceVariant:c.variant,cacheEvictionEligible:p.ownedCachePolicy==='evict-reacquirable'};save();}
+      }finally{releaseOrdinaryAcquisition();}
      }
      if(fp.size!==c.bytes||c.sha256&&fp.sha256!==c.sha256)throw Error('Catalog file size or SHA changed');
      // A local/imported alias can advertise no checksum (or a different path).
      // Check the independently observed SHA before choosing or recording any
      // attempt. This applies even to an explicit manual force.
      if(liveDomainReacqBlocked(fp.sha256)){result.reason='Unresolved historical domain reacquisition for verified artifact SHA; no ordinary benchmark';base.results.push(result);continue;}
+     if(dualVeto(fp.sha256,'ordinary-acquisition').veto){result.reason='Exact dual obligation protects verified artifact; no ordinary benchmark';base.results.push(result);continue;}
      choice=choice??choose(c,fp.sha256);
      if(!choice){result.reason='No untested eligible configuration';base.results.push(result);continue;}
      key=choice.key??artifactKey(choice.scope,fp.sha256);attemptScope=choice.scope;result.configuration=choice.configuration;if(choice.retryKind)result.retryKind=choice.retryKind;result.workloadScope=previewed.scope;
@@ -1165,12 +1210,21 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      Object.assign(result,{status:'completed',sha256:fp.sha256,...metrics});
      s.attempts[key]={...s.attempts[key],...result,scope:attemptScope,workloadScope:previewed.scope,finishedAt:nowISO(now),retryAt:null};
      if(!study)s.best=bestCurrent();save();
-     await promoteOwned();
+     if(p.dualRatings&&!manual&&!force&&!study&&!c.installed&&guardedCompletionProof(store.get(run.resultId),store,{artifactSha:fp.sha256,automationIdentity:key,benchmarkMode:p.benchmarkMode})){
+      const opened=await openNaturalDualRating({home,state:s,store,settings:p,preview:previewed,ordered:selected,candidate:c,choice,ordinaryLifecycleId:run.resultId,sandboxImage:image,now,remainingMs:dualRemaining,signal:deadline,verifySource:deps.verifyRunnerSource??verifyRunnerSource,...(deps.dualCollectNative?{collectNative:deps.dualCollectNative}:{}),...(deps.dualCollectLocal?{collectLocal:deps.dualCollectLocal}:{})});
+      if(opened.action==='opened'||!base.dualRating||base.dualRating.action==='idle')base.dualRating=opened;
+     }
+     if(base.dualRating?.action!=='opened')await promoteOwned();
      if(!research&&(p.retention==='delete-after-test'||p.retention==='keep-best'&&s.best)){
       const completeGroup=()=>true;
       const remove=p.retention==='delete-after-test'?(completeGroup(fp.sha256)?[fp.sha256]:[]):Object.keys(s.owned).filter(sha=>sha!==s.best?.sha256&&completeGroup(sha)&&Object.values(s.attempts).some(a=>a.sha256===sha&&(a.scope===previewed.scope||a.workloadScope===previewed.scope)&&a.status==='completed'));
       await ensureCompletionHold(previewed.candidates.filter(c=>remove.includes(c.sha256)));
-      for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||liveCoverageProtected(sha)||liveDomainReacqBlocked(sha))continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
+      let releaseOrdinaryRetention;
+      try{releaseOrdinaryRetention=acquireLock(path.join(home,'schedule'));}
+      catch{result.retentionWarning='Schedule lock unavailable; owned artifacts retained';}
+      if(releaseOrdinaryRetention)try{
+       for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||liveCoverageProtected(sha)||liveDomainReacqBlocked(sha)||dualVeto(sha,'ordinary-retention').veto)continue;try{if(await deleteWithDual(entry,managed,'ordinary-retention')){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
+      }finally{releaseOrdinaryRetention();}
      }
     }catch(e){failed=true;result.status='failed';result.reason=e.message;
      if(Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;result.downloadedBytes=e.downloadedBytes;result.resumedBytes=e.resumedBytes??0;result.partialPreserved=e.partialPreserved===true;
@@ -1180,6 +1234,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        save();}}
     }
     base.results.push(result);
+    if(base.dualRating?.action==='opened'){base.reason='Exact natural dual rating obligation opened';break ordinaryWork;}
    }
    // Historical slot reserves the sole domain opportunity before ordinary
    // admission; normal cycles retain existing post-ordinary reuse behavior.
@@ -1224,9 +1279,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
          cleanupLock=acquireLock(path.join(home,'schedule'));
          if(p.retention==='keep-best'&&bestCurrent()?.sha256===plan.artifactSha)throw Error('Best artifact cannot be removed');
          const own=s.owned[plan.artifactSha],proof=await verifyCacheEvictionArtifact(selected.variant,own,managed,{signal:deadline});
+         assertDual(plan.artifactSha,'historical-reacquisition-retention');
          const cleanupId=add(store,'plan',{kind:'domain-reacquisition-retention-intent',planId:plan.id,artifactId:'sha256:'+plan.artifactSha,acquisitionId:current.acquisitionId,lifecycleId:lifecycle.id,bytes:own.size,publisherShaVerified:true,status:'verified-finalized-domain-pending-unlink'});
          s.domainReacquisitions[plan.id]={...current,cleanupIntentId:cleanupId};save();
-         if(!await deleteOwned(own,managed,deadline,{strictProof:proof}))throw Error('Owned domain artifact unlink did not confirm');
+         if(!await deleteOwned(own,managed,deadline,{strictProof:proof,assertDual:()=>assertDual(plan.artifactSha,'historical-reacquisition-retention')}))throw Error('Owned domain artifact unlink did not confirm');
          try{await fsp.lstat(own.file);throw Error('Owned path still exists after retention cleanup');}catch(e){if(e.code!=='ENOENT')throw e;}
          const completedId=add(store,'plan',{kind:'domain-reacquisition-retention-completed',planId:plan.id,artifactId:'sha256:'+plan.artifactSha,cleanupIntentId:cleanupId,status:'path-absent-verified'});
          own.deletedAt=nowISO(now);own.domainRetentionCompletedId=completedId;retentionCompletedId=completedId;retained=false;
@@ -1306,14 +1362,18 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    if(!historicalSlotUsed&&!domainReacqDispatched)await cleanTerminalOwned();if(retentionReports.size)base.retentionActions=[...retentionReports.values()];
    if(dispatched===0&&acquisitions===0&&pendingTransfers.size&&!base.reason)base.reason='Waiting for an incomplete download: current backoff or guarded disk reserve blocks new work';
    base.acquisitionAfter=acquisitionSummary(pendingTransfers,await managedFreeBytes(home,deps),p.maxPendingDownloads);
+   } // ordinaryWork
    if(deadline.aborted)failed=true;
   }catch(e){failed=true;base.reason=e.message;}
   if(previewed&&!(p.researchMode==='balanced'&&['context','taguchi'].includes(p.researchKnobs)))s.best=p.researchMode==='balanced'?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
   s.failures=failed?Math.min(10,s.failures+1):0;s.lastFinishedAt=nowISO(now);s.nextDueAt=new Date(now()+(failed?Math.max(.25,Math.min(p.intervalHours,2**Math.min(s.failures,6))):p.intervalHours)*HOUR).toISOString();
+  if(!failed&&!manual&&!force&&p.dualRatings&&(base.dualRating?.action==='opened'||base.dualRating?.attempted&&base.dualRating.details?.some(x=>x.action==='settle'))){
+   s.nextDueAt=new Date(Math.min(Date.parse(s.nextDueAt),now()+15*60000)).toISOString();
+  }
   if(!failed&&!manual&&dispatched===0&&base.diskDispatchDeferral)s.nextDueAt=new Date(Math.max(Date.parse(s.nextDueAt),Date.parse(diskBackoffAt(now(),p.intervalHours)))).toISOString();
   if(!failed&&!manual&&dispatched===0&&base.reason?.startsWith('Waiting for an incomplete download')&&base.acquisition?.nextRetryAt&&Date.parse(base.acquisition.nextRetryAt)>Date.parse(s.nextDueAt))s.nextDueAt=base.acquisition.nextRetryAt;
   let diskBlocked=null;
-  if(unattended&&!failed&&previewed&&dispatched===0&&acquisitions===0&&!domainReacqDispatched&&!base.coverageReuse&&!base.practicalFollowup&&!base.stagedStudy?.active){
+  if(unattended&&!failed&&previewed&&dispatched===0&&acquisitions===0&&!domainReacqDispatched&&!base.dualRating?.attempted&&!base.dualRating?.active&&base.dualRating?.action!=='opened'&&!base.coverageReuse&&!base.practicalFollowup&&!base.stagedStudy?.active){
    const evidence=diskPressure(await managedFreeBytes(home,deps),stateBytes());
    if(evidence?.critical&&base.results.every(r=>r.status==='skipped'&&!r.catalogDescriptorId)&&!base.admissionDecisions?.length&&!base.retentionActions?.length&&!base.cacheEvictionActions?.some(x=>x.status!=='no-reclaim')&&!base.domainReacquisition&&!base.aiDecision&&!base.policyDecision)return {...base,status:'blocked',reason:'Managed filesystem too close to reserve for safe final archive writes; no work started',diskBlocked:{kind:'disk-write-headroom',...evidence,measured:false,runtimeStarted:false},nextDueAt:diskBackoffAt(now(),p.intervalHours),archiveId:null};
    diskBlocked=diskNoWork(previewed.candidates,evidence);

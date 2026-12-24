@@ -399,11 +399,13 @@ export class ManagedServerBackend extends OpenAIBackend {
     this.dory2ArtifactReceipt=options.dory2ArtifactReceipt;this.dory2Capability=null;this.dory2Config=null;this.dory2Logs='';this.dory2Overflow=false;this.dory2Ready=false;
     this.onChildSpawn=typeof options.onChildSpawn==='function'?options.onChildSpawn:null;
     this.generalIntelligence=options.generalIntelligence===true;
+    this.dualAgenticReference=options.dualAgenticReference===true;
+    if(this.dualAgenticReference&&(!this.strictGpu||this.kind!=='llama.cpp'||!this.onChildSpawn||this.optimization.mode!=='none'||!path.isAbsolute(this.binary)||this.generalIntelligence))fail('invalid_config','Dual Agentic requires exact owned guarded CUDA native reference runtime');
     if(this.generalIntelligence&&(!this.strictGpu||this.kind!=='llama.cpp'||!this.onChildSpawn||this.optimization.mode!=='none'||!path.isAbsolute(this.binary)))fail('invalid_config','General requires exact owned guarded CUDA reference runtime');
     this.generalProof=null;this.generalUnsafe=false;this.generalMarker=null;this.generalMarkerBuffer='';this.generalLaunch=null;
   }
   async probe() {
-    const environment=this.generalIntelligence?closedBookNativeEnvironment(this.binary):childEnvironment();
+    const environment=this.generalIntelligence||this.dualAgenticReference?closedBookNativeEnvironment(this.binary):childEnvironment();
     this.help??=await inspectExecutable(this.binary,{execImpl:this.execImpl,environment});
     if(this.kind!=='mlx'&&this.devices===null&&hasFlag(this.help,'--list-devices')){
       try{const r=await this.execImpl(this.binary,['--list-devices'],{timeout:8000,maxBuffer:256000,env:environment});this.devices=String(r.stdout??'')+'\n'+String(r.stderr??'');}catch{this.devices='';}
@@ -490,7 +492,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     const launch=this.generalIntelligence?await closedBookLaunch(binary,args):this.optimizationStage?.wrap(binary,args)??{binary,args};
     if(this.generalIntelligence)this.generalLaunch=launch;
     // Managed launch configuration cannot be silently overridden by inherited runtime argument variables.
-    const environment=this.generalIntelligence?closedBookLauncherEnvironment():childEnvironment();
+    const environment=this.generalIntelligence?closedBookLauncherEnvironment():this.dualAgenticReference?closedBookNativeEnvironment(this.binary):childEnvironment();
     for(const key of Object.keys(environment))if(/^LLAMA_ARG_/i.test(key)||key==='GGML_CUDA_ENABLE_UNIFIED_MEMORY')delete environment[key];
     if(this.kind==='mlx'){environment.HF_HUB_OFFLINE='1';environment.TRANSFORMERS_OFFLINE='1';}
     if(this.dory2Config&&(!await revalidateDory2ArtifactReceipt(this.dory2ArtifactReceipt,this.modelPath)||signal?.aborted))fail('unsupported_runtime','Dory2 exact artifact identity changed or launch cancelled');
@@ -605,6 +607,7 @@ export function createBackend(options={}){
   if(typeof kind!=='string')fail('invalid_config','Backend kind must be a registered string');
   try{validateEngineProfile(kind,options.engineProfile,options.optimization,{managed:!!options.modelPath&&!options.runtime&&(kind.startsWith('llama.cpp')||kind==='mlx')});}catch(e){fail('invalid_config',e.message);}
   if(options.strictGpu===true&&(!options.modelPath||options.runtime||!(kind==='llama.cpp-cuda'||kind==='llama.cpp'&&options.acceleration==='cuda')))fail('invalid_config','Strict GPU verification requires an owned CUDA executable');
+  if(options.dualAgenticReference===true&&(!options.modelPath||options.runtime||!(kind==='llama.cpp-cuda'||kind==='llama.cpp'&&options.acceleration==='cuda')))fail('invalid_config','Dual Agentic native reference cannot fall back to a borrowed or non-CUDA backend');
   if(kind==='ollama')return new OllamaBackend(options);
   if(kind==='llama.cpp'&&options.runtime)return new UpstreamLlamaBackend(options);
   if(['llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal','llama.cpp-vulkan','llama.cpp-rocm'].includes(kind))return createBackend({...options,kind:'llama.cpp',acceleration:kind.split('-').at(-1)});

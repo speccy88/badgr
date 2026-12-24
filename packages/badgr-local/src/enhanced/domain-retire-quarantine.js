@@ -1,3 +1,4 @@
+import {freshDualMutationVeto} from './dual-rating-retention.js';
 // SPDX-License-Identifier: Apache-2.0
 // Explicitly reviewed exception to one immutable allowDeletion=false quarantine.
 // Never called by automation; no retry/download/score or deletion of other paths.
@@ -185,6 +186,7 @@ export async function reviewDomainRetirement({home,store,planId,quarantineId,aut
   requireProof(safeFile(st)&&(st.mode&0o077)===0&&st.size<=64*2**20,'Private exact automation state required');
   const state=JSON.parse(await fs.readFile(stateFile,'utf8'));requireProof(state.schema===1&&state.owned&&state.attempts,'Invalid automation state');
   const {entry,own,descriptor,best,reviewBase}=reviewEvidence({state,store,planId,quarantineId,authorizationReceipt});
+  requireProof(!freshDualMutationVeto({store,state,artifactSha:entry.artifactSha,operation:'domain-quarantine-retirement'}).veto,'Dual rating retention veto');
   const managed=path.join(home,'managed-models');requireProof(safeDir(await fs.lstat(managed))&&canonicalPathEqual(await fs.realpath(managed),managed),'Private canonical managed root required');
   const expected=await downloadHfGguf({...descriptor,destinationRoot:managed,maxDownloadBytes:own.size,maxTransferBytes:own.size,minDiskBytes:0,dryRun:true,resume:false});
   requireProof(canonicalPathEqual(expected.output,own.file),'Retired path differs from pinned publisher path');
@@ -205,6 +207,7 @@ export async function reviewDomainRetirement({home,store,planId,quarantineId,aut
   stop.throwIfAborted();requireProof(performance.now()<expires,'Retirement review deadline exceeded');
   if(confirmDigest===null)return {status:authorizationReceipt?'reviewable-quarantine-retirement':'authorization-required',digest:authorizationReceipt?digest:null,review,freeBytesBefore:freeBefore};
   requireProof(digest===confirmDigest,'Retirement confirmation digest changed');
+  requireProof(!freshDualMutationVeto({store,state,artifactSha:entry.artifactSha,operation:'domain-quarantine-retirement'}).veto,'Dual rating retention veto');
   const intent=envelope('plan',{kind:'domain-quarantine-retirement-intent-v1',planId,artifactId:review.artifactId,confirmDigest,review,publisher,bestProof:best,priorEntry:entry,priorOwned:own});
   stop.throwIfAborted();requireProof(performance.now()<expires,'Retirement review deadline exceeded');store.add(intent);
   state.domainReacquisitions[planId]={...entry,phase:'quarantine-retirement-intent',retirementIntentId:intent.id};atomicPrivateJson(stateFile,state);
@@ -239,7 +242,7 @@ export async function reviewDomainRetirement({home,store,planId,quarantineId,aut
     const finalFile=lstatSync(own.file),finalDir=fstatSync(directory.fd),finalState=lstatSync(stateFile);
     requireProof(safeFile(finalFile)&&sameFullMetadata(before,finalFile)&&sameFullMetadata(dirBefore,finalDir)&&safeDir(finalDir)&&sameFullMetadata(publishedState,finalState)&&canonicalPathEqual(realpathSync(own.file),own.file)&&canonicalPathEqual(realpathSync(dir),dir)&&readdirSync(dir).length===1,'Retirement final synchronous identity changed');
     stop.throwIfAborted();requireProof(performance.now()<expires,'Retirement verification deadline exceeded');
-    await fs.unlink(own.file);
+    requireProof(!freshDualMutationVeto({store,state,artifactSha:entry.artifactSha,operation:'domain-quarantine-retirement'}).veto,'Dual rating retention veto');await fs.unlink(own.file);
     // Once unlink occurred, always record actual outcome even if cancelled.
     await directory.sync();
    }finally{await directory.close();}

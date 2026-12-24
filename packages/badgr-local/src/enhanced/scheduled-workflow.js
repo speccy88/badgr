@@ -1,5 +1,11 @@
+import {validateDualWorkflow,loadDualDispatch,assertDualHardware,assertDualLease,verifyDualNativeFiles,assertNoDualFallback} from './dual-rating-dispatch.js';
+import {createDualFailureWitness} from './dual-rating-failure.js';
+import {assertDualPostLoadIdentity} from './dual-rating-evidence.js';
+import {agenticDomainBudget} from './dual-rating-selection.js';
+import {verifyHashProofs} from './coverage-resume.js';
 import {normalizeGeneralModelReference,verifyGeneralModel} from './general-model-identity.js';
 import {GENERAL_PROTOCOL} from './general-intelligence.js';
+import {closedBookNativeEnvironment,closedBookLauncherEnvironment} from './general-isolation.js';
 import {validateGeneralMode,collectGeneralCohort,runGeneralBatch} from './general-runtime.js';
 import {finalizeGeneralBatch,recoverGeneralCohort} from './general-archive.js';
 import {validSourceProof} from './coverage-finalization.js';
@@ -44,6 +50,11 @@ import {benchmarkBackend} from './tune.js';
 import {runSuite,buildCases,summarize,PodmanSandbox,redact,ModelProtocolError,InfrastructureError} from './agent.js';
 
 const exec=promisify(execFile),GIB=2**30;
+// Same narrow environment as the independently reviewed static native receipt.
+const exactDualHardwareProbe=({diskPath,llamaBinary})=>detectHardware({diskPath,llamaBinary,exec:async(file,args)=>{
+ const env=file===llamaBinary||file==='ldd'?closedBookNativeEnvironment(llamaBinary):closedBookLauncherEnvironment();
+ const r=await exec(file,args,{timeout:5000,maxBuffer:2**20,env});return String(r.stdout??'')+'\n'+String(r.stderr??'');
+}});
 const INFERENCE_PROMPTS=[
  {id:'long-neutral-narrative',messages:[{role:'user',content:'Write a detailed fictional travel narrative of at least 600 words. Begin directly with the story and continue until the length limit.'}]},
  {id:'long-explanation',messages:[{role:'user',content:'Explain in at least 600 words how a public library organizes its collection and helps its readers. Begin directly and continue until the length limit.'}]},
@@ -184,7 +195,7 @@ async function preflightDefault(c,info,config,s,home,{store,now=Date.now}={}){
  const doryConfig=Object.hasOwn(c.backend.config,'doryLoops')||Object.hasOwn(c.backend.config,'doryKvMode');
  if(shape.architecture==='dory2'&&(!exactDory2InitialConfig(c.backend.config)||c.backend.kind!=='llama.cpp-cuda'||s.fitPolicy!=='maximum-capacity'||s.contextTokens!==DORY2_TEST_CONTEXT||c.backend.optimization||(c.backend.config.cacheTypeK??'f16')!=='f16'||(c.backend.config.cacheTypeV??'f16')!=='f16'))return {allowed:false,reason:'Dory2 requires explicit initial guarded 2-loop last_loop full CUDA F16 configuration without SSD optimization'};
  if(shape.architecture!=='dory2'&&doryConfig)return {allowed:false,reason:'Dory2 typed override requires matching Dory2 architecture'};
- const hw=await detectHardware({diskPath:home,llamaBinary:c.backend.binary});
+ const hw=await (config.dualRating!==undefined?exactDualHardwareProbe:detectHardware)({diskPath:home,llamaBinary:c.backend.binary});
  if(!s.allowBattery&&await onAc()!==true)return {allowed:false,reason:'Battery operation or unknown AC state'};
  const load=os.loadavg()[0]/Math.max(1,os.availableParallelism());
  if(!Number.isFinite(load)||load>s.maxHostLoad)return {allowed:false,deferable:true,reason:'Host load above configured margin'};
@@ -197,7 +208,7 @@ async function preflightDefault(c,info,config,s,home,{store,now=Date.now}={}){
  if(cacheBudget>s.maxMemoryBytes)return {allowed:false,reason:'SSD lookup cache budget exceeds configured host memory ceiling'};
  let modelBudget=info.size*1.2+GIB; // safe-fit conservative coarse gate
  let fit=null;
- if(s.fitPolicy==='maximum-capacity'||['lfm3','dory2'].includes(shape.architecture)){
+ if(config.dualRating!==undefined||s.fitPolicy==='maximum-capacity'||['lfm3','dory2'].includes(shape.architecture)){
   // Use the actual local artifact, not catalog guesses; repeated after SHA verification.
   const launch=c.backend.config;
   if(c.backend.kind!=='llama.cpp-cpu'&&launch.gpuLayers!==undefined&&launch.gpuLayers<shape.layers+1)return {allowed:false,reason:'Maximum capacity supports full GPU offload only; choose sufficient gpuLayers'};
@@ -288,12 +299,16 @@ function normalizedPlan(plan,candidates){
  * is an owned private runtime and raw result records remain in the configured private store. */
 export async function runScheduledWorkflow({config={},home,store,signal,dryRun=true,
  backendFactory=createBackend,suite=runSuite,perf=benchmarkBackend,preflight=preflightDefault,thermal=thermalDefault,
- sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer,stabilize=waitForStableResources,contextRunner,coverageIdentity=collectCoverageIdentity,coverageFinalizer=finalizeCoverageBatch,quickExecutionProof=collectQuickExecutionProof,quickSourceProof=verifyRunnerSource}={}){
+ sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer,stabilize=waitForStableResources,contextRunner,coverageIdentity=collectCoverageIdentity,coverageFinalizer=finalizeCoverageBatch,quickExecutionProof=collectQuickExecutionProof,quickSourceProof=verifyRunnerSource,generalCohortCollector=collectGeneralCohort,dualHardwareProbe=exactDualHardwareProbe,dualNativeFiles=verifyDualNativeFiles,dualNativeRecheck=verifyHashProofs}={}){
  if(!home||typeof home!=='string')throw Error('Private home required');
+ if(dryRun&&config.dualRating!==undefined)throw Error('Use exact read-only dual scheduler hook preview for reserved lanes');
  // Preserve original preview interface (no backend mutation and no model access).
  if(dryRun&&config.plan&&(!config.candidates||config.candidates.length===0))return runScheduled({plan:config.plan,profile:config.profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
  if(!Array.isArray(config.candidates)||!config.candidates.length||config.candidates.length>100)throw Error('Supply 1–100 explicit local GGUF candidates');
- const s=settings(config),candidates=config.candidates.map(candidate),{plan,byKey}=normalizedPlan(config.plan,candidates);
+ const s=settings(config),candidates=config.candidates.map(candidate),dual=validateDualWorkflow(config,candidates,s);let {plan,byKey}=normalizedPlan(config.plan,candidates);
+ // Only exact exclusive dual lanes use the immutable publisher candidate ID
+ // for the schedule witness/job key; preserve ordinary normalized mapping.
+ if(dual){const c=candidates[0];if(config.plan&&(config.plan.decisions.length!==1||config.plan.decisions[0].id!==c.id||config.plan.decisions[0].decision!=='benchmark-local'))throw Error('Dual reservation requires its exact candidate only');plan={schema:1,source:'planned-not-executed',decisions:[{id:c.id,decision:'benchmark-local'}]};byKey=new Map([[c.id,c]]);}
  for(const c of candidates){
   if(c.backend.optimization&&path.resolve(c.backend.optimization.directory)!==path.resolve(home))throw Error('SSD optimization directory must be the private workflow home');
   if(c.backend.engineProfile||c.backend.optimization){
@@ -310,37 +325,56 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  if(config.domainBackfill===true&&(!config.coverageOnly||config.coverageExpectedCohort||candidates.length!==1||s.promote||s.aiJudge||candidates[0].backend.optimization))throw Error('Invalid exclusive initial domain reservation');
  if(config.coverageOnly===true&&(!s.domainStudy||!s.domainResume||mode!=='agent'||s.study))throw Error('Coverage-only reuse requires opt-in exact agent coverage');
  if(s.study?.kind==='sampling'&&mode!=='agent')throw Error('Taguchi sampling study requires the agent quality workload');
- const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:s.study?.workload??(mode==='inference'?'badgr.automation-inference.v1':mode==='general-intelligence'?GENERAL_PROTOCOL:'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null,...(mode==='general-intelligence'?{generalBatch:config.generalIntelligence}:{})};
+ const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:dual?.lane==='agentic'?AGENTIC_PROTOCOL:s.study?.workload??(mode==='inference'?'badgr.automation-inference.v1':mode==='general-intelligence'?GENERAL_PROTOCOL:'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null,...(mode==='general-intelligence'?{generalBatch:config.generalIntelligence}:{})};
  if(dryRun)return runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
  if(config.enabled!==true||!store?.add||(mode==='agent'&&(!config.sandboxImage||typeof config.sandboxImage!=='string')))throw Error('Real workflow requires enabled=true, private store, and an explicitly selected local sandbox image');
  if(config.allowDownloads===true)throw Error('Scheduled automatic download is not implemented; acquire and verify artifacts separately');
- const prepared=new Map(),guardStops=[];
+ if(!dual)assertNoDualFallback(config,store);
+ const prepared=new Map(),guardStops=[];let dualAdmission=null,dualWitness=null,dualNative=null,dualFailureReceiptId=null;
+ const dualCurrentSource=async signal=>{const proof=await quickSourceProof({signal});if(!validSourceProof(proof)||stableHash(proof)!==dualAdmission.plan.sourceDigest)throw Error('Dual current source identity changed');return proof;};
+ const recheckDualDispatch=async signal=>{const sourceProof=await dualCurrentSource(signal);const fresh=await loadDualDispatch({home,dual,candidate:candidates[0],config,settings:s,store,now:now(),sourceProof,signal});if(fresh.reservation.planDigest!==dualAdmission.reservation.planDigest||fresh.lease.stateDigest!==dualAdmission.lease.stateDigest||stableHash(fresh.lease.lock)!==stableHash(dualAdmission.lease.lock)||stableHash(fresh.lease.scheduleLock)!==stableHash(dualAdmission.lease.scheduleLock))throw Error('Dual admission changed');return sourceProof;};
+ const initDual=async({profile:actualProfile,plan:actualPlan,state,signal:lockedSignal})=>{
+  const c=candidates[0],jobKey=stableHash([c.id,actualProfile]);if(Object.values(state.jobs).some(x=>x.status==='running'||x.profileId===actualProfile.id)||state.jobs[jobKey])throw Error('Previous scheduler job or unresolved runtime blocks dual reservation');
+  const sourceProof=await quickSourceProof({signal:lockedSignal});dualAdmission=await loadDualDispatch({home,dual,candidate:c,config,settings:s,store,now:now(),sourceProof,signal:lockedSignal});
+  dualNative=await dualNativeFiles({binary:c.backend.binary,admission:dualAdmission,signal:lockedSignal});if(stableHash(dualNative?.engine)!==stableHash(dualAdmission.native.engine))throw Error('Dual verified native files differ');
+  const hardware=await dualHardwareProbe({diskPath:home,llamaBinary:c.backend.binary});assertDualHardware(dualAdmission,hardware);await dualNativeRecheck(dualNative.proofs,lockedSignal);await assertDualLease(dualAdmission,lockedSignal);if(actualPlan.decisions.length!==1||actualPlan.decisions[0].id!==c.id)throw Error('Dual scheduler candidate differs');
+  dualWitness=createDualFailureWitness({store,dispatchId:dual.dispatchId,sourceProof,hardwareRow:dualAdmission.hardwareRow,profile:actualProfile});
+ };
  const guard=async({id,signal})=>{
   try{
    const c=byKey.get(id);if(!c)return {allowed:false};
-   const info=await inspectFile(c,config.modelRoots,s.maxModelBytes);
+   if(dual){if(!dualWitness||now()>=dualAdmission.expiresAt)throw Error('Dual reserved admission missing or expired');dualWitness.guardEntered();await assertDualLease(dualAdmission,signal);}
+   let info;try{info=await inspectFile(c,config.modelRoots,s.maxModelBytes);}catch(e){if(dual)dualWitness.guardRefused('preflight-artifact-denied');throw e;}
+   if(dual&&(!sameMetadata(info,dualAdmission.owned)||info.actual!==dualAdmission.owned.file))throw Error('Dual owned local file differs');
+   if(dual)await dualNativeRecheck(dualNative.proofs,signal);
    const result=await preflight(c,info,config,s,home,{store,now});
-   if(!result?.allowed&&!result?.deferable){guardStops.push({id,reason:result?.reason??'Resource preflight denied',...(result?.modelRole?{category:'static-standalone-role-incompatible',measured:false,runtimeStarted:false,modelRole:result.modelRole}:{})});return {allowed:false}}
+   if(!result?.allowed&&!result?.deferable){if(dual)dualWitness.guardRefused(result?.modelRole?.standaloneEligible===false?'preflight-role-denied':'preflight-fit-denied');guardStops.push({id,reason:result?.reason??'Resource preflight denied',...(result?.modelRole?{category:'static-standalone-role-incompatible',measured:false,runtimeStarted:false,modelRole:result.modelRole}:{})});return {allowed:false}}
    if(signal?.aborted)return {allowed:false};
    const sandbox=mode==='agent'?sandboxFactory(config.sandboxImage):null;
+   if(dual){if(result.hardware)assertDualHardware(dualAdmission,result.hardware);dualWitness.guardPassed();}
    prepared.set(id,{info,hardware:result.hardware??null,sandbox});return {allowed:true};
   }catch(e){guardStops.push({id,reason:e.message});return {allowed:false}}
  };
  const executor=async({id,signal,maxRunMs})=>{
   const c=byKey.get(id),p=prepared.get(id),start=now();
   if(!c||!p)return {completed:false};
+  if(dual){dualWitness.executorEntered();const remaining=Math.max(1,Math.floor(dualAdmission.expiresAt-now()));signal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);maxRunMs=Math.min(maxRunMs,remaining);}
+  let dualChildSeen=false;
   const reportIds=[],runId=randomUUID();
   let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null,domainBackfill=null,generalSourceBefore=null,generalCohort=null,generalBatchId=null,generalModelProof=null;
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
-   const computedSha256=await verifyArtifact(p.info,c,signal);
+   let computedSha256;try{computedSha256=await verifyArtifact(p.info,c,signal);}catch(e){if(dual)dualWitness.prelaunchRefused('artifact-verification-failed');throw e;}
+   if(dual)await assertDualLease(dualAdmission,signal);
    if(mode==='general-intelligence'){generalModelProof=verifyGeneralModel({store,candidate:c,info:p.info,computedSha256,metadata:await readGgufMetadata(p.info.actual,{maxBytes:64*2**20})});generalSourceBefore=await quickSourceProof({signal});if(!validSourceProof(generalSourceBefore))throw Error('Verified clean General source closure unavailable before launch');}
    const dory2ArtifactReceipt=exactDory2InitialConfig(c.backend.config)?issueDory2VerifiedArtifactReceipt(p.info,c,computedSha256):null;
    if(exactDory2InitialConfig(c.backend.config)&&!dory2ArtifactReceipt)throw Error('Dory2 exact artifact receipt unavailable after full SHA verification');
+   if(dual)await dualNativeRecheck(dualNative.proofs,signal);
    const refreshed=await preflight(c,p.info,config,s,home,{store,now});
    hostLoading=refreshed?.hostLoading??null;
-   if(!refreshed?.allowed&&!refreshed?.deferable){failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
+   if(!refreshed?.allowed&&!refreshed?.deferable){if(dual)dualWitness.prelaunchRefused('post-checksum-guard-denied');failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
    p.hardware=refreshed.hardware??p.hardware;
+   if(dual&&p.hardware)assertDualHardware(dualAdmission,p.hardware);
    if(config.practicalFollowup){
     stage='practical-followup-prelaunch-proof';
     const {reservation,owned}=await loadPracticalReservation({home,identity:config.practicalFollowup,candidate:c,now:now()});
@@ -353,24 +387,27 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const effectiveStableMs=Math.max(s.stabilization.stableMs,hostLoading?.minimumStableWindowMs??0);
    const remainingForWait=Math.floor(Math.min(s.stabilization.maxWaitMs,maxRunMs-(now()-start)-5000));
    if(signal.aborted||remainingForWait<effectiveStableMs+s.stabilization.intervalMs){
+    if(dual)dualWitness.prelaunchRefused('stabilization-denied');
     failure='Prelaunch stabilization has insufficient remaining job time';resourceDeferral={category:hostLoading?.adaptiveRisk?'prelaunch-host-loading-headroom':'prelaunch-resource-stabilization',reason:hostLoading?.adaptiveRisk?'adaptive-stable-window-time-budget':'insufficient-time-budget',runtimeStarted:false};
     return {completed:false};
    }
    stabilization=await stabilize({kind:c.backend.kind,limits:s,modelBytes:refreshed.estimatedSafetyBudgetBytes??0,cacheBytes:c.backend.optimization?.maxBytes??0,hostLoadingRequiredBytes:hostLoading?.requiredHostBytes??0,sample:memorySample,thermal:sig=>thermal(c,s,{signal:sig}),signal,...s.stabilization,stableMs:effectiveStableMs,maxWaitMs:remainingForWait,
     confirm:async sig=>{
      if(sig.aborted)return {allowed:false,deferable:true,reason:'Stabilization cancelled'};
+     if(dual)await dualNativeRecheck(dualNative.proofs,sig);
      const x=await preflight(c,p.info,config,s,home,{store,now});
      if(x?.hostLoading)hostLoading=x.hostLoading;
      if(x.allowed&&p.sandbox)try{await p.sandbox.verify();}catch{return {allowed:false,deferable:false,reason:'Agent sandbox verification failed'};}
      return x;
     }});
-   if(!stabilization?.allowed){failure=stabilization?.report?.status==='denied'?stabilization.confirmation?.reason??'Final resource preflight denied':'Prelaunch resources did not stabilize: '+(stabilization?.report?.lastReason??'telemetry unavailable');
+   if(!stabilization?.allowed){if(dual)dualWitness.prelaunchRefused('stabilization-denied');failure=stabilization?.report?.status==='denied'?stabilization.confirmation?.reason??'Final resource preflight denied':'Prelaunch resources did not stabilize: '+(stabilization?.report?.lastReason??'telemetry unavailable');
     if(stabilization?.report?.status!=='denied')resourceDeferral={category:hostLoading?.applicable&&(hostLoading.allowed===false||stabilization?.report?.lastReason==='host-loading-headroom')?'prelaunch-host-loading-headroom':'prelaunch-resource-stabilization',reason:stabilization?.report?.lastReason??'telemetry-unavailable',runtimeStarted:false};
     guardStops.push({id,reason:failure,resourceDeferral});return {completed:false};
    }
    p.hardware=stabilization.confirmation?.hardware??p.hardware;
    const fresh=await exactStat(o=>fs.stat(p.info.actual,o));if(!sameMetadata(fresh,p.info))throw Error('Artifact metadata changed after checksum verification');
-   if(signal.aborted)return {completed:false};
+   if(signal.aborted){if(dual)dualWitness.prelaunchRefused('before-load-cancelled');return {completed:false};}
+   if(dual){assertDualHardware(dualAdmission,p.hardware);await recheckDualDispatch(signal);await dualNativeRecheck(dualNative.proofs,signal);if(mode==='agent'&&stableHash(await p.sandbox.verify())!==stableHash(dualAdmission.native.sandbox))throw Error('Dual approved sandbox identity changed');if(now()>=dualAdmission.expiresAt)throw Error('Dual reservation expired before native launch');}
    m=monitor(c,s,signal,thermal);
    const launchConfig={...c.backend.config,contextTokens:s.contextTokens,...(s.fitPolicy==='maximum-capacity'?{gpuLayers:c.backend.kind==='llama.cpp-cpu'?0:10000,microbatchSize:c.backend.config.microbatchSize??512,cacheTypeK:c.backend.config.cacheTypeK??'f16',cacheTypeV:c.backend.config.cacheTypeV??'f16'}:{})};
    // Always full discrete GPU offload for scheduled CUDA; runtime verifies logs and
@@ -385,9 +422,11 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     return {...native,runtimeStatus:status};
    };
    watchdog=memoryWatchdogFactory({kind:c.backend.kind,limits:s,getChild:()=>backend?.child??null,signal:m.signal,sample:guardedSample,intervalMs:memoryIntervalMs,sampleTimeoutMs:memorySampleTimeoutMs,optimization:c.backend.optimization,initialCounters:stabilization.initialCounters});
-   if(!await watchdog.arm()){failure=watchdog.reason()??'Memory guard could not be armed';if(/host swap-out|host available memory|gpu memory|page-out|memory.pressure/i.test(failure))resourceDeferral={category:'prelaunch-resource-stabilization',reason:'counter-or-reserve-changed-before-launch',runtimeStarted:false};return {completed:false}}
-   backend=backendFactory({...c.backend,config:launchConfig,...(mode==='general-intelligence'?{generalIntelligence:true}:{}),...(dory2ArtifactReceipt?{dory2ArtifactReceipt}:{}),strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>watchdog.childStarted(child),modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
+   if(!await watchdog.arm()){if(dual)dualWitness.prelaunchRefused('memory-guard-arm-denied');failure=watchdog.reason()??'Memory guard could not be armed';if(/host swap-out|host available memory|gpu memory|page-out|memory.pressure/i.test(failure))resourceDeferral={category:'prelaunch-resource-stabilization',reason:'counter-or-reserve-changed-before-launch',runtimeStarted:false};return {completed:false}}
+   if(dual){await dualNativeRecheck(dualNative.proofs,watchdog.signal);await assertDualLease(dualAdmission,watchdog.signal);watchdog.signal.throwIfAborted();}
+   backend=backendFactory({...c.backend,config:launchConfig,...(mode==='general-intelligence'?{generalIntelligence:true}:dual?.lane==='agentic'?{dualAgenticReference:true}:{}),...(dory2ArtifactReceipt?{dory2ArtifactReceipt}:{}),strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>{watchdog.childStarted(child);if(dual){dualWitness.childSpawned(child);dualChildSeen=true;}},modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
    stage='load';
+   if(dual)dualWitness.launchEntered(backend);
    const load=await backend.load(backend.model,launchConfig,{signal:watchdog.signal});
    if(!load?.managed)throw Error('Scheduled workflow refuses externally owned runtime');
    engineEvidence=load.engine??null;
@@ -398,7 +437,8 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
 
    if(mode==='general-intelligence'){
     stage='general-direct-closed-book';
-    generalCohort=await collectGeneralCohort({candidate:c,modelProof:generalModelProof,load,backend,hardware:p.hardware,source:generalSourceBefore,signal:watchdog.signal});
+    generalCohort=await generalCohortCollector({candidate:c,modelProof:generalModelProof,load,backend,hardware:p.hardware,source:generalSourceBefore,signal:watchdog.signal});
+    if(dual){const currentSource=await recheckDualDispatch(watchdog.signal);const post=assertDualPostLoadIdentity({store,dispatchId:dual.dispatchId,cohort:generalCohort,sourceProof:currentSource});if(post.batchCaseIds.length*35000+5000>Math.min(maxRunMs-(now()-start),dualAdmission.expiresAt-now()))throw Error('Dual General reserved roster has insufficient remaining guarded time');}
     if(config.generalIntelligence.expectedCohortId!==undefined&&generalCohort.identity!==config.generalIntelligence.expectedCohortId)throw Error('General expected active cohort differs: no inference executed');
     const prior=recoverGeneralCohort({store,cohort:generalCohort});
     if(prior.scorecard.complete){reportIds.push(record('plan',{kind:'general-already-complete',cohortId:generalCohort.identity,scorecard:prior.scorecard}));completed=true;return {completed:true};}
@@ -410,7 +450,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     }});
     if(attempts.length){
       // Confirm actual running engine/library closure still matches before unload.
-      const after=await collectGeneralCohort({candidate:c,modelProof:generalModelProof,load,backend,hardware:p.hardware,source:generalSourceBefore,signal:watchdog.signal});
+      const after=await generalCohortCollector({candidate:c,modelProof:generalModelProof,load,backend,hardware:p.hardware,source:generalSourceBefore,signal:watchdog.signal});
       if(stableHash(after)!==stableHash(generalCohort))throw Error('General runtime identity changed during session');
       generalBatchId=record('plan',{kind:'general-batch',cohort:generalCohort,modelEvidence:generalModelProof.evidence,sourceBefore:generalSourceBefore,attempts,cohortComplete:run.complete,priorCount:prior.observed.length});
       reportIds.push(generalBatchId);
@@ -463,6 +503,15 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     completed=summary.measured===all.length&&all.length===8&&!watchdog.signal.aborted;
     reportIds.push(record('plan',{kind:'scheduled-study',runId,studyIdentity:s.study.identity,workload:s.study.workload,repetitions:s.study.seeds.length,matched:completed,strictSuccessRate:summary.strictSuccessRate,correctTasksPerMinute:summary.correctTasksPerMinute,report:{profileConfig,summary,pairedCases}}));
     return {completed};
+   }
+   if(dual?.lane==='agentic'){
+    stage='dual-agentic-reference';
+    const domainBudget=agenticDomainBudget(),identity=await coverageIdentity({protocol:AGENTIC_PROTOCOL,candidate:c,hardware:p.hardware,launchConfig,load,backend,sandbox:p.sandbox,budget:domainBudget,adapter,home,signal:watchdog.signal});
+    const sourceProof=await recheckDualDispatch(watchdog.signal),post=assertDualPostLoadIdentity({store,dispatchId:dual.dispatchId,cohort:identity,sourceProof});
+    const remaining=Math.floor(Math.min(3600000,maxRunMs-(now()-start)-5000,dualAdmission.expiresAt-now()-5000));if(remaining<post.batchCaseIds.length*30000)throw Error('Dual Agentic reserved roster has insufficient remaining guarded time');
+    const coverage=await runCoverageBatch({identity,store,adapter,sandbox:p.sandbox,batchCap:post.batchCaseIds.length,maxStudyMs:remaining,signal:watchdog.signal,record,suite});
+    if(stableHash(coverage.plannedCaseIds)!==stableHash(post.batchCaseIds))throw Error('Actual dual Agentic batch differs from reserved roster');
+    reportIds.push(record('plan',coverage));completed=!watchdog.signal.aborted;return {completed};
    }
    if(config.coverageOnly===true){
     stage='coverage-only';
@@ -607,6 +656,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
      if(c.backend.optimization&&typeof backend.stats==='function'){const x=await backend.stats();optimizationEvidence={...optimizationEvidence,last:x?.optimization??null};}
      const stopped=await backend.unload();
      cleanup.confirmed=stopped?.ok===true&&!backend.child;
+     if(dual&&dualChildSeen&&cleanup.confirmed)dualWitness.childCleaned();
      if(c.backend.optimization){
       const o=stopped?.optimization;
       optimizationEvidence={...optimizationEvidence,cleanup:o??null};
@@ -659,6 +709,9 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   }
   return {completed:false};
  };
- const result=await runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:false,enabled:true,executor,guard,signal,now});
- return {...result,guardStops,noDownloads:true};
+ const result=await runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:false,enabled:true,executor,guard,signal,now,...(dual?{onLocked:initDual,onPreExecutorCancelled:actualSignal=>{dualWitness?.cancelledBeforeExecutor(actualSignal);},afterLocked:async outcome=>{
+  if(!dualWitness||outcome.results.some(r=>r.status==='completed'))return;
+  try{await assertDualLease(dualAdmission);await dualCurrentSource();const lives=store.listScheduledAutomation(dual.dispatchId);if(lives.length>1)throw Error('Ambiguous dual lifecycle');const receipt=dualWitness.finish({schedulerResult:outcome,lifecycle:lives[0]??null});if(stableHash(redact(receipt))!==stableHash(receipt))throw Error('Dual failure receipt changed by privacy normalization');dualFailureReceiptId=persist(store,'plan',receipt);}catch{/* Unknown or raw observation: retain outstanding exact reservation. */}
+ }}:{})});
+ return {...result,guardStops,noDownloads:true,...(dual?{dualFailureReceiptId}:{})};
 }

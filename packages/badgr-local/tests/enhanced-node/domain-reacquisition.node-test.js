@@ -33,7 +33,7 @@ function fixture(){
   const candidate={sha256:hash,variant,bytes:size,installed:false,eligible:false,reason:'Already tested for this hardware/runtime/benchmark identity',fit:cfg.fit,hostLoading:{allowed:true}};
   candidates.push(candidate);rows.push(life,quick);return {life,quick,candidate,owned:state.owned[hash]};
  };
- const a=add('a',.5),b=add('c',1),store={get:id=>rows.find(r=>r.id===id),list:()=>rows,findCompletedAutomation:key=>rows.find(r=>r.payload.kind==='scheduled-result'&&r.payload.automationIdentity===key)};
+ const a=add('a',.5),b=add('c',1),store={get:id=>rows.find(r=>r.id===id),list:({kind,payloadKind,limit=1000,offset=0}={})=>rows.filter(r=>(!kind||r.kind===kind)&&(!payloadKind||r.payload.kind===payloadKind)).slice(offset,offset+limit),findCompletedAutomation:key=>rows.find(r=>r.payload.kind==='scheduled-result'&&r.payload.automationIdentity===key)};
  return {settings,state,store,candidates,scope,hardware,runtime,sourceProof,configurations:()=>[cfg],managed:path.resolve('/fictional'),freeBytes:8*GIB,pending:new Map(),remainingTransferBytes:8*GIB,remainingMs:1800000,remainingCandidates:1,now,proveAbsent:async({owned})=>({status:'verified-absent',output:owned.file,freeBytes:8*GIB}),rows,a,b,cfg};
 }
 test('default disabled, retained work preferred; best historical measured quality selected only for separately missing domain plan',async()=>{
@@ -80,7 +80,7 @@ test('durable exact intent, transfer bounds, independent fingerprint and termina
 });
 
 test('orphan archive intent blocks ordinary path and every new reacquisition even without state',async()=>{
- const f=fixture(),id='fixture-plan',intent={id:'fixture-intent',payload:{kind:'domain-reacquisition-intent-v1',artifactId:'sha256:'+sha,planId:id}};
+ const f=fixture(),id='fixture-plan',intent={id:'fixture-intent',kind:'plan',payload:{kind:'domain-reacquisition-intent-v1',artifactId:'sha256:'+sha,planId:id}};
  f.rows.push(intent);assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha));assert.equal((await planDomainReacquisition(f)).plan,null);
  f.state.domainReacquisitions[id]={phase:'completed',artifactSha:sha,intentId:'wrong'};assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha));
  f.state.domainReacquisitions[id].intentId=intent.id;assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha)); // a completed string is not finalized evidence
@@ -407,3 +407,10 @@ test('historical unattended projected allowance is checked before absence proof 
  const contract=reacquisitionTransferContract({plan:accepted.plan,entry:prepared.entry,intent:{id:'intent',kind:'plan',payload:prepared.payload},now});
  assert.equal(contract.download.minDiskBytes,2*GIB+headroom);
 });
+
+test('late dual orphan after quarantine retirement intent vetoes exact unlink',{skip:process.platform!=='linux'},()=>retirementFixture(async({f,args,output,bytes})=>{
+ const r=await reviewDomainRetirement(args),add=f.store.add;
+ f.store.add=x=>{add(x);if(x.payload.kind==='domain-quarantine-retirement-intent-v1')add({id:'dual-late',kind:'plan',payload:{kind:'dual-rating-reservation-proof-v1',dispatchId:'d'.repeat(64)}});};
+ await assert.rejects(reviewDomainRetirement({...args,confirmDigest:r.digest}),/Dual rating retention veto/);
+ assert.deepEqual(await fs.readFile(output),bytes);
+}));

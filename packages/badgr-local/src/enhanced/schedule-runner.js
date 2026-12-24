@@ -1,5 +1,5 @@
 // Opt-in, bounded local scheduled execution. SPDX-License-Identifier: Apache-2.0
-import { existsSync, readFileSync, statSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, mkdirSync, openSync, closeSync, readSync, fstatSync, lstatSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { acquireLock, atomicPrivateJson, stableHash } from './store.js';
 
@@ -11,13 +11,21 @@ function validatePlan(plan){
   if(!row||typeof row.id!=='string'||row.id.length<1||row.id.length>1024||typeof row.decision!=='string'||!['skip','review','benchmark-local','defer','download-review'].includes(row.decision))throw Error('Invalid candidate decision');
  }
 }
-function loadState(file){
- if(!existsSync(file))return {schema:1,jobs:{}};
- if(statSync(file).size>4*1024*1024)throw Error('Schedule history too large');
- const data=JSON.parse(readFileSync(file,'utf8'));
+function loadState(file,strict=false){
+ let raw;
+ if(strict){
+  // Exclusive dual dispatch must not interpret an unsafe/symlink history as
+  // missing or allow corrupted profile IDs to evade deterministic replay denial.
+  let fd;try{fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);}catch(e){if(e.code==='ENOENT'&&!existsSync(file)){try{lstatSync(file);}catch(x){if(x.code==='ENOENT')return {schema:1,jobs:{}};} }throw e;}
+  try{const safe=s=>s.isFile()&&!s.isSymbolicLink()&&s.nlink===1&&s.uid===process.getuid()&&(s.mode&0o077)===0&&s.size>0&&s.size<=4*1024*1024;
+   const equal=(a,b)=>['dev','ino','size','mtimeMs','ctimeMs'].every(k=>a[k]===b[k]);const before=fstatSync(fd);if(!safe(before)||!equal(before,lstatSync(file)))throw Error('Unsafe private dual schedule history');const buf=Buffer.alloc(before.size+1);let count=0;while(count<buf.length){const n=readSync(fd,buf,count,buf.length-count,count);if(!n)break;count+=n;}const after=fstatSync(fd),named=lstatSync(file);if(count!==before.size||!safe(after)||!safe(named)||!equal(before,after)||!equal(before,named))throw Error('Dual schedule history changed while reading');raw=buf.subarray(0,count).toString('utf8');
+  }finally{closeSync(fd);}
+ }else{if(!existsSync(file))return {schema:1,jobs:{}};if(statSync(file).size>4*1024*1024)throw Error('Schedule history too large');raw=readFileSync(file,'utf8');}
+ const data=JSON.parse(raw);
  if(data.schema!==1||!data.jobs||typeof data.jobs!=='object'||Array.isArray(data.jobs)||Object.keys(data.jobs).length>MAX_HISTORY)throw Error('Unsupported schedule state');
  for(const [key,row] of Object.entries(data.jobs)){
   if(!/^[a-f0-9]{64}$/.test(key)||!row||!['running','interrupted','completed','failed','cancelled','timed_out'].includes(row.status))throw Error('Invalid schedule state record');
+  if(strict&&(typeof row.profileId!=='string'||row.profileId.length<1||row.profileId.length>256||typeof row.id!=='string'||row.id.length<1||row.id.length>1024))throw Error('Unknown exact dual schedule job identity');
  }
  return data;
 }
@@ -26,7 +34,7 @@ function jobKey(row,profile){return stableHash([row.id,profile])}
  * or runs a command from a plan. Real runs require explicit enabled=true, a trusted executor that
  * honors AbortSignal, and a pre-job safety guard. Jobs persist an idempotency key before dispatch.
  * A failed/interrupted job is never silently replayed under the same profile. */
-export async function runScheduled({plan,profile,home,dryRun=true,enabled=false,executor,guard,limits={},signal,now=Date.now}={}){
+export async function runScheduled({plan,profile,home,dryRun=true,enabled=false,executor,guard,limits={},signal,now=Date.now,onLocked,afterLocked,onPreExecutorCancelled}={}){
  validatePlan(plan);
  if(!profile||typeof profile!=='object'||Array.isArray(profile)||typeof profile.id!=='string'||profile.id.length<1||profile.id.length>256)throw Error('A versioned benchmark profile ID is required');
  const maxCandidates=limit(limits.maxCandidates,3,1,100,'maxCandidates'),maxRuntimeMs=limit(limits.maxRuntimeMs,600000,1000,24*60*60*1000,'maxRuntimeMs'),maxJobMs=limit(limits.maxJobMs,Math.min(120000,maxRuntimeMs),1000,maxRuntimeMs,'maxJobMs');
@@ -47,23 +55,34 @@ export async function runScheduled({plan,profile,home,dryRun=true,enabled=false,
  };
  if(dryRun){derive(loadState(file));return {schema:1,dryRun:true,executed:0,limits:{maxCandidates,maxRuntimeMs,maxJobMs},decisions,permanentScheduleInstalled:false}}
  if(enabled!==true||typeof executor!=='function'||typeof guard!=='function')throw Error('Execution requires explicit enabled=true, a trusted local executor and safety guard');
+ if(profile.id.startsWith('dual-')&&(typeof onLocked!=='function'||typeof afterLocked!=='function'))throw Error('Reserved dual profile requires trusted exact lock and outcome callbacks');
  mkdirSync(home,{recursive:true,mode:0o700});const release=acquireLock(home);
  const results=[],start=now();const deadline=AbortSignal.any([AbortSignal.timeout(maxRuntimeMs),...(signal?[signal]:[])]);
  let stopped=null;
  try{
-  const state=loadState(file);if(Object.keys(state.jobs).length+maxCandidates>MAX_HISTORY)throw Error('Schedule state is full; archive it explicitly before adding jobs');
+  const state=loadState(file,profile.id.startsWith('dual-'));if(Object.keys(state.jobs).length+maxCandidates>MAX_HISTORY)throw Error('Schedule state is full; archive it explicitly before adding jobs');
+  // Trusted local workflow callback only, never derived from plan/config.
+  // Runs while the existing schedule lock is held, before any job mutation.
+  if(onLocked)await onLocked({profile,plan,state:structuredClone(state),signal:deadline});
   let interrupted=0;for(const row of Object.values(state.jobs))if(row.status==='running'){row.status='interrupted';row.finishedAt=new Date(now()).toISOString();interrupted++}
   if(interrupted)atomicPrivateJson(file,state);
   derive(state);
   for(const decision of decisions.filter(d=>d.action==='benchmark-local')){
-   if(deadline.aborted||now()-start>=maxRuntimeMs){stopped='runtime budget or cancellation';break}
+   // Code-owned exclusive dual workflow reserves its deterministic job before
+   // any guard callback. A crash/unknown receipt cannot replay this dispatch.
+   // Ordinary scheduling retains the existing post-guard reservation behavior.
+   const early=typeof onLocked==='function'&&typeof afterLocked==='function';
+   let entry=early?{id:decision.id,profileId:profile.id,status:'running',phase:'preflight',startedAt:new Date(now()).toISOString()}:null;
+   if(entry){state.jobs[decision.key]=entry;atomicPrivateJson(file,state);}
+   const finishEarly=status=>{if(entry){entry.status=status;entry.resultId=null;entry.finishedAt=new Date(now()).toISOString();atomicPrivateJson(file,state);}};
+   if(deadline.aborted||now()-start>=maxRuntimeMs){stopped='runtime budget or cancellation';finishEarly(signal?.aborted?'cancelled':'timed_out');if(deadline.aborted&&onPreExecutorCancelled)await onPreExecutorCancelled(deadline);break}
    const preflight=await guard({id:decision.id,profile,signal:deadline});
-   if(preflight?.allowed!==true){stopped='safety guard denied or unavailable';break}
-   if(deadline.aborted){stopped='runtime budget or cancellation';break}
+   if(preflight?.allowed!==true){stopped='safety guard denied or unavailable';finishEarly('failed');break}
+   if(deadline.aborted){stopped='runtime budget or cancellation';finishEarly(signal?.aborted?'cancelled':'timed_out');if(onPreExecutorCancelled)await onPreExecutorCancelled(deadline);break}
    const remaining=Math.min(maxJobMs,maxRuntimeMs-(now()-start));
-   if(remaining<1){stopped='runtime budget';break}
+   if(remaining<1){stopped='runtime budget';finishEarly('timed_out');break}
    const jobSignal=AbortSignal.any([deadline,AbortSignal.timeout(remaining)]);
-   const entry={id:decision.id,profileId:profile.id,status:'running',startedAt:new Date(now()).toISOString()};
+   if(!entry)entry={id:decision.id,profileId:profile.id,status:'running',startedAt:new Date(now()).toISOString()};else entry.phase='executor';
    state.jobs[decision.key]=entry;atomicPrivateJson(file,state);
    try{
     // Controlled callback selected by local application only. No external commands from plan.
@@ -74,6 +93,9 @@ export async function runScheduled({plan,profile,home,dryRun=true,enabled=false,
    entry.finishedAt=new Date(now()).toISOString();atomicPrivateJson(file,state);results.push({...entry,key:decision.key});
    if(jobSignal.aborted){stopped='runtime budget or cancellation';break}
   }
-  return {schema:1,dryRun:false,executed:results.length,stopped,decisions,results,interrupted,limits:{maxCandidates,maxRuntimeMs,maxJobMs},permanentScheduleInstalled:false};
+  const result={schema:1,dryRun:false,executed:results.length,stopped,decisions,results,interrupted,limits:{maxCandidates,maxRuntimeMs,maxJobMs},permanentScheduleInstalled:false};
+  // A code-owned outcome witness can archive under the same lock. It cannot
+  // modify the returned scheduler result or authorize another execution.
+  if(afterLocked)await afterLocked(structuredClone(result));return result;
  } finally {release()}
 }

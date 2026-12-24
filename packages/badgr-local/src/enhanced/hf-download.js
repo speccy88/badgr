@@ -20,7 +20,7 @@ async function inspect(file,size,signal){
 /** Download one explicitly selected immutable public GGUF within operator caps. No repository code,
  * Python files, split shards, auxiliary weights, network credentials or overwrites. Dry-run creates nothing.
  * A missing publisher SHA must be separately opted into; computed SHA is never called source verification. */
-export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,destinationRoot,maxDownloadBytes,maxTransferBytes=maxDownloadBytes,minDiskBytes=2*GIB,allowMissingChecksum=false,enabled=false,dryRun=true,timeoutMs=1800000,resume=false,fetchImpl=fetch,signal}={}){
+export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,destinationRoot,maxDownloadBytes,maxTransferBytes=maxDownloadBytes,minDiskBytes=2*GIB,allowMissingChecksum=false,enabled=false,dryRun=true,timeoutMs=1800000,resume=false,fetchImpl=fetch,signal,assertManagedMutation}={}){
  if(typeof repo!=='string'||repo.length>200||!REPO.test(repo)||repo.includes('..')||typeof revision!=='string'||!REV.test(revision))throw Error('Immutable HF repository and revision required');
  if(typeof filename!=='string'||filename.length>1000||!filename.split('/').every(s=>s&&s!=='.'&&s!=='..'&&/^[A-Za-z0-9_. -]+$/.test(s))||!filename.endsWith('.gguf')||/-\d{5}-of-\d{5}\.gguf$/i.test(filename))throw Error('Select exactly one ordinary single-file GGUF');
  bounded(sizeBytes,4,512*GIB,'expected file size');bounded(maxDownloadBytes,0,512*GIB,'download byte limit');bounded(maxTransferBytes,0,maxDownloadBytes,'transfer byte limit');bounded(minDiskBytes,0,1024*GIB,'disk reserve');bounded(timeoutMs,1000,6*3600000,'timeout');
@@ -37,6 +37,8 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
  const plan={repo,revision:revision.toLowerCase(),filename,sizeBytes,expectedSha256:sha256?.toLowerCase()??null,output,availableBytes:available,maxDownloadBytes,maxTransferBytes,minDiskBytes,dryRun:true,requiredBytes:sizeBytes+minDiskBytes,resume};
  if(dryRun)return plan;
  if(enabled!==true)throw Error('Actual download requires explicit enabled=true');
+ if(assertManagedMutation!==undefined&&typeof assertManagedMutation!=='function')throw Error('Invalid internal managed acquisition guard');
+ assertManagedMutation?.();
  const deadline=AbortSignal.any([AbortSignal.timeout(timeoutMs),...(signal?[signal]:[])]);
  if(deadline.aborted)throw Error('Download cancelled');
  // Check existing directory chain without following any symlink outside the chosen root.
@@ -96,7 +98,7 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
    for(let i=0;i<6;i++){
     if(!trusted(url))throw invalid('Untrusted artifact redirect');
     if(deadline.aborted)throw cancelled();
-    response=await fetchImpl(url.href,{redirect:'manual',headers,signal:deadline});
+    assertManagedMutation?.();response=await fetchImpl(url.href,{redirect:'manual',headers,signal:deadline});
     if(response.status>=300&&response.status<400){
      const location=response.headers.get('location');await response.body?.cancel().catch(()=>{});
      if(!location)throw invalid('Missing artifact redirect');url=new URL(location,url);response=null;continue;
@@ -140,7 +142,7 @@ export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,de
   await fd.close();fd=null;
   if(deadline.aborted)throw cancelled();
   // Atomic link never overwrites output. Only a verified complete artifact is exposed.
-  await fs.link(stage,output);
+  assertManagedMutation?.();await fs.link(stage,output);
   return {...plan,dryRun:false,downloadedBytes:received,resumedBytes,reused:false,calculatedSha256:calculated,sourceChecksumVerified:Boolean(sha256)};
  }catch(e){
   const transient=!e.invalidArtifact&&(deadline.aborted||e.retryable||['ENOSPC','EDQUOT'].includes(e.code)||e instanceof TypeError||['AbortError','TimeoutError'].includes(e.name));

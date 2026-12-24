@@ -189,7 +189,8 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   }
   case 'download-model':{
     const {downloadHfGguf}=await import('./hf-download.js');
-    const r=await downloadHfGguf({...c,dryRun:o['dry-run']===true,signal:abort.signal});
+    const {withManagedDownloadVeto}=await import('./dual-rating-retention.js');
+    const r=await withManagedDownloadVeto({home:dir,store,destinationRoot:c.destinationRoot,artifactSha:typeof c.sha256==='string'?c.sha256.toLowerCase():c.sha256,dryRun:o['dry-run']===true,run:gate=>downloadHfGguf({...c,dryRun:o['dry-run']===true,signal:abort.signal,assertManagedMutation:gate})});
     if(o['dry-run'])print(r);else persist('plan',{kind:'verified-download',...r});break;
   }
   case 'estimate':{

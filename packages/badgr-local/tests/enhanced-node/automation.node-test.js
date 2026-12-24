@@ -431,7 +431,7 @@ test('rotated remote catalog incomplete GGUF shape recovers from exact partial h
  const next=await runAutomation({home,store,deps,now,force:true});assert.equal(next.status,'completed');assert.equal(next.results[0].id,'a');assert.equal(next.results[0].configuration.id,'batch-256-128');assert.equal(next.results[0].ownedHeader.publisherShaVerified,true);assert.equal(counters().executions,2);assert.equal(requests,2);assert.equal(next.retentionActions[0].status,'deleted');assert.equal(getAutomationStatus({home,store}).ownedArtifacts,0);
 }));
 
-async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-after-test',lateHistoricalIntent=false,lowRescan=false,lateCoverageHold=false}={}){
+async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-after-test',lateHistoricalIntent=false,lowRescan=false,lateCoverageHold=false,lateDual=false}={}){
  return exchange(async(home,store)=>{
   configureAutomation({home,updates:{enabled:true,allowDownloads:true,researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:2,intervalHours:.01,retention}});
   const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]),execute=deps.execute;
@@ -452,6 +452,7 @@ async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-aft
   if(retention==='delete-after-test')assert.equal(pending.retentionActions[0].reason,'pending-retry-or-deferral');
   t.value+=3600000;
   let lateInserted=false;
+  if(lateDual){const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind==='owned-retention-decision'&&!lateInserted){lateInserted=true;assert(fs.existsSync(join(home,'run.lock'))&&fs.existsSync(join(home,'schedule','run.lock')));add(envelope('plan',{kind:'dual-rating-reservation-proof-v1',dispatchId:'d'.repeat(64)}));}return ok;};}
   if(lateHistoricalIntent){
    const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind==='owned-retention-decision'&&!lateInserted){lateInserted=true;add(envelope('plan',{kind:'domain-reacquisition-intent-v1',planId:'orphan',artifactId:'sha256:'+hash(buffers.a)}));}return ok;};
   }
@@ -472,6 +473,7 @@ async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-aft
   }
   const done=await runAutomation({home,store,deps,now,force:true});
   assert.equal(runs,2);assert.equal(requests,1);
+  if(lateDual){assert(lateInserted);assert(fs.existsSync(output));assert.equal(done.retentionActions[0].status,'retained');return;}
   if(lateCoverageHold){assert(lateInserted);assert(fs.existsSync(output));assert.equal(done.retentionActions[0].reason,'bounded-exact-partial-domain-completion-hold');assert.equal(done.coverageCompletion.status,'retained-ambiguous-or-unpublished-hold');return;}
   if(lateHistoricalIntent){assert(lateInserted);assert.ok(fs.existsSync(output));assert.equal(done.retentionActions[0].reason,'historical-domain-intent-unresolved');return;}
   if(cleanupConfirmed&&retention==='delete-after-test'){
@@ -785,7 +787,7 @@ test('CLI selects practical v2 with a balanced cap and keeps ordinary v1 unchang
  assert.equal(await enhancedCli(['automation-config','--home',home,'--promotion-protocol','badgr.synthetic.v1','--promotion-cases','8'],io),0,err);assert.equal(output.promotionProtocol,'badgr.synthetic.v1');
 }));
 
-async function cachePressureFixture({lateHistoricalIntent=false,lowRescan=false,lateCoverageHold=false}={}){return exchange(async(home,store)=>{
+async function cachePressureFixture({lateHistoricalIntent=false,lowRescan=false,lateCoverageHold=false,lateDual=false}={}){return exchange(async(home,store)=>{
  const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b},u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b};
  const str=x=>{const b=Buffer.from(x);return Buffer.concat([u64(b.length),b]);};
  const fields=[['general.architecture','eagle3'],['eagle3.block_count',4],['eagle3.embedding_length',256],['eagle3.attention.head_count',4],['eagle3.attention.head_count_kv',2],['eagle3.attention.key_length',64],['eagle3.attention.value_length',64],['eagle3.context_length',8192],['eagle3.vocab_size',256]];
@@ -856,6 +858,7 @@ async function cachePressureFixture({lateHistoricalIntent=false,lowRescan=false,
  // case. Production never clears it automatically.
  state=JSON.parse(fs.readFileSync(stateFile));delete state.owned[sha].cacheEviction;writeFileSync(stateFile,JSON.stringify(state));
  let lateInserted=false;
+ if(lateDual){const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind==='owned-cache-eviction-intent'&&!lateInserted){lateInserted=true;assert(fs.existsSync(join(home,'run.lock'))&&fs.existsSync(join(home,'schedule','run.lock')));add(envelope('plan',{kind:'dual-rating-reservation-proof-v1',dispatchId:'d'.repeat(64)}));}return ok;};}
  if(lateHistoricalIntent){
   const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind==='owned-cache-eviction-intent'&&!lateInserted){lateInserted=true;add(envelope('plan',{kind:'domain-reacquisition-intent-v1',planId:'orphan',artifactId:'sha256:'+sha}));}return ok;};
  }
@@ -864,6 +867,7 @@ async function cachePressureFixture({lateHistoricalIntent=false,lowRescan=false,
   const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind==='owned-cache-eviction-intent'&&!lateInserted){lateInserted=true;const now=Date.now();add(envelope('plan',holdOpenPayload({artifactSha:sha,cohortId:'c'.repeat(64),baselineKey:'e'.repeat(64),manifest:{fixtureProtocol:'domain-scorecard-v1'},expires:now+3600000,known:9,expected:27,quality:{quickStrict:0,quickCorrectPerMinute:0}},{scope:'d'.repeat(64),sourceDigest:'f'.repeat(64),now,studyPolicy:'all-completed'})));}return ok;};
  }
  const completed=await runAutomation({home,store,deps,force:true});
+ if(lateDual){assert(lateInserted);assert(fs.existsSync(plan.output));assert.equal(counters().downloads,0);assert.equal(completed.cacheEvictionActions[0].status,'retained-or-uncertain');return;}
  if(lateCoverageHold){assert(lateInserted);assert(fs.existsSync(plan.output));assert.equal(counters().downloads,0);assert.equal(completed.cacheEvictionActions[0].status,'retained-or-uncertain');assert.equal(completed.coverageCompletion.status,'retained-ambiguous-or-unpublished-hold');return;}
  if(lateHistoricalIntent){assert(lateInserted);assert.ok(fs.existsSync(plan.output));assert.equal(counters().downloads,0);assert.equal(completed.cacheEvictionActions[0].status,'retained-or-uncertain');return;}
  assert.equal(fs.existsSync(plan.output),false,JSON.stringify(completed.cacheEvictionActions));
@@ -1025,7 +1029,7 @@ test('verified no-child prelaunch deferral rotates retained artifact behind a ne
  const last=await runAutomation({home,store,deps,now,force:true});assert.equal(last.status,'completed',why(last));assert.deepEqual(calls,['a','b','a']);assert.equal(transfers,2);assert.equal(counters().executions,2);
 }));
 
-async function historicalReacquisitionFixture({interrupt=false,cleanup=false,guardFail=false,starvation=false,ineligible=false,cancel=false,balanced=false}={}){return exchange(async(home,store)=>{
+async function historicalReacquisitionFixture({interrupt=false,cleanup=false,guardFail=false,starvation=false,ineligible=false,cancel=false,balanced=false,lateDualTransfer=false,lateDualRetention=false}={}){return exchange(async(home,store)=>{
  const {coverageManifest,runCoverageBatch,hardwareProfile}=await import('../../src/enhanced/coverage-resume.js'),{finalizeCoverageBatch}=await import('../../src/enhanced/coverage-finalization.js'),{loadDomainBackfillReservation,verifyDomainBackfillLink}=await import('../../src/enhanced/domain-backfill.js'),{stableHash}=await import('../../src/enhanced/store.js');
  const X='a'.repeat(64),rev='a'.repeat(40),runtime='llama.cpp-cpu',hardware={...hw,source:'detected',release:'fixture',cpu:{...hw.cpu,logicalCores:4},memory:{...hw.memory,unified:false}};
  const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:X,gitBlob:rev}],sourceProof={protocol:'verified-git-closure-v1',commit:rev,files,closureDigest:stableHash(files)};
@@ -1065,8 +1069,10 @@ async function historicalReacquisitionFixture({interrupt=false,cleanup=false,gua
  assert.equal(old.owned[hash(bytes)].deletedAt!==undefined,true);
  configureAutomation({home,updates:{retention:cleanup?'delete-after-test':'keep-all',domainStudy:true,domainStudyPolicy:'all-completed',domainResume:true,domainBackfill:true,domainBackfillReacquire:true,domainCases:9,domainMinutes:15}});
  if(starvation||ineligible||cancel)variants=[variant,model('b',buffers.b)];
+ if(lateDualTransfer||lateDualRetention){const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind===(lateDualTransfer?'domain-reacquisition-intent-v1':'domain-reacquisition-retention-intent')){assert(fs.existsSync(join(home,'run.lock'))&&fs.existsSync(join(home,'schedule','run.lock')));add(envelope('plan',{kind:'dual-rating-reservation-proof-v1',dispatchId:'d'.repeat(64)}));}return ok;};}
  const second=await runAutomation({home,store,deps,force:true,...(cancel?{signal:cancellation.signal}:{})});
  const state=JSON.parse(fs.readFileSync(join(home,'automation-state.json'),'utf8'));
+ if(lateDualTransfer||lateDualRetention){assert.equal(second.domainReacquisition.status,'unresolved');assert.equal(transfers,lateDualTransfer?1:2);assert.equal(domain,lateDualTransfer?0:1);assert.equal(fs.existsSync(output),lateDualRetention);return;}
  if(ineligible){assert.equal(second.historicalDomainCadence.decision,'ordinary-fallback');assert.equal(second.results[0].id,'b');assert.equal(transfers,2);assert.equal(ordinary,2);assert.equal(domain,0);assert.equal(Object.keys(state.domainReacquisitions??{}).length,0);return;}
  assert.equal(stableHash(state.attempts),oldAttempts);assert.equal(transfers,2,JSON.stringify(second.domainReacquisition));assert.equal(ordinary,1);
  if(interrupt||guardFail||cancel){assert.equal(second.domainReacquisition.status,'unresolved');assert.equal(domain,guardFail?1:0);if(guardFail)assert.equal(fs.existsSync(output),true);assert.equal(Object.values(state.domainReacquisitions)[0].phase,'unresolved');}
@@ -1285,4 +1291,44 @@ test('projected allowance can reject a full-sized transfer while current free di
  const a=model('a',buffers.a),size=512*2**20,variant={...a,weightBytes:size,files:[{...a.files[0],sizeBytes:size}]};
  const {deps,counters}=fixtureDeps(store,[variant]);const t=Date.now();deps.diskFree=async()=>2*2**30+size+63*2**20;
  const r=await runAutomation({home,store,deps,now:()=>t});assert.equal(r.catalogReuse.lowDiskDiscovery,false);assert.equal(r.diskBlocked.kind,'operational-transfer-headroom-no-work');assert.equal(r.diskBlocked.maximumProjectedUnreservedBytes,63*2**20);assert.equal(Date.parse(r.nextDueAt)-t,30*60000);assert.equal(counters().downloads,0);assert.equal(counters().executions,0);assert.equal(r.cacheEvictionActions.length,0);assert.equal(store.get(r.archiveId).payload.measured,false);
+}));
+
+test('late dual orphan after terminal research intent retains fixture',()=>terminalGroupFixture({lateDual:true}));
+test('late dual orphan after cache pressure intent retains fixture',{skip:process.platform==='win32'},()=>cachePressureFixture({lateDual:true}));
+test('late dual orphan after historical transfer intent prevents network transfer',{skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({lateDualTransfer:true}));
+test('late dual orphan after historical cleanup intent retains acquired fixture',{skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({cleanup:true,lateDualRetention:true}));
+test('ordinary acquisition and immediate retention take both locks; late dual orphan prevents deletion',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test'}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]),download=deps.download,execute=deps.execute;
+ deps.download=async o=>{assert(fs.existsSync(join(home,'run.lock'))&&fs.existsSync(join(home,'schedule','run.lock')));return download(o);};
+ deps.execute=async o=>{assert(!fs.existsSync(join(home,'schedule','run.lock')));const ret=await execute(o);store.add(envelope('plan',{kind:'dual-rating-reservation-proof-v1',dispatchId:'d'.repeat(64)}));return ret;};
+ deps.deleteOwned=async()=>{assert.fail('must never unlink while orphan dual receipt exists');};
+ await runAutomation({home,store,deps});assert.equal(counters().executions,1);assert(fs.existsSync(join(home,'managed-models','a.gguf')));assert(!fs.existsSync(join(home,'schedule','run.lock')));
+}));
+test('ordinary immediate retention defers rather than bypassing busy scheduler lock',()=>exchange(async(home,store)=>{
+ const {acquireLock}=await import('../../src/enhanced/store.js');configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test'}});
+ const {deps}=fixtureDeps(store,[model('a',buffers.a)]),execute=deps.execute;let release;
+ deps.execute=async o=>{const ret=await execute(o);release=acquireLock(join(home,'schedule'));return ret;};
+ deps.deleteOwned=async()=>{assert.fail('must never unlink while scheduler lock exists');};
+ try{await runAutomation({home,store,deps});assert(fs.existsSync(join(home,'managed-models','a.gguf')));}finally{release?.();}
+}));
+test('orphan pre-existing dual receipt blocks ordinary acquisition without transfer',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test'}});
+ store.add(envelope('plan',{kind:'dual-rating-reservation-proof-v1',dispatchId:'d'.repeat(64)}));
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ await runAutomation({home,store,deps});assert.equal(counters().downloads,0);assert.equal(counters().executions,0);
+}));
+test('late orphan during actual immediate owned-file identity check vetoes unlink under both locks',t=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test'}});
+ const {deps}=fixtureDeps(store,[model('a',buffers.a)]),execute=deps.execute,output=join(home,'managed-models','a.gguf');
+ let armed=false,inserted=false;const native=fs.promises.lstat;
+ const mock=t.mock.method(fs.promises,'lstat',async(file,...options)=>{
+  const value=await native(file,...options);
+  if(armed&&!inserted&&file===output&&fs.existsSync(join(home,'schedule','run.lock'))){
+   inserted=true;assert(fs.existsSync(join(home,'run.lock')));store.add(envelope('plan',{kind:'dual-rating-reservation-proof-v1',dispatchId:'d'.repeat(64)}));
+  }
+  return value;
+ });
+ deps.execute=async o=>{const ret=await execute(o);armed=true;return ret;};
+ try{await runAutomation({home,store,deps});assert(inserted);assert.deepEqual(fs.readFileSync(output),buffers.a);}finally{mock.mock.restore();}
 }));

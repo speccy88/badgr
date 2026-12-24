@@ -193,3 +193,9 @@ test('unknown generic aliases or modified exact legacy source and independent gu
   f=>f.batch.payload.manifest.launchConfig.gpuLayers=0,
  ]){const f=historicalAdapterFixture();mutate(f);assert.throws(f.verify);}
 });
+
+test('late dual orphan after failed-cohort retirement intent vetoes exact unlink',{skip:process.platform!=='linux'},()=>diskFixture(async({f,args,output,bytes})=>{
+ const r=await reviewFailedCohortRetirement(args),add=f.store.add;f.store.add=x=>{add(x);if(x.payload.kind===FAILED_INTENT)add({id:'dual-late',kind:'plan',payload:{kind:'dual-rating-reservation-proof-v1',dispatchId:'d'.repeat(64)}});};
+ await assert.rejects(reviewFailedCohortRetirement({...args,confirmDigest:r.digest}),/Dual rating retention veto/);
+ assert.deepEqual(await fs.readFile(output),bytes);
+}));

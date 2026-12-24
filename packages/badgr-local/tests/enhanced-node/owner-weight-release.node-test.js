@@ -110,3 +110,11 @@ run('unmocked native owner release records positive statfs delta or exact unreso
   else{assert.equal(state.owned[sha].deletedAt,undefined);assert(blocks.unsettled);assert.equal(f.store.list({kind:'plan',payloadKind:OWNER_RELEASE_DONE,limit:10}).length,0);t.diagnostic('Native global delta not confirmed; unresolved intent preserved');}
  }finally{await cleanup(f);}
 });
+
+run('late dual orphan after explicit owner release intent vetoes anchored unlink',async()=>{
+ const f=await fixture();try{
+ const r=await reviewOwnerWeightRelease(f.args),add=f.store.add.bind(f.store);f.store.add=x=>{const ok=add(x);if(x.payload.kind===OWNER_RELEASE_INTENT)add(envelope('plan',{kind:'dual-rating-reservation-proof-v1',dispatchId:'d'.repeat(64)}));return ok;};
+ await assert.rejects(reviewOwnerWeightRelease({...f.args,confirmDigest:r.digest}),/Dual rating retention veto/);
+ assert.equal((await fs.stat(f.file)).size,size);
+ }finally{await cleanup(f);}
+});
