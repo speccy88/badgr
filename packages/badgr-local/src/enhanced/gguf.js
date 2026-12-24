@@ -56,7 +56,7 @@ export function parseGgufBuffer(b,{maxEntries=100000}={}){
     const kv=Object.create(null);let complete=true,warning=null;
     for(let i=0;i<count;i++){
       try{const key=str(),type=u32();
-        const keep=/^general\.|^split\.|^tokenizer\.chat_template$|\.(block_count|embedding_length|context_length|expert_count|expert_used_count|vocab_size|attention\.(head_count(_kv)?|key_length|value_length|sliding_window(_pattern)?|key_length_swa|value_length_swa)|ssm\..*)$/.test(key);
+        const keep=/^general\.|^split\.|^tokenizer\.chat_template$|\.(block_count|embedding_length|context_length|expert_count|expert_used_count|vocab_size|attention\.(head_count(_kv)?|key_length|value_length|sliding_window(_pattern)?|key_length_swa|value_length_swa)|shortconv\.l_cache|ssm\..*)$/.test(key);
         // Record tokenizer vocabulary cardinality without retaining token strings.
         // A bounded peek is safe: val() still validates/skips the array itself.
         if(key==='tokenizer.ggml.tokens'&&type===9&&p+12<=b.length){
@@ -72,6 +72,7 @@ export function parseGgufBuffer(b,{maxEntries=100000}={}){
 export function fromGguf(metadata) {
   const kv=metadata?.kv??{}, architecture=kv['general.architecture']??null;
   const p=k=>kv[architecture+'.'+k]??null;
+  const lfm3=architecture==='lfm3',heads=p('attention.head_count_kv'),swa=p('attention.sliding_window_pattern'),layerTypes=lfm3&&Array.isArray(heads)&&Array.isArray(swa)&&heads.length===p('block_count')&&swa.length===heads.length?heads.map((h,i)=>h===0?'recurrent':swa[i]===true||swa[i]===1?'sliding':'full'):null;
   return { architecture, layers:p('block_count'), hiddenSize:p('embedding_length'),
     attentionHeads:p('attention.head_count'), kvHeads:p('attention.head_count_kv'),
     keyHeadDim:p('attention.key_length'), valueHeadDim:p('attention.value_length'),
@@ -79,26 +80,27 @@ export function fromGguf(metadata) {
     contextLength:p('context_length'),vocabSize:p('vocab_size')??kv['tokenizer.ggml.tokens.count']??null, slidingWindow:p('attention.sliding_window'), slidingWindowPattern:p('attention.sliding_window_pattern'),
     experts:p('expert_count'), activeExperts:p('expert_used_count'),
     chatTemplate:typeof kv['tokenizer.chat_template']==='string'?'declared':null,
-    recurrentStateBytes:null, metadataSource:'gguf-header', metadataComplete:metadata?.complete===true };
+    ...(lfm3?{shortconvCacheLength:p('shortconv.l_cache'),layerTypes}:{}), recurrentStateBytes:null, metadataSource:'gguf-header', metadataComplete:metadata?.complete===true };
 }
 
 /** Transformer / MLX config metadata. Treat layer-type metadata as authoritative only if it explicitly names full/SWA. */
 export function fromConfig(raw={}) {
   const c=raw.text_config??raw;
   const headDim=c.head_dim??(c.hidden_size&&c.num_attention_heads&&c.hidden_size%c.num_attention_heads===0?c.hidden_size/c.num_attention_heads:null);
-  const types=Array.isArray(c.layer_types)?c.layer_types.map(t=>/^full_attention$/.test(t)?'full':/^sliding_attention$/.test(t)?'sliding':/^attention$/.test(t)?'full':'unknown'):null;
+  const lfm3=(c.model_type??raw.model_type)==='lfm3';
+  const types=Array.isArray(c.layer_types)?c.layer_types.map(t=>lfm3&&t==='conv'?'recurrent':/^full_attention$/.test(t)?'full':/^sliding_attention$/.test(t)?'sliding':/^attention$/.test(t)?'full':'unknown'):null;
   const gemma4=/^gemma4(?:_text)?$/.test(c.model_type??raw.model_type??'');
   // Gemma4 converter writes global_head_dim into attention.key/value_length
   // and head_dim into attention.key/value_length_swa. Unknown global dims
   // are not fabricated from the SWA dimension.
   const globalDim=gemma4?c.global_head_dim??null:null;
-  const heads=gemma4&&Number.isInteger(c.num_global_key_value_heads)&&Number.isInteger(c.num_key_value_heads)&&types?.length===c.num_hidden_layers&&types.every(t=>t==='full'||t==='sliding')
+  const heads=lfm3&&types?.length===c.num_hidden_layers&&types.every(t=>['recurrent','full','sliding'].includes(t))?types.map(t=>t==='recurrent'?0:c.num_key_value_heads):gemma4&&Number.isInteger(c.num_global_key_value_heads)&&Number.isInteger(c.num_key_value_heads)&&types?.length===c.num_hidden_layers&&types.every(t=>t==='full'||t==='sliding')
     ? types.map(t=>t==='sliding'?c.num_key_value_heads:c.num_global_key_value_heads):c.num_key_value_heads??null;
   return {architecture:c.model_type??raw.model_type??null,layers:c.num_hidden_layers??null,hiddenSize:c.hidden_size??null,
     attentionHeads:c.num_attention_heads??null,kvHeads:heads,
     keyHeadDim:gemma4?globalDim:c.qk_head_dim??headDim,valueHeadDim:gemma4?globalDim:c.v_head_dim??headDim,
     ...(gemma4?{keyHeadDimSwa:headDim,valueHeadDimSwa:headDim,headDimensionSemantics:'global-and-swa-v1'}:{}),
-    contextLength:c.max_position_embeddings??null,vocabSize:c.vocab_size??null, slidingWindow:c.sliding_window??null, layerTypes:types,
+    ...(lfm3?{shortconvCacheLength:c.conv_L_cache??null,slidingWindowPattern:types?.map(t=>t==='sliding')??null}:{}),contextLength:c.max_position_embeddings??null,vocabSize:c.vocab_size??null, slidingWindow:c.sliding_window??null, layerTypes:types,
     experts:c.num_local_experts??c.num_experts??c.n_routed_experts??null,activeExperts:c.num_experts_per_tok??null,
     quantization:raw.quantization??raw.quantization_config??null,metadataSource:'model-config'};
 }
