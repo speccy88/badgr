@@ -2,10 +2,26 @@
 // A retained quarantine is not a successful measurement, a retry authority,
 // or a deletion authority. It may release only the unrelated acquisition gate.
 import {stableHash} from './store.js';
+import {guardedDomainBaseline} from './domain-backfill.js';
+import {hardwareProfile} from './coverage-resume.js';
 const HEX=/^[a-f0-9]{64}$/;
 const eq=(a,b)=>stableHash(a??null)===stableHash(b??null);
 const requireEvidence=(ok,message)=>{if(!ok)throw Error(message);};
 const artifact=sha=>'sha256:'+sha;
+// Exact independently reproduced clean Git source proof for commit
+// 910345baface60f6164bd2f5cc3818a1655c0d80. That source constructed
+// native managed llama.cpp variants with generic transport adapter.kind.
+// Do not whitelist the generic failure on any other runner closure.
+const LEGACY_ADAPTER_SOURCE='1d7cb2d3de571563ebd3504a75881aa6673490031aa64baf2909d9bf5afd18a5';
+function knownPremeasurementReason({store,link,lifecycle,sha}){
+ if(lifecycle.failure==='Unverified runtime file')return {reason:'known-premeasurement-runtime-fingerprint-failure'};
+ if(lifecycle.failure!=='Backfill historical configuration mismatch'||link.kind!=='retained-domain-backfill-v1'||link.newRunnerSourceDigest!==LEGACY_ADAPTER_SOURCE)throw Error('Not the exact known pre-measurement proof failure');
+ const {life,quick,execution:m}=guardedDomainBaseline(store,link.baselineLifecycleId);
+ if(link.baselineLifecycleDigest!==stableHash(life)||link.baselineQuickDigest!==stableHash(quick)||m.artifactSha256!==sha||m.adapter.kind!=='llama.cpp-cuda'||m.engine.version!==lifecycle.engineEvidence?.version||!eq(m.hardware,hardwareProfile(lifecycle.hardware,m.adapter.kind))||life.payload.memorySafety.ceilingBytes!==lifecycle.memorySafety.ceilingBytes)throw Error('Legacy native adapter mismatch provenance unavailable');
+ // The discarded failed manifest prevents reconstructing the exact field
+ // list. This is a known source-level proof fault, NOT a measured result.
+ return {reason:'known-legacy-native-adapter-proof-failure',legacyRunnerSourceDigest:LEGACY_ADAPTER_SOURCE,baselineLifecycleDigest:stableHash(life),baselineQuickDigest:stableHash(quick)};
+}
 const noActive=s=>!Object.values(s.attempts??{}).some(a=>['running','acquiring'].includes(a.status))
  &&!Object.values(s.coverageReuse??{}).some(a=>a.pending||a.status==='unknown-cleanup')
  &&!Object.values(s.practicalFollowups??{}).some(a=>['reserved','unknown-cleanup'].includes(a.status))
@@ -25,8 +41,9 @@ export function quarantineEvidence({state,store,planId,lifecycleId,cycleId,settl
  const b=reservation?.backfill;
  requireEvidence(reservation?.pending===null&&reservation.artifactSha===sha&&reservation.calls===1&&reservation.lifecycleId===lifecycleId&&reservation.backfillProtocol===entry.fixtureProtocol&&b?.artifactOrigin==='reacquired-exact-publisher'&&b.reacquisitionIntentId===intent.id&&b.reacquisitionIntentDigest===stableHash(intent)&&b.reacquisitionVerifiedId===verified.id&&b.reacquisitionVerifiedDigest===stableHash(verified)&&b.baselineLifecycleId===i.baselineLifecycleId&&b.revision===descriptor.revision,'Exact coverage reservation linkage missing');
  const key=stableHash({protocol:'coverage-reuse-job-v1',cohort:planId,call:1}),life=store.get(lifecycleId),l=life?.payload,g=l?.memorySafety;
- requireEvidence(life?.kind==='plan'&&l?.kind==='scheduled-result'&&l.scheduled===true&&l.benchmarkMode==='agent'&&l.automationIdentity===key&&l.artifactId===artifact(sha)&&l.stage==='coverage-only'&&l.completed===false&&l.failure==='Unverified runtime file'&&Array.isArray(l.reportIds)&&l.reportIds.length===0&&l.resourceDeferral===null,'Not the exact known pre-measurement fingerprint failure');
+ requireEvidence(life?.kind==='plan'&&l?.kind==='scheduled-result'&&l.scheduled===true&&l.benchmarkMode==='agent'&&l.automationIdentity===key&&l.artifactId===artifact(sha)&&l.stage==='coverage-only'&&l.completed===false&&Array.isArray(l.reportIds)&&l.reportIds.length===0&&l.resourceDeferral===null,'Not an exact known pre-measurement proof failure');
  requireEvidence(g?.kind==='llama.cpp-cuda'&&g.breach===null&&g.cleanup?.attempted===true&&g.cleanup.confirmed===true&&g.killRequested===false&&g.residency==='gpu-reported-full'&&Number.isSafeInteger(g.processSamples)&&g.processSamples>=3&&g.strictCudaEvidence?.state==='verified'&&g.devicePeakBytes===g.peakGpuProcessBytes&&Number.isFinite(g.minGpuFreeBytes)&&Number.isFinite(g.gpuReserveBytes)&&g.minGpuFreeBytes>=g.gpuReserveBytes&&g.peakSwapBytes===0&&g.swapoutDelta===0&&Number.isFinite(g.devicePeakBytes)&&g.devicePeakBytes>0&&g.devicePeakBytes<=g.ceilingBytes&&Number.isFinite(g.minHostAvailableBytes)&&g.minHostAvailableBytes>=g.hostReserveBytes,'Guarded clean runtime closure unavailable');
+ const knownReason=knownPremeasurementReason({store,link:b,lifecycle:l,sha});
  requireEvidence(store.findCoverageLifecycle(l.scheduleRunId)?.id===life.id,'Ambiguous lifecycle evidence');
  const cycle=store.get(cycleId),c=cycle?.payload;
  requireEvidence(cycle?.kind==='plan'&&c?.kind==='automation-cycle'&&c.domainReacquisition?.status==='unresolved'&&c.domainReacquisition.lifecycleId===life.id&&c.domainReacquisition.measured===null&&c.coverageReuse?.lifecycleId===life.id,'Exact automation cycle linkage missing');
@@ -35,7 +52,7 @@ export function quarantineEvidence({state,store,planId,lifecycleId,cycleId,settl
  requireEvidence(!history.some(r=>r.id!==life.id&&(r.payload?.scheduleRunId===l.scheduleRunId||r.payload?.automationIdentity===key)),'Lifecycle has another observation or ambiguous identity');
  requireEvidence(!history.some(r=>r.payload?.planId===planId&&['domain-reacquisition-retention-intent','domain-reacquisition-retention-completed','domain-reacquisition-settled'].includes(r.payload?.kind)),'Existing retention/finalized settlement prevents quarantine');
  const prior={...entry};delete prior.quarantineId;delete prior.quarantinedAt;prior.phase='unresolved';
- return {kind:'domain-reacquisition-quarantine-v1',planId,artifactId:artifact(sha),intentId:intent.id,intentDigest:stableHash(intent),acquisitionId:verified.id,acquisitionDigest:stableHash(verified),lifecycleId:life.id,lifecycleDigest:stableHash(life),cycleId:cycle.id,cycleDigest:stableHash(cycle),reservationDigest:stableHash(reservation),priorEntryDigest:stableHash(prior),ownedDigest:stableHash(own),fileProofDigest:entry.fileProofDigest,bytes:own.size,reason:'known-premeasurement-runtime-fingerprint-failure',measured:false,retained:true,allowRetry:false,allowDeletion:false};
+ return {kind:'domain-reacquisition-quarantine-v1',planId,artifactId:artifact(sha),intentId:intent.id,intentDigest:stableHash(intent),acquisitionId:verified.id,acquisitionDigest:stableHash(verified),lifecycleId:life.id,lifecycleDigest:stableHash(life),cycleId:cycle.id,cycleDigest:stableHash(cycle),reservationDigest:stableHash(reservation),priorEntryDigest:stableHash(prior),ownedDigest:stableHash(own),fileProofDigest:entry.fileProofDigest,bytes:own.size,...knownReason,measured:false,retained:true,allowRetry:false,allowDeletion:false};
 }
 export function validRetainedQuarantine(state,store,entry){
  try{

@@ -173,3 +173,35 @@ test('explicit dry review and digest confirmation require fresh private locks an
   assert.deepEqual(await fs.readFile(output),bytes);await assert.rejects(reviewDomainQuarantine(args),/unresolved entry/);
  }finally{await fs.rm(home,{recursive:true,force:true})}
 });
+
+const LEGACY_ADAPTER_SOURCE='1d7cb2d3de571563ebd3504a75881aa6673490031aa64baf2909d9bf5afd18a5';
+function legacyAdapterQuarantineFixture(){
+ const f=fixture(),q=quarantineFixture(f),hash=q.entry.artifactSha,kind='llama.cpp-cuda';
+ const h={...f.hardware,gpus:[{name:'fixture',vendor:'nvidia',totalBytes:8*GIB,driverVersion:'fixture',pcieGeneration:2,pcieWidth:16}],runtimes:{[kind]:{version:'test'}}};
+ const baseline={...structuredClone(f.b.life),id:'baseline-life'},quick={...structuredClone(f.b.quick),id:'baseline-quick'};
+ baseline.payload={...baseline.payload,artifactId:'sha256:'+hash,hardware:h,engineEvidence:{version:'test'},reportIds:[quick.id],memorySafety:{...q.life.payload.memorySafety,sampleIntervalMs:200,sampleTimeoutMs:1400}};
+ quick.payload={...quick.payload,artifactId:baseline.payload.artifactId,profileConfig:{...quick.payload.profileConfig,runtimeKind:kind,launchConfig:{contextTokens:4096,gpuLayers:10000,flashAttention:'on',microbatchSize:512,cacheTypeK:'f16',cacheTypeV:'f16'}}};
+ f.rows.push(baseline,quick);
+ Object.assign(q.life.payload,{failure:'Backfill historical configuration mismatch',hardware:h,engineEvidence:{version:'test'}});
+ const link=f.state.coverageReuse[q.planId].backfill;
+ Object.assign(link,{kind:'retained-domain-backfill-v1',newRunnerSourceDigest:LEGACY_ADAPTER_SOURCE,baselineLifecycleDigest:stableHash(baseline),baselineQuickDigest:stableHash(quick)});
+ return {...f,q,link,baseline,quick};
+}
+test('legacy proof-failure quarantine requires exact known runner closure and independent guarded baseline identity',()=>{
+ const f=legacyAdapterQuarantineFixture(),e=quarantineEvidence({...f,...f.q});
+ assert.equal(e.reason,'known-legacy-native-adapter-proof-failure');
+ assert.equal(e.legacyRunnerSourceDigest,LEGACY_ADAPTER_SOURCE);assert.equal(e.measured,false);assert.equal(e.retained,true);assert.equal(e.allowRetry,false);assert.equal(e.allowDeletion,false);
+ const row={id:'legacy-quarantine',kind:'plan',payload:e};f.rows.push(row);f.state.domainReacquisitions[f.q.planId]={...f.q.entry,phase:'quarantined-retained',quarantineId:row.id,quarantinedAt:now};
+ assert.equal(domainReacquisitionBlocks(f.state,f.store).globalUnsettled,false);assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(f.q.entry.artifactSha));
+ for(const change of [
+  f=>f.link.newRunnerSourceDigest='0'.repeat(64),
+  f=>f.q.life.payload.failure='Backfill historical configuration mismatch: adapter-kind',
+  f=>f.q.life.payload.engineEvidence.version='other',
+  f=>f.q.life.payload.hardware={...f.hardware},
+  f=>f.link.baselineLifecycleDigest='0'.repeat(64),
+  f=>f.link.baselineQuickDigest='0'.repeat(64),
+  f=>f.baseline.payload.memorySafety.breach={code:'guard'},
+  f=>f.q.life.payload.memorySafety.ceilingBytes=7*GIB,
+  f=>f.q.life.payload.reportIds=['partial'],
+ ]){const f=legacyAdapterQuarantineFixture();change(f);assert.throws(()=>quarantineEvidence({...f,...f.q}));}
+});

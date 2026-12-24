@@ -87,3 +87,17 @@ transport label is not interchangeable with a native runtime. Historical
 configuration proof comparisons remain exact. Future mismatches record only
 the fixed differing field names, not raw launch arguments or private paths.
 Old no-score failures are not relabelled, replayed or turned into measurements.
+
+The retained quarantine reviewer also recognizes the exact legacy
+"Backfill historical configuration mismatch" error **only** when the private
+reservation's complete source-proof digest is the independently reconstructed
+digest of the affected commit `910345baface60f6164bd2f5cc3818a1655c0d80`
+(`1d7cb2d3de571563ebd3504a75881aa6673490031aa64baf2909d9bf5afd18a5`).
+For that case it additionally verifies the original guarded baseline and
+Quick archive digests, artifact SHA, current/old normalized hardware, engine
+version, CUDA runtime kind and physical memory ceiling. This is a known
+source-level adapter identity fault, not a successful domain study. The
+failed manifest was not retained, so no exact mismatched field is asserted.
+No other source digest or generic configuration error qualifies. The same
+private full-SHA review, confirmation digest, no active or uncertain runtime,
+append-only record, retained artifact/no retry/no deletion constraints apply.
