@@ -7,7 +7,7 @@ import {PRACTICAL_PROTOCOL,practicalCaseHash} from './fixtures/practical-holdout
 import {practicalPlan} from './practical-quality.js';
 import {diagnosticExplorationHint} from './failure-patterns.js';
 import {selectCoverageReuse,reserveCoverageReuse,settleCoverageReuse} from './coverage-reuse-queue.js';
-import {completionEnabled,completionKeyUnused,heldCoverageArtifact,holdOpenPayload,activateCompletionHold,validatedCompletionHold,completionReleaseReason,releaseCompletionHold,inspectCompletionOrphan,restoreClosedCompletion} from './coverage-completion-hold.js';
+import {completionEnabled,completionKeyUnused,heldCoverageArtifact,holdOpenPayload,activateCompletionHold,validatedCompletionHold,validatedReleasedCompletion,coverageCompletionCleanupRisk,completionReleaseReason,releaseCompletionHold,inspectCompletionOrphan,restoreClosedCompletion} from './coverage-completion-hold.js';
 import {verifyRunnerSource,validSourceProof,verifyFinalizationChain} from './coverage-finalization.js';
 import {stagedEnabled,queueIdentity,stagedQueue,protectsArtifact,enqueuePromotion,finishPromotion,nextStageCell,reserveStageCell,settleStageCell} from './staged-study.js';
 import {exactStat,metadataIdentity,sameMetadata,sameFullMetadata,canonicalPathEqual,normalWindowsPath} from './file-identity.js';
@@ -606,23 +606,28 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    const coverageAvailable=()=>!Object.values(s.coverageReuse??{}).some(r=>r.status==='unknown-cleanup')&&Object.keys(s.coverageReuse??{}).length<1000&&Math.max(0,p.maxRunMinutes*60000-(now()-started))>=45000&&!deadline.aborted;
    let holdSource=null,holdSourceChecked=false,completionRecoveryBlocked=false;
    const coverageProtected=sha=>completionRecoveryBlocked||heldCoverageArtifact(s,sha);
+   const liveCoverageProtected=sha=>{
+    if(coverageProtected(sha))return true;
+    const current=inspectCompletionOrphan(s,store);
+    if(!['active','none'].includes(current.status)){completionRecoveryBlocked=true;base.coverageCompletion={status:'retained-ambiguous-or-unpublished-hold',measured:false,runtimeStarted:false};return true;}
+    return false;
+   };
    const currentHoldSource=async()=>{
     if(!holdSourceChecked){holdSourceChecked=true;try{const source=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});if(validSourceProof(source))holdSource=source;}catch{}}
     return holdSource;
    };
    const refreshCompletionHold=async()=>{
-    if(!s.coverageCompletion?.active)return;
+    if(!s.coverageCompletion?.active||completionRecoveryBlocked)return;
     const active=validatedCompletionHold(s,store);
-    if(!active){base.coverageCompletion={status:'retained-invalid-hold-proof',measured:false,runtimeStarted:false};return;}
+    if(!active){completionRecoveryBlocked=true;base.coverageCompletion={status:'retained-invalid-hold-proof',measured:false,runtimeStarted:false};return;}
     const source=await currentHoldSource();let reason=completionReleaseReason(active,s,{enabled:completionEnabled(p),scope:previewed.runtime&&typeof previewed.hardware.runtimes?.[previewed.runtime]?.version==='string'?previewed.scope:active.scope,sourceDigest:source?stableHash(source):null,now:now(),protocol:p.domainTier==='professional'?'professional-work-v1':'domain-scorecard-v1',studyPolicy:p.domainStudyPolicy});
     // A crash or a separately finalized exact cohort can leave no terminal
     // scheduler marker. Release only on complete immutable chain evidence,
     // and never while a runtime/cleanup reservation remains unresolved.
-    const ledger=s.coverageReuse?.[active.cohortId];
-    if(!reason&&!ledger?.pending&&ledger?.status!=='unknown-cleanup')try{if(verifyFinalizationChain(store,active.cohortId).known.size===active.expected)reason='cohort-completed';}catch{}
+    if(!reason&&!coverageCompletionCleanupRisk(s,active))try{if(verifyFinalizationChain(store,active.cohortId).known.size===active.expected)reason='cohort-completed';}catch{}
     if(reason){
-     const archiveId=add(store,'plan',{kind:'coverage-completion-release-v1',holdId:active.archiveId,holdDigest:active.archiveDigest,cohortId:active.cohortId,artifactId:'sha256:'+active.artifactSha,reason,measured:false,runtimeStarted:false});
-     releaseCompletionHold(s,reason,archiveId,now());save();
+     const release=envelope('plan',{kind:'coverage-completion-release-v1',schema:1,holdId:active.archiveId,holdDigest:active.archiveDigest,cohortId:active.cohortId,artifactId:'sha256:'+active.artifactSha,reason,releasedAt:now(),measured:false,runtimeStarted:false});store.add(release);
+     releaseCompletionHold(s,store.get(active.archiveId),release);save();const archiveId=release.id;
      base.coverageCompletion={status:'released',cohortId:active.cohortId,artifactId:'sha256:'+active.artifactSha,reason,archiveId,measured:false,runtimeStarted:false};return;
     }
     base.coverageCompletion={status:'held',cohortId:active.cohortId,artifactId:'sha256:'+active.artifactSha,initialKnown:active.known,expected:active.expected,expires:active.expires,archiveId:active.archiveId,measured:false,runtimeStarted:false};
@@ -643,7 +648,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     const sourceProof=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});
     const args=reuseArgs(sourceProof,Math.max(0,p.maxRunMinutes*60000-(now()-started)));
     const hold=validatedCompletionHold(s,store);
-    if(hold&&completionEnabled(p)&&hold.scope===previewed.scope&&validSourceProof(sourceProof)&&hold.sourceDigest===stableHash(sourceProof)&&hold.expires>now()){
+    if(hold&&!completionRecoveryBlocked&&completionEnabled(p)&&hold.scope===previewed.scope&&validSourceProof(sourceProof)&&hold.sourceDigest===stableHash(sourceProof)&&hold.expires>now()){
      const selected=await selectCoverageReuse({...args,candidates:args.candidates.filter(c=>c.sha256===hold.artifactSha),retained:sha=>sha===hold.artifactSha?hold.expires:false,preferredCohort:hold.cohortId});
      if(selected)return {...selected,completionHold:true};
     }
@@ -651,10 +656,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     const ordinary={...args,candidates:args.candidates.filter(c=>!heldCoverageArtifact(s,c.sha256))};
     return await selectCoverageReuse(ordinary)??await selectDomainBackfill(ordinary);
    };
-   if(completionEnabled(p)&&!s.coverageCompletion?.active){
+   {
     const recovery=inspectCompletionOrphan(s,store);
     if(recovery.status==='ambiguous'){completionRecoveryBlocked=true;base.coverageCompletion={status:'retained-ambiguous-hold-archive',measured:false,runtimeStarted:false};}
-    else if(recovery.closed?.length||recovery.row){restoreClosedCompletion(s,recovery.closed??[]);if(recovery.row)activateCompletionHold(s,recovery.row);save();}
+    else if(recovery.status==='recoverable'){if(recovery.releasePending)releaseCompletionHold(s,recovery.releasePending.open,recovery.releasePending.release);restoreClosedCompletion(s,recovery.closed??[]);if(recovery.row)activateCompletionHold(s,recovery.row);save();}
    }
    await refreshCompletionHold();
    const prepareHistoricalReacquisition=async(image=null)=>{
@@ -725,7 +730,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     if(historicalSlotUsed||domainReacqDispatched)return 0;
     if(study&&p.retention==='keep-best')return false;
     if(p.retention==='keep-all'||deadline.aborted)return 0;
-    const released=Object.values(s.coverageCompletion?.used??{}).filter(h=>h.status==='released'&&h.scope===previewed.scope);
+    const released=Object.keys(s.coverageCompletion?.used??{}).map(key=>validatedReleasedCompletion(s,store,key)).filter(h=>h&&h.scope===previewed.scope);
     if(!research&&!released.length)return 0;
     if(!study)s.best=bestCurrent();
     if(p.retention==='keep-best'&&!s.best)return 0;
@@ -758,7 +763,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      await ensureCompletionHold(terminal.map(x=>x.c));
      for(const {sha,entry,report} of terminal){
       if(deadline.aborted)break;
-      if(coverageProtected(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'bounded-exact-partial-domain-completion-hold'});continue;}
+      if(liveCoverageProtected(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'bounded-exact-partial-domain-completion-hold'});continue;}
       try{
        // Persist the exact archive-backed categorical decision first. This
        // record is an intent, not a claim that the file was actually deleted.
@@ -767,6 +772,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        phaseBlocked=null;
        phaseBlocked=domainReacquisitionFilter(s,store);
        if(phaseBlocked(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'historical-domain-intent-unresolved'});continue;}
+       if(liveCoverageProtected(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'bounded-exact-partial-domain-completion-hold'});continue;}
        if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){
         entry.deletedAt=nowISO(now);entry.retentionReason=report.reason;entry.retentionArchiveIds=report.archiveIds;entry.retentionDecisionId=decisionId;removed++;
         retentionReports.set(sha,{sha256:sha,status:'deleted',reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,supersededTransfers:report.supersededTransfers,decisionId});
@@ -910,11 +916,12 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       const e=v.entry,artifactId='sha256:'+v.sha256;
       try{
        if(!await exactOwnedArtifact(v.c.variant,e,managed))throw Error('Owned artifact changed after verification');
-       if(liveDomainReacqBlocked(v.sha256))continue;
+       if(liveDomainReacqBlocked(v.sha256)||liveCoverageProtected(v.sha256))continue;
        const materialKey=materialKeyFor(v.c,{runtime:previewed.runtime,version:previewed.hardware.runtimes?.[previewed.runtime]?.version,settings:p});
        const intentId=add(store,'plan',{kind:'owned-cache-eviction-intent',artifactId,repo:e.sourceVariant.repo,revision:e.sourceVariant.revision,filename:e.sourceVariant.files[0].path,bytes:e.size,category:v.category,publisherShaVerified:true,materialKey,archiveIds:v.archiveIds,reason:'explicit-cache-pressure',measured:false,runtimeStarted:false,freeBytesBefore:priorFree,goalBytes:plan.goalBytes});
        e.cacheEviction={phase:'intent',intentId,category:v.category,materialKey,revision:e.sourceVariant.revision};save();
        if(liveDomainReacqBlocked(v.sha256))throw Error('Historical domain ownership unresolved before unlink');
+       if(liveCoverageProtected(v.sha256))throw Error('Exact coverage hold or ambiguous receipt prevents cache unlink');
        if(!await deleteOwned(e,managed,deadline,{strictProof:v.proof}))throw Error('Unlink not performed');
        try{await fsp.lstat(e.file);throw Error('Owned cache path still exists after unlink');}catch(err){if(err.code!=='ENOENT')throw err;}
        const freeAfter=await managedFreeBytes(home,deps);
@@ -1143,7 +1150,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       const completeGroup=()=>true;
       const remove=p.retention==='delete-after-test'?(completeGroup(fp.sha256)?[fp.sha256]:[]):Object.keys(s.owned).filter(sha=>sha!==s.best?.sha256&&completeGroup(sha)&&Object.values(s.attempts).some(a=>a.sha256===sha&&(a.scope===previewed.scope||a.workloadScope===previewed.scope)&&a.status==='completed'));
       await ensureCompletionHold(previewed.candidates.filter(c=>remove.includes(c.sha256)));
-      for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||coverageProtected(sha)||liveDomainReacqBlocked(sha))continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
+      for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||liveCoverageProtected(sha)||liveDomainReacqBlocked(sha))continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
      }
     }catch(e){failed=true;result.status='failed';result.reason=e.message;
      if(Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;result.downloadedBytes=e.downloadedBytes;result.resumedBytes=e.resumedBytes??0;result.partialPreserved=e.partialPreserved===true;

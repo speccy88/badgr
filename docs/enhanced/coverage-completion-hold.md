@@ -51,3 +51,15 @@ owned identity checks still govern removal. One used hold per artifact/scope
 is recorded, bounded to 1,000; other cohorts cannot repeatedly extend it.
 A software update changing the immutable runner source may leave previous
 coverage honestly partial; it is never silently merged across builds.
+
+Hold archive inspection is unconditional, including after opt-out. An
+open receipt whose state publication was interrupted is recovered only as
+retention protection; it can then be released under the disabled policy
+only if no related pending/unknown cleanup remains. An interrupted
+release append is recovered from the exact linked receipt. Both active
+and used pointers are independently checked against immutable open and
+release record digests. Invalid, mismatched or forged pointers cannot
+hide an open receipt or authorize the newly deferred non-balanced
+cleanup. Ambiguous evidence blocks normal and cache removal; a fresh
+archive check immediately before unlink also protects a newly appearing
+archive-first receipt. No such receipt is runtime or acquisition authority.

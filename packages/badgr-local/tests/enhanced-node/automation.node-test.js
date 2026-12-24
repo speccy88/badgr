@@ -431,7 +431,7 @@ test('rotated remote catalog incomplete GGUF shape recovers from exact partial h
  const next=await runAutomation({home,store,deps,now,force:true});assert.equal(next.status,'completed');assert.equal(next.results[0].id,'a');assert.equal(next.results[0].configuration.id,'batch-256-128');assert.equal(next.results[0].ownedHeader.publisherShaVerified,true);assert.equal(counters().executions,2);assert.equal(requests,2);assert.equal(next.retentionActions[0].status,'deleted');assert.equal(getAutomationStatus({home,store}).ownedArtifacts,0);
 }));
 
-async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-after-test',lateHistoricalIntent=false,lowRescan=false}={}){
+async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-after-test',lateHistoricalIntent=false,lowRescan=false,lateCoverageHold=false}={}){
  return exchange(async(home,store)=>{
   configureAutomation({home,updates:{enabled:true,allowDownloads:true,researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:2,intervalHours:.01,retention}});
   const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]),execute=deps.execute;
@@ -465,8 +465,14 @@ async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-aft
    assert.equal(scans,2);assert.equal(fs.existsSync(output),false);assert.equal(runs,3);assert.equal(requests,1);
    assert.equal(done.results[0].id,'b');const link=store.get(done.results[0].catalogDescriptorId);assert.equal(link.payload.variants[0].id,'b');assert.equal(link.payload.verifiedSha256,hash(buffers.b));return;
   }
+  if(lateCoverageHold){
+   const {holdOpenPayload}=await import('../../src/enhanced/coverage-completion-hold.js'),{stableHash}=await import('../../src/enhanced/store.js');
+   const actual=JSON.parse(fs.readFileSync(join(home,'automation-state.json'))),[baselineKey,baseline]=Object.entries(actual.attempts).find(([,x])=>x.status==='completed');
+   const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind==='owned-retention-decision'&&!lateInserted){lateInserted=true;const choice={artifactSha:hash(buffers.a),cohortId:'c'.repeat(64),baselineKey,manifest:{fixtureProtocol:'domain-scorecard-v1'},expires:t.value+3600000,known:9,expected:27,quality:{quickStrict:0,quickCorrectPerMinute:0}};add(envelope('plan',holdOpenPayload(choice,{scope:baseline.workloadScope,sourceDigest:'d'.repeat(64),now:t.value,studyPolicy:'all-completed'})));}return ok;};
+  }
   const done=await runAutomation({home,store,deps,now,force:true});
   assert.equal(runs,2);assert.equal(requests,1);
+  if(lateCoverageHold){assert(lateInserted);assert(fs.existsSync(output));assert.equal(done.retentionActions[0].reason,'bounded-exact-partial-domain-completion-hold');assert.equal(done.coverageCompletion.status,'retained-ambiguous-or-unpublished-hold');return;}
   if(lateHistoricalIntent){assert(lateInserted);assert.ok(fs.existsSync(output));assert.equal(done.retentionActions[0].reason,'historical-domain-intent-unresolved');return;}
   if(cleanupConfirmed&&retention==='delete-after-test'){
    assert.equal(fs.existsSync(output),false);assert.equal(done.retentionActions[0].status,'deleted');assert.equal(done.retentionActions[0].guardedCompleted,1);
@@ -484,6 +490,7 @@ async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-aft
 test('terminal final configuration failure releases exact guarded-success owned model only after normal cooldown',()=>terminalGroupFixture());
 test('low disk re-scans local roots after ordinary terminal retention and links actual local dispatch',()=>terminalGroupFixture({lowRescan:true}));
 test('fresh historical block after retention intent prevents unlink despite earlier safe phase snapshot',()=>terminalGroupFixture({lateHistoricalIntent:true}));
+test('archive-first coverage hold appearing after retention intent prevents unlink even while opt-out',()=>terminalGroupFixture({lateCoverageHold:true}));
 test('terminal failure with unconfirmed child cleanup never releases owned model',()=>terminalGroupFixture({cleanupConfirmed:false}));
 test('keep-best retains its selected owned model even when configuration group terminal',()=>terminalGroupFixture({retention:'keep-best'}));
 
@@ -631,6 +638,31 @@ async function coverageResumeFixture({hold=false,balanced=false,releaseMode='com
   const readState=()=>JSON.parse(fs.readFileSync(join(home,'automation-state.json'))),sha=hash(buffers.a),first=readState();
   assert.equal(r.status,'completed',why(r));assert.equal(downloads,1);assert.equal(ordinary,1);assert(first.coverageCompletion?.active,JSON.stringify(r.retentionActions));assert.equal(first.coverageCompletion.active.cohortId,identity.cohortId);assert.equal(first.coverageCompletion.active.known,9);assert.equal(first.coverageCompletion.active.quality.quickStrict,0);assert.equal(first.owned[sha].deletedAt,undefined);assert(fs.existsSync(first.owned[sha].file));
   if(releaseMode==='stale'){source={...sourceProof,commit:'c'.repeat(40)};t+=6*60000;const stopped=await runAutomation({home,store,deps,now:()=>t});assert.equal(readState().coverageCompletion.active,null);assert.equal(stopped.coverageCompletion.reason,'runner-source-changed');assert.equal(seen.length,balanced?9:18);return;}
+  if(['orphan-disabled','orphan-disabled-unknown','forged-released','invalid-active'].includes(releaseMode)){
+   const interrupted=readState(),h=interrupted.coverageCompletion.active;
+   if(releaseMode==='forged-released'){
+    interrupted.coverageCompletion.active=null;
+    interrupted.coverageCompletion.used[h.key]={...interrupted.coverageCompletion.used[h.key],status:'released',releaseArchiveId:'fabricated-release',releaseArchiveDigest:'f'.repeat(64),reason:'cohort-completed',finishedAt:t};
+   }else if(releaseMode==='invalid-active')interrupted.coverageCompletion.active.archiveDigest='f'.repeat(64);
+   else delete interrupted.coverageCompletion;
+   if(releaseMode==='orphan-disabled-unknown')interrupted.coverageReuse[h.cohortId]={artifactSha:sha,status:'unknown-cleanup',terminal:true,pending:null,calls:1};
+   writeFileSync(join(home,'automation-state.json'),JSON.stringify(interrupted));
+   configureAutomation({home,updates:{domainStudy:false,domainResume:false}});
+   const observedBefore=seen.length;t+=6*60000;
+   const stopped=await runAutomation({home,store,deps,now:()=>t}),after=readState();
+   assert.equal(seen.length,observedBefore);assert.equal(downloads,1);assert.equal(ordinary,1);
+   if(releaseMode==='orphan-disabled'){
+    assert.equal(after.coverageCompletion.active,null);assert.equal(stopped.coverageCompletion.reason,'domain-completion-disabled');
+    const released=after.coverageCompletion.used[h.key];assert.equal(released.status,'released');assert.equal(store.get(released.releaseArchiveId).payload.holdDigest,h.archiveDigest);
+    assert(after.owned[sha].deletedAt);assert.equal(fs.existsSync(first.owned[sha].file),false);
+   }else{
+    assert(!after.owned[sha].deletedAt);assert(fs.existsSync(first.owned[sha].file));
+    if(releaseMode==='orphan-disabled-unknown')assert.equal(after.coverageCompletion.active.cohortId,h.cohortId);
+    else assert.match(stopped.coverageCompletion.status,/retained.*ambiguous/);
+    assert.equal(store.list({kind:'plan',payloadKind:'coverage-completion-release-v1'}).length,0);
+   }
+   return;
+  }
   if(releaseMode==='failed'){t+=6*60000;const stopped=await runAutomation({home,store,deps,now:()=>t});assert.equal(readState().coverageCompletion.active,null);assert.equal(stopped.coverageCompletion.reason,'cohort-unmatched');assert.equal(seen.length,9);return;}
   if(releaseMode==='expired'){t+=49*3600000;const stopped=await runAutomation({home,store,deps,now:()=>t});assert.equal(readState().coverageCompletion.active,null);assert.equal(stopped.coverageCompletion.reason,'completion-expired');return;}
   const proofRecord=store.get(first.coverageCompletion.active.archiveId);assert.equal(proofRecord.payload.cohortId,identity.cohortId);
@@ -666,6 +698,10 @@ test('stale runner source releases hold without cross-cohort reuse',()=>coverage
 test('expired hold releases without inventing missing scorecard cases',()=>coverageResumeFixture({hold:true,balanced:true,releaseMode:'expired'}));
 test('terminal exact-cohort failed reuse releases hold without pretending full coverage',()=>coverageResumeFixture({hold:true,balanced:true,releaseMode:'failed'}));
 test('restart recovers archive-first orphan exact hold and never repeats its opportunity',()=>coverageResumeFixture({hold:true,balanced:true,releaseMode:'orphan'}));
+test('archive-first orphan is recovered even after opt-out and exact release permits original nonbalanced cleanup',()=>coverageResumeFixture({hold:true,releaseMode:'orphan-disabled'}));
+test('archive-first orphan after opt-out with unknown cleanup stays retained',()=>coverageResumeFixture({hold:true,balanced:true,releaseMode:'orphan-disabled-unknown'}));
+test('forged used release cannot hide open hold or authorize nonbalanced cleanup',()=>coverageResumeFixture({hold:true,releaseMode:'forged-released'}));
+test('invalid active hold pointer after opt-out blocks removal',()=>coverageResumeFixture({hold:true,balanced:true,releaseMode:'invalid-active'}));
 
 test('EAGLE3 architecture is static draft-only; no standalone download and no fabricated benchmark',()=>exchange(async(home,store)=>{
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',benchmarkMode:'inference'}});
@@ -749,7 +785,7 @@ test('CLI selects practical v2 with a balanced cap and keeps ordinary v1 unchang
  assert.equal(await enhancedCli(['automation-config','--home',home,'--promotion-protocol','badgr.synthetic.v1','--promotion-cases','8'],io),0,err);assert.equal(output.promotionProtocol,'badgr.synthetic.v1');
 }));
 
-async function cachePressureFixture({lateHistoricalIntent=false,lowRescan=false}={}){return exchange(async(home,store)=>{
+async function cachePressureFixture({lateHistoricalIntent=false,lowRescan=false,lateCoverageHold=false}={}){return exchange(async(home,store)=>{
  const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b},u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b};
  const str=x=>{const b=Buffer.from(x);return Buffer.concat([u64(b.length),b]);};
  const fields=[['general.architecture','eagle3'],['eagle3.block_count',4],['eagle3.embedding_length',256],['eagle3.attention.head_count',4],['eagle3.attention.head_count_kv',2],['eagle3.attention.key_length',64],['eagle3.attention.value_length',64],['eagle3.context_length',8192],['eagle3.vocab_size',256]];
@@ -823,7 +859,12 @@ async function cachePressureFixture({lateHistoricalIntent=false,lowRescan=false}
  if(lateHistoricalIntent){
   const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind==='owned-cache-eviction-intent'&&!lateInserted){lateInserted=true;add(envelope('plan',{kind:'domain-reacquisition-intent-v1',planId:'orphan',artifactId:'sha256:'+sha}));}return ok;};
  }
+ if(lateCoverageHold){
+  const {holdOpenPayload}=await import('../../src/enhanced/coverage-completion-hold.js');
+  const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind==='owned-cache-eviction-intent'&&!lateInserted){lateInserted=true;const now=Date.now();add(envelope('plan',holdOpenPayload({artifactSha:sha,cohortId:'c'.repeat(64),baselineKey:'e'.repeat(64),manifest:{fixtureProtocol:'domain-scorecard-v1'},expires:now+3600000,known:9,expected:27,quality:{quickStrict:0,quickCorrectPerMinute:0}},{scope:'d'.repeat(64),sourceDigest:'f'.repeat(64),now,studyPolicy:'all-completed'})));}return ok;};
+ }
  const completed=await runAutomation({home,store,deps,force:true});
+ if(lateCoverageHold){assert(lateInserted);assert(fs.existsSync(plan.output));assert.equal(counters().downloads,0);assert.equal(completed.cacheEvictionActions[0].status,'retained-or-uncertain');assert.equal(completed.coverageCompletion.status,'retained-ambiguous-or-unpublished-hold');return;}
  if(lateHistoricalIntent){assert(lateInserted);assert.ok(fs.existsSync(plan.output));assert.equal(counters().downloads,0);assert.equal(completed.cacheEvictionActions[0].status,'retained-or-uncertain');return;}
  assert.equal(fs.existsSync(plan.output),false,JSON.stringify(completed.cacheEvictionActions));
  assert.equal(completed.cacheEvictionActions[0].status,'deleted');
@@ -836,6 +877,7 @@ async function cachePressureFixture({lateHistoricalIntent=false,lowRescan=false}
 });}
 test('opt-in cache pressure only evicts future marked draft after digest+intent and actual path absence; retained default and interrupted state fail closed',{skip:process.platform==='win32'},()=>cachePressureFixture());
 test('new historical intent after cache eviction intent prevents unlink despite safe phase snapshot',{skip:process.platform==='win32'},()=>cachePressureFixture({lateHistoricalIntent:true}));
+test('archive-first coverage hold after strict cache intent prevents POSIX unlink',{skip:process.platform==='win32'},()=>cachePressureFixture({lateCoverageHold:true}));
 
 test('static-cap cache eviction re-admits exact immutable descriptor only after material policy change and independent cycles', {skip:process.platform==='win32'},()=>exchange(async(home,store)=>{
  const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b},u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b};
