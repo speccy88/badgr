@@ -61,6 +61,7 @@ test('failed cohort retirement proof refuses pending retry, unknown cleanup, hol
   f=>f.state.best={sha256:sha},
   f=>f.state.coverageCompletion.active={artifactSha:sha},
   f=>f.a.life.payload.memorySafety.cleanup.confirmed=false,
+  f=>f.a.life.payload.hardware={...hardware,gpus:[{...hardware.gpus[0],driverVersion:'changed'}]},
   f=>f.a.life.payload.completed=true,
   f=>f.preview.candidates[0].configurations[0].launchConfig.gpuLayers=99,
   f=>f.rows.push({id:'independent',kind:'agent',payload:{kind:'trial',artifactId:'sha256:'+sha}}),
