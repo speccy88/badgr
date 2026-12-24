@@ -1,4 +1,4 @@
-import {planDomainReacquisition,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition,domainReacquisitionBlocks,verifyNewDomainArtifact} from './domain-reacquisition.js';
+import {planDomainReacquisition,proveDomainArtifactAbsent,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition,domainReacquisitionBlocks,verifyNewDomainArtifact} from './domain-reacquisition.js';
 import {rotationEvidence,resourceRotationFor,rankResourceRotation} from './resource-rotation.js';
 import {selectDomainBackfill} from './domain-backfill.js';
 import {selectPracticalFollowup,reservePracticalFollowup,settlePracticalFollowup} from './practical-followup-dispatch.js';
@@ -937,6 +937,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         entry={...prepared.entry,intentId:intent.id};s.domainReacquisitions??={};s.domainReacquisitions[plan.id]=entry;save();
         const contract=reacquisitionTransferContract({plan,entry,intent,now:now()});
         entry=contract.entry;s.domainReacquisitions[plan.id]=entry;save();
+        // Re-prove absence and live free space immediately before transfer. A
+        // sandbox verification or intent write may have consumed time/space.
+        const absence=await proveDomainArtifactAbsent({managed,owned:s.owned[plan.artifactSha],descriptor:plan.descriptor,maxDownloadBytes:contract.download.maxDownloadBytes,maxTransferBytes:contract.download.maxTransferBytes,minDiskBytes:plan.diskReserveBytes});
+        if(absence.status!=='verified-absent'||!canonicalPathEqual(absence.output,plan.expectedOutput)||absence.freeBytes<plan.transferBytes+plan.diskReserveBytes||deadline.aborted||plan.expiresAt-now()<plan.transferAllowanceMs+plan.requiredDomainMs)throw Error('Current transfer absence, disk or deadline changed');
         acquisitions++;
         const d=await (deps.download??downloadHfGguf)({...contract.download,destinationRoot:managed,signal:deadline});
         transferred=d.downloadedBytes??0;downloaded+=transferred;
@@ -966,8 +970,13 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        base.domainReacquisition={status:entry?'unresolved':'deferred',reason:String(e.message).slice(0,200),transferredBytes:transferred,measured:false};choice=null;reacquisition=null;
       }finally{releaseTransfer?.();}
      }
+     if(reacquisition&&(!choice||choice.budgetMs<45000||deadline.aborted)){
+      const id=reacquisition.plan.id;s.domainReacquisitions[id]=unresolvedReacquisition(s.domainReacquisitions[id],'Cancelled before guarded domain reservation',now());save();
+      failed=true;base.domainReacquisition={status:'unresolved',reason:'Cancelled before guarded domain reservation',measured:null};choice=null;reacquisition=null;
+     }
      if(choice&&choice.budgetMs>=45000&&!deadline.aborted){
-      const key=reserveCoverageReuse(s,choice,now());save();
+      let key;try{key=reserveCoverageReuse(s,choice,now());save();}catch(e){if(reacquisition){const id=reacquisition.plan.id;s.domainReacquisitions[id]=unresolvedReacquisition(s.domainReacquisitions[id],'Guarded domain reservation unavailable',now());save();base.domainReacquisition={status:'unresolved',reason:'Guarded domain reservation unavailable',measured:null};}throw e;}
+
       let lifecycle=null,executed,reuseExecutionFailure=null;
       try{
        const approvedImage=reacquisition?.approved??image??await (deps.sandboxChoice??sandboxChoice)(p);
