@@ -6,6 +6,7 @@ import {constants} from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {stableHash,boundedDomainHistory} from './store.js';
+import {ownerWeightReleaseBlocks} from './owner-weight-release-journal.js';
 import {failedCohortRetirementBlocks} from './failed-cohort-retirement-journal.js';
 import {validRetainedQuarantine,validRetiredQuarantine} from './domain-quarantine-evidence.js';
 import {guardedDomainBaseline,verifyDomainBackfillLink} from './domain-backfill.js';
@@ -137,7 +138,7 @@ export function unresolvedReacquisition(entry,reason,now=Date.now()){
 // Always applied, even if the opt-in is later disabled: an interrupted intent
 // must never be mistaken for a normal local model or reusable partial.
 export function domainReacquisitionBlocks(state,store){
- const ledger=state.domainReacquisitions??{},failedRetire=failedCohortRetirementBlocks(state,store),blocked=new Set(failedRetire.blocked);
+ const ledger=state.domainReacquisitions??{},failedRetire=failedCohortRetirementBlocks(state,store),ownerRelease=ownerWeightReleaseBlocks(state,store),blocked=new Set([...failedRetire.blocked,...ownerRelease.blocked]);
  const validComplete=r=>{try{
   if(r.phase!=='completed'||!r.settlementId)return false;
   const settled=store.get(r.settlementId)?.payload,life=store.get(r.lifecycleId),batch=store.get(settled?.batchId);
@@ -150,7 +151,7 @@ export function domainReacquisitionBlocks(state,store){
  }catch{return false}};
  const completed=new Set(Object.values(ledger).filter(validComplete).map(r=>r.planId));
  const quarantined=new Set(Object.values(ledger).filter(r=>validRetainedQuarantine(state,store,r)||validRetiredQuarantine(state,store,r)).map(r=>r.planId));
- let globalUnsettled=false,retirementUnsettled=failedRetire.unsettled||Object.values(ledger).some(r=>r.phase==='quarantine-retirement-intent'||r.phase==='quarantined-retired'&&!quarantined.has(r.planId));
+ let globalUnsettled=false,retirementUnsettled=failedRetire.unsettled||ownerRelease.unsettled||Object.values(ledger).some(r=>r.phase==='quarantine-retirement-intent'||r.phase==='quarantined-retired'&&!quarantined.has(r.planId));
  for(const r of Object.values(ledger))if(!completed.has(r.planId)){blocked.add(r.artifactSha);if(!quarantined.has(r.planId))globalUnsettled=true;}
  const rows=store.list({kind:'plan',payloadKind:'domain-reacquisition-intent-v1',limit:1001});
  if(rows.length>1000)return {blocked,unknown:true,retirementUnsettled};

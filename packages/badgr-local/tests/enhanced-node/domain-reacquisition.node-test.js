@@ -214,11 +214,12 @@ test('one immutable phase proof for 2000 candidates; fresh action boundary sees 
  f.store.list=(o={})=>{if(o.kind)intents++;else full++;return prior(o);};
  const phase=domainReacquisitionFilter(f.state,f.store);
  const candidates=Array.from({length:2000},(_,i)=>({sha:i===1?q.entry.artifactSha:i===2?sha:'unowned-'+i,owned:i===1||i===2}));
- assert.deepEqual(candidates.filter(c=>c.owned&&!phase(c.sha)).map(c=>c.sha),[sha]);assert.deepEqual({full,intents},{full:1,intents:5});
+ assert.deepEqual(candidates.filter(c=>c.owned&&!phase(c.sha)).map(c=>c.sha),[sha]);// Two more categorical reads: owner-release intent/completion, once per phase.
+ assert.deepEqual({full,intents},{full:1,intents:7});
  // A mutation between planning and real action must be re-proved, not
  // inherited from a cached filter. The old snapshot is never authority.
  f.rows.push({id:'late',kind:'plan',payload:{kind:'domain-reacquisition-intent-v1',artifactId:'sha256:'+sha,planId:'orphan'}});
- assert.equal(phase(sha),false);assert.equal(domainReacquisitionFilter(f.state,f.store)(sha),true);assert.deepEqual({full,intents},{full:2,intents:10});
+ assert.equal(phase(sha),false);assert.equal(domainReacquisitionFilter(f.state,f.store)(sha),true);assert.deepEqual({full,intents},{full:2,intents:14});
  f.rows.push({id:'malformed',kind:'plan',payload:{kind:'domain-reacquisition-intent-v1',artifactId:'invalid',planId:'bad'}});
  const unknown=domainReacquisitionFilter(f.state,f.store);assert.equal(unknown('unrelated'),true);
 });
