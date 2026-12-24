@@ -1,0 +1,85 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {createHash} from 'node:crypto';
+import {openStore,envelope,atomicPrivateJson,stableHash,acquireLock} from '../../src/enhanced/store.js';
+import {downloadHfGguf} from '../../src/enhanced/hf-download.js';
+import {metadataIdentity} from '../../src/enhanced/file-identity.js';
+import {reviewOwnerWeightRelease} from '../../src/enhanced/owner-weight-release.js';
+import {ownerWeightReleaseProof} from '../../src/enhanced/owner-weight-release-proof.js';
+import {ownerWeightReleaseBlocks,OWNER_RELEASE_INTENT,OWNER_RELEASE_DONE} from '../../src/enhanced/owner-weight-release-journal.js';
+import {domainReacquisitionBlocks} from '../../src/enhanced/domain-reacquisition.js';
+const run=(name,fn)=>test(name,{skip:process.platform!=='linux'},fn);
+const receipt='d'.repeat(64),key='a'.repeat(64),rev='b'.repeat(40),size=8*2**20,bytes=Buffer.alloc(size,42);bytes.write('GGUF');
+const sha=createHash('sha256').update(bytes).digest('hex'),artifactId='sha256:'+sha;
+const expected={repo:'fixture/model',revision:rev,filename:'model-Q4_K_M.gguf',sha256:sha,sizeBytes:size};
+const files=[{path:'packages/badgr-local/src/enhanced/owner-weight-release.js',sha256:'e'.repeat(64),gitBlob:'f'.repeat(40)}],source={protocol:'verified-git-closure-v1',commit:'f'.repeat(40),files,closureDigest:stableHash(files)};
+const fullGuard={kind:'llama.cpp-cuda',breach:null,cleanup:{attempted:true,confirmed:true},killRequested:false,swapoutDelta:0,peakSwapBytes:0,devicePeakBytes:1024,peakGpuProcessBytes:1024,ceilingBytes:8*2**30,processSamples:4,minHostAvailableBytes:4*2**30,hostReserveBytes:2**30,sampleIntervalMs:100,sampleTimeoutMs:1000,minGpuFreeBytes:6*2**30,gpuReserveBytes:256*2**20,strictCudaEvidence:{state:'verified'},residency:'gpu-reported-full'};
+async function fixture({failed=false}={}){
+ const home=await fs.mkdtemp(path.join(os.tmpdir(),'badgr-owner-release-')),managed=path.join(home,'managed-models'),schedule=path.join(home,'schedule');await fs.mkdir(managed,{mode:0o700});await fs.mkdir(schedule,{mode:0o700});
+ const {output:file}=await downloadHfGguf({...expected,destinationRoot:managed,maxDownloadBytes:size,maxTransferBytes:size,minDiskBytes:0,dryRun:true,resume:false});
+ await fs.mkdir(path.dirname(file),{recursive:true,mode:0o700});await fs.writeFile(file,bytes,{mode:0o600});
+ const st=await fs.stat(file),store=await openStore(home),add=(kind,p)=>{const r=envelope(kind,p);store.add(r);return r;},now=Date.now();
+ const variant={id:'fixture/model@'+rev+':'+expected.filename,repo:expected.repo,revision:rev,source:'huggingface',format:'gguf',complete:true,weightBytes:size,files:[{path:expected.filename,sha256:sha,sizeBytes:size}]};
+ const own={file,sha256:sha,...metadataIdentity(st),createdAt:new Date(now).toISOString(),sourceVariant:variant,cacheEvictionEligible:false};
+ const common={artifactId,automationIdentity:key,scheduleRunId:'schedule-run',scheduled:true,benchmarkMode:'agent'};
+ const quick=failed?null:add('agent',{...common,kind:'run',level:'quick',summary:{measured:4,attempted:4,strictSuccessRate:.25,correctTasksPerMinute:1,disabled:0,cancelled:0,infrastructureFailures:0}});
+ const life=add('plan',{...common,kind:'scheduled-result',completed:!failed,stage:failed?'load':'complete',failure:failed?'Host resource guard stopped':null,reportIds:quick?[quick.id]:[],memorySafety:failed?{...fullGuard,breach:{code:'host_swap_pressure'},killRequested:true,swapoutDelta:3}:fullGuard});
+ const catalog=add('catalog',{automationCatalog:true,variants:[variant]}),cycle=add('plan',{kind:'automation-cycle',startedAt:new Date(now-1000).toISOString(),finishedAt:new Date(now+1000).toISOString(),catalogId:catalog.id,results:[{id:variant.id,...(!failed?{sha256:sha}:{}),downloadedBytes:size,resumedBytes:0,acquisition:{allowed:true,transferBytes:size},archiveIds:[life.id,...(quick?[quick.id]:[])]}]});
+ const state={schema:1,owned:{[sha]:own},attempts:{[key]:{sha256:sha,status:failed?'failed':'completed',archiveIds:[life.id,...(quick?[quick.id]:[])],retryAt:failed?new Date(now+60000).toISOString():null}},best:failed?null:{sha256:sha,archiveIds:[life.id,quick.id],strictSuccessRate:.25}};
+ const stateFile=path.join(home,'automation-state.json'),save=()=>atomicPrivateJson(stateFile,state);save();
+ const args={home,store,sha,expected,authorizationReceipt:receipt,fetchImpl:async()=>Response.json({id:expected.repo,sha:rev,private:false,gated:false,siblings:[{rfilename:expected.filename,size,lfs:{sha256:sha,size}}]}),verifySource:async()=>source};
+ return {home,file,store,state,stateFile,save,life,quick,catalog,cycle,args,add};
+}
+const cleanup=async f=>{f.store.close();await fs.rm(f.home,{recursive:true,force:true});};
+run('owner approved completed best release preserves best/history and exact full-copy allocation; default cannot auto reacquire',async()=>{
+ const f=await fixture();try{
+  const oldBest=stableHash(f.state.best),oldAttempts=stableHash(f.state.attempts),oldLife=stableHash(f.store.get(f.life.id));
+  const review=await reviewOwnerWeightRelease(f.args);assert.equal(review.status,'reviewable-owner-weight-release');assert.equal(review.review.bestAtReview,true);assert.equal(review.review.guardedCompleted,1);assert.equal(review.review.rawRecordsPreserved,true);
+  assert.equal((await fs.stat(f.file)).size,size);
+  const done=await reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest});assert.equal(done.status,'owner-weight-released');assert(done.observedFreeBytesDelta>0);await assert.rejects(fs.stat(f.file),/ENOENT/);
+  const state=JSON.parse(await fs.readFile(f.stateFile,'utf8'));assert.equal(stableHash(state.best),oldBest);assert.equal(stableHash(state.attempts),oldAttempts);assert.equal(stableHash(f.store.get(f.life.id)),oldLife);
+  assert.equal(state.owned[sha].ownerWeightReleaseCompletedId,done.completionId);assert.equal(f.store.get(done.completionId).payload.benchmarkRecordChanged,false);
+  const guard=domainReacquisitionBlocks(state,f.store);assert(guard.blocked.has(sha));assert.equal(guard.retirementUnsettled,false);
+ }finally{await cleanup(f);}
+});
+run('explicit old failed complete copy with future retry can be retired without rewriting failure or inventing a score',async()=>{
+ const f=await fixture({failed:true});try{const before=stableHash(f.state.attempts),review=await reviewOwnerWeightRelease(f.args);assert.equal(review.review.failedCleanupConfirmed,1);assert.equal(review.review.guardedCompleted,0);const done=await reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest});assert.equal(done.status,'owner-weight-released');const state=JSON.parse(await fs.readFile(f.stateFile,'utf8'));assert.equal(stableHash(state.attempts),before);assert.equal(state.attempts[key].status,'failed');assert(ownerWeightReleaseBlocks(state,f.store).blocked.has(sha));}finally{await cleanup(f);}
+});
+run('target proof rejects active lock, partial, hold, malformed evidence, wrong manifest, hard link and stale confirmation',async()=>{
+ const f=await fixture();try{
+  for(const change of [s=>s.attempts[key].partialPreserved=true,s=>s.attempts[key].status='running',s=>s.coverageCompletion={active:{artifactSha:sha}},s=>s.stagedStudy={active:{sha256:sha}}]){
+   const original=structuredClone(f.state);change(f.state);f.save();await assert.rejects(reviewOwnerWeightRelease(f.args));Object.assign(f.state,original);delete f.state.coverageCompletion;delete f.state.stagedStudy;f.save();
+  }
+  const unlock=acquireLock(path.join(f.home,'schedule'));try{await assert.rejects(reviewOwnerWeightRelease(f.args));}finally{unlock();}
+  await assert.rejects(reviewOwnerWeightRelease({...f.args,expected:{...expected,sizeBytes:size+1}}),/manifest differs/);
+  await fs.link(f.file,f.file+'.hard');await assert.rejects(reviewOwnerWeightRelease(f.args));await fs.unlink(f.file+'.hard');
+  const held=await fs.open(f.file,'r');try{await assert.rejects(reviewOwnerWeightRelease(f.args),/in use/);}finally{await held.close();}
+  const review=await reviewOwnerWeightRelease(f.args);await assert.rejects(reviewOwnerWeightRelease({...f.args,confirmDigest:'e'.repeat(64)}),/confirmation digest changed/);
+  assert.equal(f.store.list({kind:'plan',payloadKind:OWNER_RELEASE_INTENT}).length,0);assert.equal((await fs.stat(f.file)).size,size);
+  assert.throws(()=>ownerWeightReleaseProof({state:f.state,store:{...f.store,retirementHistoryEvidence:()=>Array.from({length:10000},(_,i)=>({id:String(i)}))},sha}),/bounded/);
+ }finally{await cleanup(f);}
+});
+run('post-intent cancellation leaves weight intact and blocks global work until explicit reconciliation',async()=>{
+ const f=await fixture();try{
+  const review=await reviewOwnerWeightRelease(f.args);let checks=0;
+  await assert.rejects(reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest,verifySource:async()=>{if(++checks===3)throw Error('synthetic post-intent cancellation');return source;}}),/intent unresolved/);
+  assert.equal((await fs.stat(f.file)).size,size);const state=JSON.parse(await fs.readFile(f.stateFile,'utf8'));assert.equal(domainReacquisitionBlocks(state,f.store).retirementUnsettled,true);assert.equal(f.store.list({kind:'plan',payloadKind:OWNER_RELEASE_DONE}).length,0);
+ }finally{await cleanup(f);}
+});
+run('post-intent new target archive row invalidates replay before unlink',async()=>{
+ const f=await fixture();try{const review=await reviewOwnerWeightRelease(f.args);let checks=0;
+  await assert.rejects(reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest,verifySource:async()=>{if(++checks===3)f.add('plan',{kind:'late-target-record',artifactId});return source;}}),/intent unresolved/);
+  assert.equal((await fs.stat(f.file)).size,size);assert.equal(domainReacquisitionBlocks(JSON.parse(await fs.readFile(f.stateFile,'utf8')),f.store).retirementUnsettled,true);
+ }finally{await cleanup(f);}
+});
+run('file opened by another process after intent is retained and unresolved, never unlinked',async()=>{
+ const f=await fixture();let held;
+ try{
+  const review=await reviewOwnerWeightRelease(f.args);let checks=0;
+  await assert.rejects(reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest,verifySource:async()=>{if(++checks===3)held=await fs.open(f.file,'r');return source;}}),/intent unresolved/);
+  assert.equal((await fs.stat(f.file)).size,size);assert.equal(domainReacquisitionBlocks(JSON.parse(await fs.readFile(f.stateFile,'utf8')),f.store).retirementUnsettled,true);
+ }finally{await held?.close();await cleanup(f);}
+});
