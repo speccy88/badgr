@@ -180,7 +180,12 @@ the complete bounded history and a digest of every linked raw observation.
 A failed lifecycle may contain performance, Quick, or incomplete domain
 observations: these are preserved, not described as nonexistent. A partial
 coverage batch must have all exact linked trial references and a unique
-finalization-unavailable receipt, with no finalized cohort. Direct partial
+finalization-unavailable receipt, with no finalized cohort. The exact reviewed
+pre-native-adapter-label public runner closure may retain its original
+`llama.cpp` transport label only when the independent historical CUDA
+engine, hardware, launch, residency, manifest and raw trial proof all match.
+No generic alias is inferred for unknown runner sources; the original
+manifest and trial labels are never rewritten. Direct partial
 domain reports remain incomplete and their measured counts remain visible.
 No guarded measurement or completed cohort is manufactured.
 

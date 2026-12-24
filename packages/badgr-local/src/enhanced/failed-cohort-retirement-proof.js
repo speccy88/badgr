@@ -18,6 +18,13 @@ const exactArray=(a,max=100)=>Array.isArray(a)&&a.length<=max&&new Set(a).size==
 const linked=(p,l)=>p?.scheduled===true&&p.benchmarkMode==='agent'&&p.artifactId===l.artifactId&&p.scheduleRunId===l.scheduleRunId&&p.automationIdentity===l.automationIdentity&&p.model===l.model&&eq(p.hardware,l.hardware);
 const measuredStatuses=new Set(['completed','model_failure','model_protocol_failure','timeout','budget_exceeded']),rawHash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const exactRawTrial=(t,c,budget)=>t&&c&&t.id===c.id&&t.version===c.version&&t.seed===c.seed&&t.category===c.category&&t.mode===c.mode&&(measuredStatuses.has(t.status)?t.fixtureHash===rawHash(c.fixture)&&eq(t.budget,{...DEFAULT_BUDGET,...c.budget,...budget})&&typeof t.strictSuccess==='boolean'&&(t.status==='completed')===t.strictSuccess&&Number.isFinite(t.elapsedSeconds)&&t.elapsedSeconds>0&&(c.mode!=='agent'||t.isolation?.verified===true):['infrastructure_failure','cancelled','disabled'].includes(t.status)&&t.strictSuccess===false);
+// Exact independently reproduced public source closure before native adapter
+// identity was fixed. That runner used the generic managed transport label;
+// it did not change the actual CUDA engine/launch/residency evidence.
+// The archived adapter label and trial data are never rewritten.
+const LEGACY_ADAPTER_COMMIT='910345baface60f6164bd2f5cc3818a1655c0d80';
+const LEGACY_ADAPTER_SOURCE='1d7cb2d3de571563ebd3504a75881aa6673490031aa64baf2909d9bf5afd18a5';
+const knownHistoricalTransport=(m,runtime)=>runtime==='llama.cpp-cuda'&&m?.adapter?.kind==='llama.cpp'&&m.runnerSourceProof?.commit===LEGACY_ADAPTER_COMMIT&&validSourceProof(m.runnerSourceProof)&&stableHash(m.runnerSourceProof)===LEGACY_ADAPTER_SOURCE;
 const knownFailures=new Set(['telemetry_unavailable','telemetry_stale','host_swap_pressure']);
 const knownStages=new Set(['load','performance','quick','domain-scorecard','coverage-resume']);
 const flags=['scheduled-promotion','scheduled-domain-promotion','scheduled-coverage-promotion'];
@@ -61,15 +68,15 @@ export function failedCohortProof({state,store,preview,sha,scopeFor,now=Date.now
  const rows=index.filter(r=>r.target||r.finalization).map(r=>{const row=store.get(r.id);requireProof(row,'Selected archive row unavailable');return row;});
  const selected=rows.filter(r=>r.payload?.artifactId===shaId(sha)||r.payload?.artifactSha===sha||r.payload?.manifest?.artifactSha256===sha||r.payload?.execution?.artifactSha256===sha);
  const byId=new Map(selected.map(r=>[r.id,r]));
- const linkedReports=new Map(),batchRefs=new Map(),unavailable=new Set(),evidence=[],cases=buildDomainCases(),caseById=new Map(cases.map(c=>[c.id,c]));
+ const linkedReports=new Map(),batchRefs=new Map(),unavailable=new Set(),evidence=[],legacyAdapterManifests=[],cases=buildDomainCases(),caseById=new Map(cases.map(c=>[c.id,c]));
  for(const life of lives.values())for(const id of life.payload.reportIds){
   const r=byId.get(id),p=r?.payload;
   requireProof(r&&linked(p,life.payload)&&!linkedReports.has(id),'Failed lifecycle report missing or ambiguous');
   requireProof((r.kind==='performance'&&p.kind==='run'&&p.comparable!==true)||(r.kind==='agent'&&p.kind==='run'&&['quick','domain-scorecard-v1'].includes(p.level))||(r.kind==='plan'&&(p.kind==='coverage-batch'||flags.includes(p.kind))),'Independent or unknown scored report protected');
   if(r.kind==='agent'&&p.level==='domain-scorecard-v1')requireProof(p.domainScorecard?.protocol==='domain-scorecard-v1'&&p.domainScorecard.scope==='dedicated'&&p.domainScorecard.complete===false&&safeCount(p.summary?.measured,27)&&p.summary.measured<27,'Direct domain observation is not incomplete');
   if(p.kind==='coverage-batch'){
-   const m=p.manifest,expected=lifeConfigs.get(life.id);
-   requireProof(p.status==='partial'&&HEX.test(p.cohortId??'')&&stableHash(m)===p.cohortId&&m?.artifactSha256===sha&&m.protocol==='coverage-resume-v1'&&m.fixtureProtocol==='domain-scorecard-v1'&&m.revision===own.sourceVariant.revision&&m.adapter?.kind===runtime&&m.residency===life.payload.memorySafety.residency&&m.engine?.version===life.payload.engineEvidence?.version&&eq(m.hardware,hardwareProfile(life.payload.hardware,runtime))&&eq(m.launchConfig,expected)&&Object.entries(expected).every(([k,v])=>m.actualConfig?.[k]===v)&&validSourceProof(m.runnerSourceProof),'Exact partial coverage manifest differs from pinned historical execution');
+   const m=p.manifest,expected=lifeConfigs.get(life.id),legacyTransport=knownHistoricalTransport(m,runtime);
+   requireProof(p.status==='partial'&&HEX.test(p.cohortId??'')&&stableHash(m)===p.cohortId&&m?.artifactSha256===sha&&m.protocol==='coverage-resume-v1'&&m.fixtureProtocol==='domain-scorecard-v1'&&m.revision===own.sourceVariant.revision&&(m.adapter?.kind===runtime||legacyTransport)&&m.residency===life.payload.memorySafety.residency&&m.engine?.version===life.payload.engineEvidence?.version&&eq(m.hardware,hardwareProfile(life.payload.hardware,runtime))&&eq(m.launchConfig,expected)&&Object.entries(expected).every(([k,v])=>m.actualConfig?.[k]===v)&&validSourceProof(m.runnerSourceProof),'Exact partial coverage manifest differs from pinned historical execution');
    const canonical=coverageManifest({...m,protocol:m.fixtureProtocol});
    requireProof(eq(canonical.manifest,m)&&canonical.cohortId===p.cohortId,'Noncanonical coverage manifest or fixture universe');
    requireProof(p.priorMeasured===0&&p.missingBefore===27&&safeCount(p.newMeasured,26)&&p.newMeasured>0&&exactArray(p.trialRefs?.map(x=>x.caseId),27)&&exactArray(p.trialRefs?.map(x=>x.trialId),27)&&p.trialRefs.length===p.newMeasured&&exactArray(p.plannedCaseIds,27)&&exactArray(p.attemptedCaseIds,27)&&p.plannedCaseIds.every(id=>caseById.has(id))&&p.attemptedCaseIds.every(id=>p.plannedCaseIds.includes(id))&&store.listCoverageFinalizations(p.cohortId).length===0,'Coverage batch is not purely unfinalized failed partial evidence');
@@ -80,6 +87,7 @@ export function failedCohortProof({state,store,preview,sha,scopeFor,now=Date.now
     batchRefs.set(ref.trialId,{ref,batch:r,life});known.set(c.id,{...ref,trial:t.trial});
    }
    requireProof(eq(p.coverageReport,summarizeCoverage({identity:canonical,cases,known}))&&p.coverageReport.complete===false,'Partial coverage summary differs from raw verified trials');
+   if(legacyTransport)legacyAdapterManifests.push({batchId:r.id,cohortId:p.cohortId,runnerSourceDigest:LEGACY_ADAPTER_SOURCE,archivedAdapterKind:m.adapter.kind,nativeRuntime:runtime});
   }
   linkedReports.set(id,{r,life});
  }
@@ -122,5 +130,5 @@ export function failedCohortProof({state,store,preview,sha,scopeFor,now=Date.now
  for(const [id,x] of linkedReports)if(x.r.payload.kind==='coverage-batch')requireProof(unavailable.has(id),'Explicit failed finalization receipt unavailable');
  for(const id of batchRefs.keys())requireProof(byId.has(id),'Referenced partial trial unavailable');
  requireProof(evidence.length>0&&evidence.length<1000,'Bounded exact artifact evidence unavailable');
- return {schema:1,kind:'failed-cohort-retirement-proof-v1',artifactSha:sha,scope,ownedDigest:stableHash(own),attempts:attemptProofs.sort((a,b)=>a.key.localeCompare(b.key)),supersededTransfers:terminal.supersededTransfers,records:evidence.sort((a,b)=>a.id.localeCompare(b.id)),rawRecordsPreserved:true,guardedMeasurementCount:0,partialCoverageTrialCount:batchRefs.size,directDomainMeasuredCount:[...linkedReports.values()].filter(x=>x.r.payload.level==='domain-scorecard-v1').reduce((n,x)=>n+x.r.payload.summary.measured,0),measured:false,allowRetry:false};
+ return {schema:1,kind:'failed-cohort-retirement-proof-v1',artifactSha:sha,scope,ownedDigest:stableHash(own),attempts:attemptProofs.sort((a,b)=>a.key.localeCompare(b.key)),supersededTransfers:terminal.supersededTransfers,records:evidence.sort((a,b)=>a.id.localeCompare(b.id)),rawRecordsPreserved:true,guardedMeasurementCount:0,partialCoverageTrialCount:batchRefs.size,legacyAdapterManifests:legacyAdapterManifests.sort((a,b)=>a.batchId.localeCompare(b.batchId)),directDomainMeasuredCount:[...linkedReports.values()].filter(x=>x.r.payload.level==='domain-scorecard-v1').reduce((n,x)=>n+x.r.payload.summary.measured,0),measured:false,allowRetry:false};
 }

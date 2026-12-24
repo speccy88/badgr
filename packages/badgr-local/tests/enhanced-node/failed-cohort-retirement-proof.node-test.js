@@ -147,3 +147,37 @@ test('failed ordinary performance and Quick raw records are preserved; partial l
  q.payload.summary.measured=3;assert.throws(f.verify,/Quick summary differs/);q.payload.summary.measured=4;
  p.payload.trials[0].status='changed';assert.throws(f.verify,/Raw performance observation roster/);
 });
+
+// Public tracked relative paths + file digests reproduced from the exact
+// old clean Git tree; no user archive/manifests/data in this fixture.
+const knownLegacyProof=JSON.parse(await fs.readFile(new URL('./fixtures/legacy-runner-source-910345b.json',import.meta.url),'utf8'));
+function historicalAdapterFixture({source=knownLegacyProof,adapterKind='llama.cpp'}={}){
+ const f=fixture(),p=f.batch.payload,m={...p.manifest,runnerSourceProof:source,adapter:{...p.manifest.adapter,kind:adapterKind}},cohortId=stableHash(m),raw=f.trial.payload.trial;
+ p.manifest=m;p.cohortId=cohortId;f.trial.payload.cohortId=cohortId;raw.adapter=adapterKind;
+ p.coverageReport=summarizeCoverage({identity:{manifest:m,cohortId},cases:buildDomainCases(),known:new Map([[p.trialRefs[0].caseId,{...p.trialRefs[0],trial:raw}]])});
+ return f;
+}
+test('exact old generic transport label accepted without rewriting immutable historical manifest or measured trial',()=>{
+ const f=historicalAdapterFixture(),before=stableHash(f.rows),r=f.verify();
+ assert.equal(knownLegacyProof.commit,'910345baface60f6164bd2f5cc3818a1655c0d80');
+ assert.equal(stableHash(knownLegacyProof),'1d7cb2d3de571563ebd3504a75881aa6673490031aa64baf2909d9bf5afd18a5');
+ assert.deepEqual(r.legacyAdapterManifests,[{batchId:f.batch.id,cohortId:f.batch.payload.cohortId,runnerSourceDigest:stableHash(knownLegacyProof),archivedAdapterKind:'llama.cpp',nativeRuntime:'llama.cpp-cuda'}]);
+ assert.equal(r.guardedMeasurementCount,0);assert.equal(r.partialCoverageTrialCount,1);assert.equal(stableHash(f.rows),before);
+ assert.equal(f.batch.payload.manifest.adapter.kind,'llama.cpp');assert.equal(f.trial.payload.trial.adapter,'llama.cpp');
+});
+test('unknown generic aliases or modified exact legacy source and independent guard evidence remain protected',()=>{
+ const altered=structuredClone(knownLegacyProof);altered.files[0].sha256='f'.repeat(64);altered.closureDigest=stableHash(altered.files);
+ for(const f of [
+  historicalAdapterFixture({source:runnerProof}),
+  historicalAdapterFixture({source:{...knownLegacyProof,commit:'e'.repeat(40)}}),
+  historicalAdapterFixture({source:altered}),
+  historicalAdapterFixture({adapterKind:'llama.cpp-metal'}),
+ ])assert.throws(f.verify,/Exact partial coverage manifest/);
+ for(const mutate of [
+  f=>f.b.life.payload.memorySafety.residency='cpu-reported',
+  f=>f.b.life.payload.memorySafety.strictCudaEvidence.state='unknown',
+  f=>f.b.life.payload.engineEvidence.version='other',
+  f=>f.trial.payload.trial.adapter='llama.cpp-cuda',
+  f=>f.batch.payload.manifest.launchConfig.gpuLayers=0,
+ ]){const f=historicalAdapterFixture();mutate(f);assert.throws(f.verify);}
+});
