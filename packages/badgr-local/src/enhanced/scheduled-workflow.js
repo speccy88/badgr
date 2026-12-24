@@ -1,3 +1,8 @@
+import {normalizeGeneralModelReference,verifyGeneralModel} from './general-model-identity.js';
+import {GENERAL_PROTOCOL} from './general-intelligence.js';
+import {validateGeneralMode,collectGeneralCohort,runGeneralBatch} from './general-runtime.js';
+import {finalizeGeneralBatch,recoverGeneralCohort} from './general-archive.js';
+import {validSourceProof} from './coverage-finalization.js';
 import {DORY2_TEST_CONTEXT} from './dory2-planning.js';
 import {exactDory2InitialConfig,issueDory2VerifiedArtifactReceipt,verifiedDory2Capability} from './dory2-capability.js';
 import {loadDomainBackfillReservation,verifyDomainBackfillLink} from './domain-backfill.js';
@@ -10,6 +15,7 @@ import {finalizeCoverageBatch} from './coverage-finalization.js';
 import {collectCoverageIdentity,collectQuickExecutionProof,runCoverageBatch,recoverCoverage,COVERAGE_PROTOCOL} from './coverage-resume.js';
 import {runProfessionalStudy,selectProfessionalCases,PROFESSIONAL_PROTOCOL} from './professional-work.js';
 import {runDomainStudy,summarizeDomainScorecard,selectDomainCases,DOMAIN_PROTOCOL} from './domain-scorecard.js';
+import {AGENTIC_PROTOCOL} from './agentic-rating.js';
 import {exactStat,metadataIdentity,sameMetadata,normalWindowsPath} from './file-identity.js';
 import {waitForStableResources} from './resource-stabilization.js';
 import {buildOpenEndedCases,generateSyntheticAnswer,judgeSyntheticAnswer} from './ai-eval.js';
@@ -70,7 +76,7 @@ function candidate(c){
  const sha256=c.sha256.toLowerCase(),artifactId='sha256:'+sha256;
  const key=artifactId+':'+stableHash({kind:options.kind,binary:options.binary,config:options.config,engineProfile:options.engineProfile??null,optimization:options.optimization??null}).slice(0,32);
  const modality=lfm3ArtifactModality(sha256,c.revision),modelName=modality==='text-only-decoder'?c.modelName.slice(0,180)+' (text-only decoder)':c.modelName;
- return {id:c.id,key,artifactId,sha256,revision:/^[a-f0-9]{40}$/.test(c.revision??'')?c.revision:null,modelPath:c.modelPath,modelName,backend:options};
+ return {id:c.id,key,artifactId,sha256,revision:/^[a-f0-9]{40}$/.test(c.revision??'')?c.revision:null,modelPath:c.modelPath,modelName,backend:options,...(c.generalModel!==undefined?{generalModel:normalizeGeneralModelReference(c.generalModel)}:{})};
 }
 function studySettings(value,contextTokens){
  if(value===undefined)return null;
@@ -87,7 +93,8 @@ function settings(config){
  if(!['badgr.synthetic.v1',PRACTICAL_PROTOCOL].includes(promotionProtocol))throw Error('Unknown promotion protocol');
  if(promotionProtocol===PRACTICAL_PROTOCOL&&![6,12].includes(p.maxStandardCases??12))throw Error('Practical holdout requires 6 or 12 cases');
  const domainStudyPolicy=d.policy??'promoted';if(!['promoted','all-completed'].includes(domainStudyPolicy))throw Error('Invalid domain study policy');
- const domainTier=d.tier??"screen";if(!["screen","professional"].includes(domainTier))throw Error("Invalid domain tier");
+ const domainTier=d.tier??"screen";if(!["screen","professional","agentic"].includes(domainTier))throw Error("Invalid domain tier");
+ if(domainTier==="agentic"&&(d.enabled!==true||d.resume!==true||config.domainBackfill===true))throw Error("Agentic rating requires exact resumable coverage with no historical backfill");
  const professional=domainTier==="professional",domainCases=integer(d.maxCases,professional?24:27,professional?8:9,professional?24:27,"domainStudy.maxCases");if(domainCases%(professional?8:9))throw Error("Invalid balanced domain case cap");
  const stableMs=integer(z.stableMs,10000,1000,30000,'stableMs'),maxWaitMs=integer(z.maxWaitMs,60000,stableMs,180000,'maxWaitMs'),intervalMs=integer(z.intervalMs,1000,100,stableMs,'stabilizationIntervalMs');
  if(j.enabled===true&&(typeof j.model!=='string'||!/^gpt-[A-Za-z0-9._-]{1,80}$/.test(j.model)))throw Error('Invalid optional AI judge model');
@@ -294,7 +301,8 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    validateEngineProfile(c.backend.kind,c.backend.engineProfile,c.backend.optimization,{managed:true});
   }
  }
- const mode=config.benchmarkMode??'agent';if(!['agent','inference'].includes(mode))throw Error('Invalid benchmark mode');
+ const mode=config.benchmarkMode??'agent';if(!['agent','inference','general-intelligence'].includes(mode))throw Error('Invalid benchmark mode');
+ if(mode==='general-intelligence')validateGeneralMode(config,candidates,s);else if(config.generalIntelligence!==undefined||candidates.some(c=>c.generalModel))throw Error('General configuration requires exclusive General benchmark mode');
  if(config.coverageExpectedCohort!==undefined&&(!config.coverageOnly||!isHash(config.coverageExpectedCohort)))throw Error('Invalid expected coverage cohort');
  if(config.practicalFollowup!==undefined&&(!isHash(config.practicalFollowup)||config.automationIdentity!==config.practicalFollowup||candidates.length!==1||mode!=='agent'||s.study||config.coverageOnly||config.captureQuickBaselineProof||s.domainStudy||s.promote||s.aiJudge||candidates[0].backend.optimization))throw Error('Invalid exclusive practical-only reservation');
  if(config.captureQuickBaselineProof!==undefined&&typeof config.captureQuickBaselineProof!=='boolean')throw Error('Invalid quick proof opt-in');
@@ -302,7 +310,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  if(config.domainBackfill===true&&(!config.coverageOnly||config.coverageExpectedCohort||candidates.length!==1||s.promote||s.aiJudge||candidates[0].backend.optimization))throw Error('Invalid exclusive initial domain reservation');
  if(config.coverageOnly===true&&(!s.domainStudy||!s.domainResume||mode!=='agent'||s.study))throw Error('Coverage-only reuse requires opt-in exact agent coverage');
  if(s.study?.kind==='sampling'&&mode!=='agent')throw Error('Taguchi sampling study requires the agent quality workload');
- const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:s.study?.workload??(mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null};
+ const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:s.study?.workload??(mode==='inference'?'badgr.automation-inference.v1':mode==='general-intelligence'?GENERAL_PROTOCOL:'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null,...(mode==='general-intelligence'?{generalBatch:config.generalIntelligence}:{})};
  if(dryRun)return runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
  if(config.enabled!==true||!store?.add||(mode==='agent'&&(!config.sandboxImage||typeof config.sandboxImage!=='string')))throw Error('Real workflow requires enabled=true, private store, and an explicitly selected local sandbox image');
  if(config.allowDownloads===true)throw Error('Scheduled automatic download is not implemented; acquire and verify artifacts separately');
@@ -322,10 +330,11 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   const c=byKey.get(id),p=prepared.get(id),start=now();
   if(!c||!p)return {completed:false};
   const reportIds=[],runId=randomUUID();
-  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null,domainBackfill=null;
+  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null,domainBackfill=null,generalSourceBefore=null,generalCohort=null,generalBatchId=null,generalModelProof=null;
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
    const computedSha256=await verifyArtifact(p.info,c,signal);
+   if(mode==='general-intelligence'){generalModelProof=verifyGeneralModel({store,candidate:c,info:p.info,computedSha256,metadata:await readGgufMetadata(p.info.actual,{maxBytes:64*2**20})});generalSourceBefore=await quickSourceProof({signal});if(!validSourceProof(generalSourceBefore))throw Error('Verified clean General source closure unavailable before launch');}
    const dory2ArtifactReceipt=exactDory2InitialConfig(c.backend.config)?issueDory2VerifiedArtifactReceipt(p.info,c,computedSha256):null;
    if(exactDory2InitialConfig(c.backend.config)&&!dory2ArtifactReceipt)throw Error('Dory2 exact artifact receipt unavailable after full SHA verification');
    const refreshed=await preflight(c,p.info,config,s,home,{store,now});
@@ -367,6 +376,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    // Always full discrete GPU offload for scheduled CUDA; runtime verifies logs and
    // actual CUDA device/KV placement. The watchdog independently samples live memory.
    if(c.backend.kind==='llama.cpp-cuda')launchConfig.gpuLayers=10000;
+   if(mode==='general-intelligence')Object.assign(launchConfig,{contextTokens:4096,batchSize:256,microbatchSize:256,cacheTypeK:'f16',cacheTypeV:'f16'});
    stage='memory-prelaunch';
    const guardedSample=async(args)=>{
     // Native independent memory/host counters and runtime placement/SSD logs are
@@ -376,7 +386,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    };
    watchdog=memoryWatchdogFactory({kind:c.backend.kind,limits:s,getChild:()=>backend?.child??null,signal:m.signal,sample:guardedSample,intervalMs:memoryIntervalMs,sampleTimeoutMs:memorySampleTimeoutMs,optimization:c.backend.optimization,initialCounters:stabilization.initialCounters});
    if(!await watchdog.arm()){failure=watchdog.reason()??'Memory guard could not be armed';if(/host swap-out|host available memory|gpu memory|page-out|memory.pressure/i.test(failure))resourceDeferral={category:'prelaunch-resource-stabilization',reason:'counter-or-reserve-changed-before-launch',runtimeStarted:false};return {completed:false}}
-   backend=backendFactory({...c.backend,config:launchConfig,...(dory2ArtifactReceipt?{dory2ArtifactReceipt}:{}),strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>watchdog.childStarted(child),modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
+   backend=backendFactory({...c.backend,config:launchConfig,...(mode==='general-intelligence'?{generalIntelligence:true}:{}),...(dory2ArtifactReceipt?{dory2ArtifactReceipt}:{}),strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>watchdog.childStarted(child),modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
    stage='load';
    const load=await backend.load(backend.model,launchConfig,{signal:watchdog.signal});
    if(!load?.managed)throw Error('Scheduled workflow refuses externally owned runtime');
@@ -385,6 +395,29 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    optimizationEvidence=load.optimization?{load:load.optimization}:null;
    if(c.backend.optimization&&!load.optimization)throw Error('Opted-in SSD optimization did not provide runtime evidence');
    if(!await watchdog.verifyLoaded(load)){failure=watchdog.reason()??'Memory or residency safety check failed';return {completed:false}}
+
+   if(mode==='general-intelligence'){
+    stage='general-direct-closed-book';
+    generalCohort=await collectGeneralCohort({candidate:c,modelProof:generalModelProof,load,backend,hardware:p.hardware,source:generalSourceBefore,signal:watchdog.signal});
+    if(config.generalIntelligence.expectedCohortId!==undefined&&generalCohort.identity!==config.generalIntelligence.expectedCohortId)throw Error('General expected active cohort differs: no inference executed');
+    const prior=recoverGeneralCohort({store,cohort:generalCohort});
+    if(prior.scorecard.complete){reportIds.push(record('plan',{kind:'general-already-complete',cohortId:generalCohort.identity,scorecard:prior.scorecard}));completed=true;return {completed:true};}
+    const attempts=[];
+    const run=await runGeneralBatch({backend,cohort:generalCohort,prior:prior.observed,cap:config.generalIntelligence.batchCap,signal:watchdog.signal,remainingMs:()=>maxRunMs-(now()-start),timeoutMs:s.requestTimeoutMs,onAttempt:trial=>{
+      const attemptId=record('plan',{kind:'general-attempt',cohortId:generalCohort.identity,trial});
+      const row=store.get(attemptId);if(stableHash(row?.payload?.trial)!==stableHash(trial))throw Error('General attempt changed by archive privacy normalization; cohort quarantined');
+      attempts.push({id:attemptId,digest:stableHash(row)});
+    }});
+    if(attempts.length){
+      // Confirm actual running engine/library closure still matches before unload.
+      const after=await collectGeneralCohort({candidate:c,modelProof:generalModelProof,load,backend,hardware:p.hardware,source:generalSourceBefore,signal:watchdog.signal});
+      if(stableHash(after)!==stableHash(generalCohort))throw Error('General runtime identity changed during session');
+      generalBatchId=record('plan',{kind:'general-batch',cohort:generalCohort,modelEvidence:generalModelProof.evidence,sourceBefore:generalSourceBefore,attempts,cohortComplete:run.complete,priorCount:prior.observed.length});
+      reportIds.push(generalBatchId);
+      completed=!watchdog.signal.aborted;
+    }
+    return {completed};
+   }
 
    const adapter=backendAdapter(backend,load,c.backend.kind);
    const budget={context:s.contextTokens,maxTokens:s.maxTokens,timeoutMs:s.taskTimeoutMs,requestTimeoutMs:s.requestTimeoutMs,...(config.benchmark?.sampling? s.sampling:{})};
@@ -433,7 +466,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    }
    if(config.coverageOnly===true){
     stage='coverage-only';
-    const domainProtocol=s.domainTier==='professional'?PROFESSIONAL_PROTOCOL:DOMAIN_PROTOCOL,domainBudget={...budget,maxTokens:Math.max(budget.maxTokens,768)};
+    const domainProtocol=s.domainTier==='professional'?PROFESSIONAL_PROTOCOL:s.domainTier==='agentic'?AGENTIC_PROTOCOL:DOMAIN_PROTOCOL,domainBudget={...budget,maxTokens:Math.max(budget.maxTokens,768)};
     const identity=await coverageIdentity({protocol:domainProtocol,candidate:c,hardware:p.hardware,launchConfig,load,backend,sandbox:p.sandbox,budget:domainBudget,adapter,home,signal:watchdog.signal});
     if(config.coverageExpectedCohort&&config.coverageExpectedCohort!==identity.cohortId)throw Error('Unmatched exact-cohort coverage reuse');
     const history=recoverCoverage({store,identity});
@@ -476,7 +509,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    stage='quick';
    const quick=await runAgent('quick',quickCases);
    if(quick.results.length!==quickCases.length||quick.summary?.infrastructureFailures||quick.summary?.disabled||quick.summary?.cancelled||watchdog.signal.aborted){
-    if(s.domainStudy&&s.domainStudyPolicy==='all-completed')reportIds.push(record('plan',{kind:'scheduled-domain-promotion',runId,domainPromotion:'quick-unsafe-or-incomplete',domainStudyPolicy:s.domainStudyPolicy,requestedCases:s.domainCases,selectedCases:0,protocol:s.domainResume?COVERAGE_PROTOCOL:s.domainTier==='professional'?PROFESSIONAL_PROTOCOL:DOMAIN_PROTOCOL}));
+    if(s.domainStudy&&s.domainStudyPolicy==='all-completed')reportIds.push(record('plan',{kind:'scheduled-domain-promotion',runId,domainPromotion:'quick-unsafe-or-incomplete',domainStudyPolicy:s.domainStudyPolicy,requestedCases:s.domainCases,selectedCases:0,protocol:s.domainResume?COVERAGE_PROTOCOL:s.domainTier==='professional'?PROFESSIONAL_PROTOCOL:s.domainTier==='agentic'?AGENTIC_PROTOCOL:DOMAIN_PROTOCOL}));
     return {completed:false};
    }
    if(config.captureQuickBaselineProof===true&&s.promotionProtocol==='badgr.synthetic.v1'&&eligible(quick,'quick',quickCases.length,s)&&maxRunMs-(now()-start)>30000&&!watchdog.signal.aborted){
@@ -488,7 +521,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    }
    let promotion='not-requested';
    let domainPromotion='not-requested';
-   const professional=s.domainTier==='professional', domainProtocol=professional?PROFESSIONAL_PROTOCOL:DOMAIN_PROTOCOL;
+   const professional=s.domainTier==='professional', domainProtocol=professional?PROFESSIONAL_PROTOCOL:s.domainTier==='agentic'?AGENTIC_PROTOCOL:DOMAIN_PROTOCOL;
    let selectedDomainCases=s.domainCases;
    const measureDomain=async()=>{
    if(s.domainStudy&&promotion!=='incomplete'&&!watchdog.signal.aborted){
@@ -587,6 +620,14 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(signal.aborted||watchdog?.signal.aborted)completed=false;
    const memorySafety=watchdog?.report(cleanup)??null;
    const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence,hostLoading,stabilization:stabilization?.report??null,resourceDeferral});
+   if(generalBatchId&&completed&&!signal.aborted){
+    try{
+     const sourceAfter=await quickSourceProof({signal}),finalized=finalizeGeneralBatch({store,batchId:generalBatchId,lifecycleId:recordId,sourceAfter});
+     record('plan',finalized);
+     const resumed=recoverGeneralCohort({store,cohort:generalCohort});
+     record('plan',{kind:'general-intelligence-scorecard',cohortId:generalCohort.identity,finalizationIds:resumed.finalizationIds,scorecard:resumed.scorecard,complete:resumed.scorecard.complete});
+    }catch{completed=false;record('plan',{kind:'general-finalization-unavailable',cohortId:generalCohort?.identity,batchId:generalBatchId,lifecycleId:recordId,reason:'exact-source-guard-or-lineage-unavailable'});}
+   }
    if(practicalPlanProof&&practicalRunId&&completed&&!signal.aborted){
     try{
      const source=await quickSourceProof({signal}),life=store.get(recordId),run=store.get(practicalRunId);

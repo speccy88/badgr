@@ -11,6 +11,18 @@ import {reviewOwnerWeightRelease} from '../../src/enhanced/owner-weight-release.
 import {ownerWeightReleaseProof} from '../../src/enhanced/owner-weight-release-proof.js';
 import {ownerWeightReleaseBlocks,OWNER_RELEASE_INTENT,OWNER_RELEASE_DONE} from '../../src/enhanced/owner-weight-release-journal.js';
 import {domainReacquisitionBlocks} from '../../src/enhanced/domain-reacquisition.js';
+// The OS free-space counter is volume-wide, so parallel test workers can
+// consume a tiny fixture's reclaimed blocks. Only the synthetic space counter
+// for this exact managed root is controlled; real unlink/identity checks run.
+const nativeStatfs=fs.statfs;
+function scopedFreeSpace(t,home,target,delta=2**20){
+ const managed=path.join(home,'managed-models');
+ return t.mock.method(fs,'statfs',async (file,...args)=>{
+  if(file!==managed)return nativeStatfs(file,...args);
+  let absent=false;try{await fs.lstat(target);}catch(e){if(e.code!=='ENOENT')throw e;absent=true;}
+  return {bsize:4096,bavail:(4*2**30+(absent?delta:0))/4096};
+ });
+}
 const run=(name,fn)=>test(name,{skip:process.platform!=='linux'},fn);
 const receipt='d'.repeat(64),key='a'.repeat(64),rev='b'.repeat(40),size=8*2**20,bytes=Buffer.alloc(size,42);bytes.write('GGUF');
 const sha=createHash('sha256').update(bytes).digest('hex'),artifactId='sha256:'+sha;
@@ -34,19 +46,19 @@ async function fixture({failed=false}={}){
  return {home,file,store,state,stateFile,save,life,quick,catalog,cycle,args,add};
 }
 const cleanup=async f=>{f.store.close();await fs.rm(f.home,{recursive:true,force:true});};
-run('owner approved completed best release preserves best/history and exact full-copy allocation; default cannot auto reacquire',async()=>{
+run('owner approved completed best release preserves best/history and exact full-copy allocation; default cannot auto reacquire',async t=>{
  const f=await fixture();try{
   const oldBest=stableHash(f.state.best),oldAttempts=stableHash(f.state.attempts),oldLife=stableHash(f.store.get(f.life.id));
   const review=await reviewOwnerWeightRelease(f.args);assert.equal(review.status,'reviewable-owner-weight-release');assert.equal(review.review.bestAtReview,true);assert.equal(review.review.guardedCompleted,1);assert.equal(review.review.rawRecordsPreserved,true);
   assert.equal((await fs.stat(f.file)).size,size);
-  const done=await reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest});assert.equal(done.status,'owner-weight-released');assert(done.observedFreeBytesDelta>0);await assert.rejects(fs.stat(f.file),/ENOENT/);
+  const mock=scopedFreeSpace(t,f.home,f.file);let done;try{done=await reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest});}finally{mock.mock.restore();}assert.equal(fs.statfs,nativeStatfs);assert.equal(done.status,'owner-weight-released');assert.equal(done.observedFreeBytesDelta,2**20);await assert.rejects(fs.stat(f.file),/ENOENT/);
   const state=JSON.parse(await fs.readFile(f.stateFile,'utf8'));assert.equal(stableHash(state.best),oldBest);assert.equal(stableHash(state.attempts),oldAttempts);assert.equal(stableHash(f.store.get(f.life.id)),oldLife);
   assert.equal(state.owned[sha].ownerWeightReleaseCompletedId,done.completionId);assert.equal(f.store.get(done.completionId).payload.benchmarkRecordChanged,false);
   const guard=domainReacquisitionBlocks(state,f.store);assert(guard.blocked.has(sha));assert.equal(guard.retirementUnsettled,false);
  }finally{await cleanup(f);}
 });
-run('explicit old failed complete copy with future retry can be retired without rewriting failure or inventing a score',async()=>{
- const f=await fixture({failed:true});try{const before=stableHash(f.state.attempts),review=await reviewOwnerWeightRelease(f.args);assert.equal(review.review.failedCleanupConfirmed,1);assert.equal(review.review.guardedCompleted,0);const done=await reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest});assert.equal(done.status,'owner-weight-released');const state=JSON.parse(await fs.readFile(f.stateFile,'utf8'));assert.equal(stableHash(state.attempts),before);assert.equal(state.attempts[key].status,'failed');assert(ownerWeightReleaseBlocks(state,f.store).blocked.has(sha));}finally{await cleanup(f);}
+run('explicit old failed complete copy with future retry can be retired without rewriting failure or inventing a score',async t=>{
+ const f=await fixture({failed:true});try{const before=stableHash(f.state.attempts),review=await reviewOwnerWeightRelease(f.args);assert.equal(review.review.failedCleanupConfirmed,1);assert.equal(review.review.guardedCompleted,0);const mock=scopedFreeSpace(t,f.home,f.file);let done;try{done=await reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest});}finally{mock.mock.restore();}assert.equal(fs.statfs,nativeStatfs);assert.equal(done.status,'owner-weight-released');const state=JSON.parse(await fs.readFile(f.stateFile,'utf8'));assert.equal(stableHash(state.attempts),before);assert.equal(state.attempts[key].status,'failed');assert(ownerWeightReleaseBlocks(state,f.store).blocked.has(sha));}finally{await cleanup(f);}
 });
 run('target proof rejects active lock, partial, hold, malformed evidence, wrong manifest, hard link and stale confirmation',async()=>{
  const f=await fixture();try{
@@ -82,4 +94,19 @@ run('file opened by another process after intent is retained and unresolved, nev
   await assert.rejects(reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest,verifySource:async()=>{if(++checks===3)held=await fs.open(f.file,'r');return source;}}),/intent unresolved/);
   assert.equal((await fs.stat(f.file)).size,size);assert.equal(domainReacquisitionBlocks(JSON.parse(await fs.readFile(f.stateFile,'utf8')),f.store).retirementUnsettled,true);
  }finally{await held?.close();await cleanup(f);}
+});
+
+run('zero observed recovery after real unlink remains unresolved and blocks work, never completed',async t=>{
+ const f=await fixture();try{const review=await reviewOwnerWeightRelease(f.args),mock=scopedFreeSpace(t,f.home,f.file,0);
+  try{await assert.rejects(reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest}),/intent unresolved; explicit reconciliation required: Actual recovered disk space unconfirmed/);}finally{mock.mock.restore();}
+  assert.equal(fs.statfs,nativeStatfs);await assert.rejects(fs.lstat(f.file),{code:'ENOENT'});const state=JSON.parse(await fs.readFile(f.stateFile,'utf8'));assert.equal(state.owned[sha].deletedAt,undefined);const blocks=ownerWeightReleaseBlocks(state,f.store);assert(blocks.unsettled&&blocks.blocked.has(sha));assert.equal(f.store.list({kind:'plan',payloadKind:OWNER_RELEASE_DONE,limit:10}).length,0);
+ }finally{await cleanup(f);}
+});
+run('unmocked native owner release records positive statfs delta or exact unresolved global-space interference',async t=>{
+ const f=await fixture();try{assert.equal(fs.statfs,nativeStatfs);const review=await reviewOwnerWeightRelease(f.args);let done=null;
+  try{done=await reviewOwnerWeightRelease({...f.args,confirmDigest:review.digest});}catch(e){assert.match(e.message,/^Owner-weight release intent unresolved; explicit reconciliation required: Actual recovered disk space unconfirmed$/);}
+  await assert.rejects(fs.lstat(f.file),{code:'ENOENT'});const state=JSON.parse(await fs.readFile(f.stateFile,'utf8')),blocks=ownerWeightReleaseBlocks(state,f.store);assert(blocks.blocked.has(sha));
+  if(done){assert.equal(done.status,'owner-weight-released');const p=f.store.get(done.completionId).payload;assert(p.freeBytesAfter>p.freeBytesBefore&&p.observedFreeBytesDelta===p.freeBytesAfter-p.freeBytesBefore);assert.equal(blocks.unsettled,false);t.diagnostic('Native observed recovered bytes: '+p.observedFreeBytesDelta);}
+  else{assert.equal(state.owned[sha].deletedAt,undefined);assert(blocks.unsettled);assert.equal(f.store.list({kind:'plan',payloadKind:OWNER_RELEASE_DONE,limit:10}).length,0);t.diagnostic('Native global delta not confirmed; unresolved intent preserved');}
+ }finally{await cleanup(f);}
 });

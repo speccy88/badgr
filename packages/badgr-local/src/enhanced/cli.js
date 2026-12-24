@@ -35,6 +35,7 @@ const HELP=`Usage: badgr enhance <command> [options]
   plan --config FILE --dry-run  Build a bounded new-model review queue; no downloads
   schedule --dry-run            Print instructions only; never install a recurring task
   scheduled-run --config FILE [--dry-run]  Explicit guarded installed-GGUF workflow
+  general-export --config FILE  Complete guarded General cohort, sanitized JSON only
   sync-serve --config FILE      Start authenticated result-only coordinator
   sync-push --config FILE       Push summary records to private coordinator
   framework-probe --config FILE Inspect optional agent framework
@@ -70,7 +71,7 @@ Automation preferences (automation-config):
   --ai-judge true|false --ai-judge-model MODEL --ai-judge-cases 1|2
   --policy-mode off|feedback|openai --policy-model MODEL --policy-daily-call-limit N
   --research-mode off|balanced --research-knobs all|cache|flash|batch --max-research-configs N
-  --domain-study true|false --domain-study-policy promoted|all-completed --domain-resume true|false --domain-backfill true|false --domain-backfill-reacquire true|false --domain-tier screen|professional --domain-cases 9|18|27
+  --domain-study true|false --domain-study-policy promoted|all-completed --domain-resume true|false --domain-backfill true|false --domain-backfill-reacquire true|false --domain-tier screen|professional|agentic --domain-cases 9|18|27
   --professional-cases 8|16|24 --domain-minutes N
   --promotion-mode off|heldout --promotion-protocol badgr.synthetic.v1|practical-heldout-v2 --promotion-cases N --practical-followup true|false --practical-followup-cases 6|12 --promotion-min-strict N --promotion-min-correct-per-minute N --max-job-minutes N
   --query TEXT --context-tokens N --sandbox-image auto|IMAGE
@@ -96,7 +97,7 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','tune','agent','plan','scheduled-run','sync-serve','sync-push','framework-probe','calibrate']);
+const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','tune','agent','plan','scheduled-run','general-export','sync-serve','sync-push','framework-probe','calibrate']);
 const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
@@ -267,6 +268,11 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     const {runScheduledWorkflow}=await import('./scheduled-workflow.js');
     const r=await runScheduledWorkflow({config:c,home:dir,store,signal:abort.signal,dryRun:o['dry-run']===true});print(r);
     if(r.guardStops?.length||r.results?.some(row=>row.status!=='completed')||r.stopped)return abort.signal.aborted?130:1;break;
+  }
+  case 'general-export':{
+    if(!c||Object.keys(c).length!==1||!(/^[a-f0-9]{64}$/).test(c.cohortId??''))throw Error('General export requires only exact cohortId');
+    const {loadGeneralCohort,generalPublicObservation}=await import('./general-archive.js');
+    print(generalPublicObservation({store,cohort:loadGeneralCohort({store,cohortId:c.cohortId})}));break;
   }
   case 'sync-serve':{
     const {createResultCoordinator}=await import('./worker-sync.js');

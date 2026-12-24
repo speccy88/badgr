@@ -3,6 +3,18 @@ import fs from 'node:fs/promises';import os from 'node:os';import path from 'nod
 import {stableHash} from '../../src/enhanced/store.js';
 import {downloadHfGguf} from '../../src/enhanced/hf-download.js';
 import {planDomainReacquisition,proveDomainArtifactAbsent,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition,domainReacquisitionBlocks} from '../../src/enhanced/domain-reacquisition.js';
+// The OS free-space counter is volume-wide, so parallel test workers can
+// consume a tiny fixture's reclaimed blocks. Only the synthetic space counter
+// for this exact managed root is controlled; real unlink/identity checks run.
+const nativeStatfs=fs.statfs;
+function scopedFreeSpace(t,home,target,delta=2**20){
+ const managed=path.join(home,'managed-models');
+ return t.mock.method(fs,'statfs',async (file,...args)=>{
+  if(file!==managed)return nativeStatfs(file,...args);
+  let absent=false;try{await fs.lstat(target);}catch(e){if(e.code!=='ENOENT')throw e;absent=true;}
+  return {bsize:4096,bavail:(4*2**30+(absent?delta:0))/4096};
+ });
+}
 const GIB=2**30,sha='a'.repeat(64),rev='b'.repeat(40),runtime='llama.cpp-cpu',scope='d'.repeat(64);
 const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:sha,gitBlob:rev}],sourceProof={protocol:'verified-git-closure-v1',commit:rev,files,closureDigest:stableHash(files)};
 const hardware={source:'detected',platform:'linux',release:'test',architecture:'x64',cpu:{model:'fixture',logicalCores:2},memory:{totalBytes:8*GIB,unified:false},gpus:[],runtimes:{[runtime]:{version:'test'}}};
@@ -252,7 +264,7 @@ async function retirementFixture(fn){
   await fn({f,q,args,row,stateFile,output,other,bytes,hash,descriptor});
  }finally{await fs.rm(home,{recursive:true,force:true})}
 }
-test('explicit per-copy authorized retirement preserves immutable quarantine and permanent SHA block; actual path absent only on confirmed apply',{skip:process.platform!=='linux'},()=>retirementFixture(async({f,args,row,stateFile,output,other,bytes,hash})=>{
+test('explicit per-copy authorized retirement preserves immutable quarantine and permanent SHA block; actual path absent only on confirmed apply',{skip:process.platform!=='linux'},t=>retirementFixture(async({f,args,row,stateFile,output,other,bytes,hash})=>{
  const before=await fs.readFile(stateFile),originalQ=stableHash(row);
  const noAuth=await reviewDomainRetirement({...args,authorizationReceipt:null});assert.equal(noAuth.status,'authorization-required');assert.equal(noAuth.digest,null);
  await assert.rejects(reviewDomainRetirement({...args,authorizationReceipt:null,confirmDigest:RECEIPT}),/authorization receipt/);
@@ -264,7 +276,7 @@ test('explicit per-copy authorized retirement preserves immutable quarantine and
  const lock=acquireLock(path.join(args.home,'schedule'));try{await assert.rejects(reviewDomainRetirement({...args,confirmDigest:r.digest}),/lock exists/);}finally{lock();}
  const unrelated=path.join(path.dirname(output),'pending');await fs.writeFile(unrelated,'other');await assert.rejects(reviewDomainRetirement({...args,confirmDigest:r.digest}),/Pending transfer/);await fs.unlink(unrelated);
  assert.deepEqual(await fs.readFile(output),bytes);
- const done=await reviewDomainRetirement({...args,confirmDigest:r.digest});assert.equal(done.status,'quarantined-retired');
+ const mock=scopedFreeSpace(t,args.home,output);let done;try{done=await reviewDomainRetirement({...args,confirmDigest:r.digest});}finally{mock.mock.restore();}assert.equal(fs.statfs,nativeStatfs);assert.equal(done.status,'quarantined-retired');assert.equal(done.observedFreeBytesDelta,2**20);
  await assert.rejects(fs.lstat(output),/ENOENT/);assert.equal(await fs.readFile(other,'utf8'),'untouched');
  assert.equal(stableHash(row),originalQ);assert.equal(row.payload.allowDeletion,false);
  const state=JSON.parse(await fs.readFile(stateFile)),b=domainReacquisitionBlocks(state,f.store);assert.equal(b.globalUnsettled,false);assert(b.blocked.has(hash));

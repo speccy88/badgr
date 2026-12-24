@@ -16,6 +16,18 @@ import {failedCohortProof} from '../../src/enhanced/failed-cohort-retirement-pro
 import {coverageManifest,hardwareProfile,summarizeCoverage} from '../../src/enhanced/coverage-resume.js';
 import {buildDomainCases,selectDomainCases,summarizeDomainScorecard} from '../../src/enhanced/domain-scorecard.js';
 import {DEFAULT_BUDGET,buildCases} from '../../src/enhanced/fixtures/suites.js';
+// The OS free-space counter is volume-wide, so parallel test workers can
+// consume a tiny fixture's reclaimed blocks. Only the synthetic space counter
+// for this exact managed root is controlled; real unlink/identity checks run.
+const nativeStatfs=fs.statfs;
+function scopedFreeSpace(t,home,target,delta=2**20){
+ const managed=path.join(home,'managed-models');
+ return t.mock.method(fs,'statfs',async (file,...args)=>{
+  if(file!==managed)return nativeStatfs(file,...args);
+  let absent=false;try{await fs.lstat(target);}catch(e){if(e.code!=='ENOENT')throw e;absent=true;}
+  return {bsize:4096,bavail:(4*2**30+(absent?delta:0))/4096};
+ });
+}
 const rawHash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const sandbox={verified:true,adapter:'rootless-podman',imageId:'sha256:'+'a'.repeat(64),memoryMiB:256,cpus:1,maxPids:64};
 const runnerFiles=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:'a'.repeat(64),gitBlob:'b'.repeat(40)}],runnerProof={protocol:'verified-git-closure-v1',commit:'b'.repeat(40),files:runnerFiles,closureDigest:stableHash(runnerFiles)};
@@ -95,13 +107,13 @@ async function diskFixture(fn){
   await fn({f,args,output,bytes,stateFile,other,sha});
  }finally{await fs.rm(home,{recursive:true,force:true})}
 }
-test('reviewed exact single failed cohort retirement preserves raw archived observations and permanent SHA tombstone',{skip:process.platform!=='linux'},()=>diskFixture(async({f,args,output,bytes,stateFile,other,sha})=>{
+test('reviewed exact single failed cohort retirement preserves raw archived observations and permanent SHA tombstone',{skip:process.platform!=='linux'},t=>diskFixture(async({f,args,output,bytes,stateFile,other,sha})=>{
  const before=await fs.readFile(stateFile),originalRows=structuredClone(f.rows);
  const denied=await reviewFailedCohortRetirement({...args,authorizationReceipt:null});assert.equal(denied.status,'authorization-required');assert.equal(denied.digest,null);
  const r=await reviewFailedCohortRetirement(args);assert.equal(r.status,'reviewable-failed-cohort-retirement');assert.equal(r.review.partialCoverageTrialCount,1);assert.equal(r.review.rawRecordsPreserved,true);
  assert.deepEqual(await fs.readFile(stateFile),before);assert.deepEqual(await fs.readFile(output),bytes);
  await assert.rejects(reviewFailedCohortRetirement({...args,confirmDigest:'9'.repeat(64)}),/confirmation digest changed/);
- const done=await reviewFailedCohortRetirement({...args,confirmDigest:r.digest});assert.equal(done.status,'failed-cohort-retired');
+ const mock=scopedFreeSpace(t,args.home,output);let done;try{done=await reviewFailedCohortRetirement({...args,confirmDigest:r.digest});}finally{mock.mock.restore();}assert.equal(fs.statfs,nativeStatfs);assert.equal(done.status,'failed-cohort-retired');assert.equal(done.observedFreeBytesDelta,2**20);
  await assert.rejects(fs.lstat(output),{code:'ENOENT'});assert.equal(await fs.readFile(other,'utf8'),'user file');assert.deepEqual(f.rows.slice(0,originalRows.length),originalRows);
  const s=JSON.parse(await fs.readFile(stateFile)),b=failedCohortRetirementBlocks(s,f.store);assert(b.blocked.has(sha));assert.equal(b.unsettled,false);
  assert.deepEqual(s.attempts,f.state.attempts);

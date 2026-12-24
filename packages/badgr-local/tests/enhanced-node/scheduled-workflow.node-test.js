@@ -391,3 +391,106 @@ test('real managed factory transport remains generic while verified native adapt
   if(acceleration==='cuda')assert.throws(()=>verifiedManagedAdapterKind(backend,{...load,strictGpu:false},kind),/mismatch/);
  }
 });
+
+test('opt-in Agentic reference workflow executes two matched 27-case batches and never repeats Quick or completed cases',async()=>{
+ const f=await fixture(),calls=[];
+ const {coverageManifest}=await import('../../src/enhanced/coverage-resume.js');
+ const {AGENTIC_PROTOCOL}=await import('../../src/enhanced/agentic-rating.js');
+ const {syntheticAgenticEvidence}=await import('./fixtures/agentic-evidence.mjs');
+ const X='a'.repeat(64),isolation={verified:true,adapter:'rootless-podman',imageId:'sha256:'+X,memoryMiB:256,cpus:1,maxPids:64};
+ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+ let identity;
+ const factory=()=>{const b={model:'fixture',kind:'fixture',child:null,load:async()=>{b.child={pid:123,exitCode:null,signalCode:null,kill(){throw Error('unexpected fixture termination')}};return {managed:true}},unload:async()=>{b.child=null;return {ok:true}},generate:async()=>{throw Error('mock suite')}};return b};
+ const perf=async()=>{calls.push('performance');return {summary:{infrastructureFailures:0},trials:[]}};
+ const coverageIdentity=async({protocol,candidate,budget,adapter})=>{
+  assert.equal(protocol,AGENTIC_PROTOCOL);
+  identity=coverageManifest({protocol,artifactSha256:candidate.sha256,revision:'b'.repeat(40),instance:X,engine:{executable:X,version:'test-only',libraries:[]},hardware:{test:true},launchConfig:{contextTokens:budget.context},actualConfig:{contextTokens:budget.context},args:['-m','fixture'],sandbox:isolation,budget,adapter,runnerHashes:Object.fromEntries(['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js','agentic-rating.js','agentic-rubric.js','fixtures/agentic-rating.js'].map(k=>[k,X])),residency:'test'});
+  return identity;
+ };
+ const suite=async({level,cases,onResult,budget})=>{
+  calls.push({level,ids:cases.map(c=>c.id)});
+  const results=cases.map(c=>({id:c.id,version:c.version,category:c.category,mode:c.mode,seed:c.seed,fixtureHash:hash(c.fixture??{}),caseHash:hash(c),status:level==='quick'?'completed':'model_failure',elapsedSeconds:1,strictSuccess:level==='quick',functionalSuccess:level==='quick',budget:{...c.budget,...budget},framework:'reference',frameworkVersion:null,model:identity?.manifest.adapter.model??'fixture',adapter:identity?.manifest.adapter.kind??'fixture',isolation:c.mode==='agent'?isolation:null,stats:{iterations:2,toolCalls:1},...(c.version===AGENTIC_PROTOCOL?syntheticAgenticEvidence(c,2):{})}));
+  for(const r of results)await onResult?.(r);
+  return {level,results,summary:{attempted:results.length,measured:results.length,strictSuccessRate:level==='quick'?1:0,correctTasksPerMinute:level==='quick'?60:0,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}};
+ };
+ try{
+  const config={...f.config,benchmark:{taskTimeoutMs:30000},limits:{...f.config.limits,maxRuntimeMs:3600000,maxJobMs:3600000},domainStudy:{enabled:true,resume:true,tier:'agentic',policy:'all-completed',maxCases:27,maxDurationMs:1800000}};
+  const go=cfg=>runScheduledWorkflow({config:cfg,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory:factory,perf,suite,coverageIdentity});
+  const first=await go(config);assert.equal(first.results[0].status,'completed');
+  const cohortId=identity.cohortId;
+  const second=await go({...config,profile:{id:'agentic-exact-coverage-reuse'},coverageOnly:true,coverageExpectedCohort:cohortId});assert.equal(second.results[0].status,'completed');
+  assert.equal(calls.filter(x=>x==='performance').length,1);assert.equal(calls.filter(x=>x.level==='quick').length,1);
+  const cov=calls.filter(x=>x.level==='coverage-resume-v1');assert.equal(cov.length,2);assert.equal(new Set(cov.flatMap(x=>x.ids)).size,54);
+  const batches=f.store.list({kind:'plan',payloadKind:'coverage-batch'});assert.equal(batches.length,2);
+  const full=batches.find(r=>r.payload.coverageReport.complete);assert.equal(full.payload.coverageReport.scorecard.rating,50);
+  const partial=batches.find(r=>!r.payload.coverageReport.complete);assert.equal(partial.payload.coverageReport.scorecard.rating,null);
+ }finally{await clean(f)}
+});
+
+test('scripted native SSE adapter calibration distinguishes delivered task, final formatting and plain-text tools',async()=>{
+ const f=await fixture();
+ const {OpenAIBackend}=await import('../../src/enhanced/runtime.js');
+ const {runSuite}=await import('../../src/enhanced/agent.js');
+ const {AGENTIC_PROTOCOL,buildAgenticCases}=await import('../../src/enhanced/agentic-rating.js');
+ const cases=['mathematics','science','office'].map(d=>buildAgenticCases().find(c=>c.category===d)),X='a'.repeat(64);
+ const iso={verified:true,adapter:'rootless-podman',imageId:'sha256:'+X,memoryMiB:256,cpus:1,maxPids:64};
+ const sandbox=()=>({
+  verify:async()=>iso,
+  createWorkspace:async files=>{const dir=await fs.mkdtemp(path.join(tmpdir(),'badgr-native-calibration-'));for(const [name,value] of Object.entries(files))await fs.writeFile(path.join(dir,name),value);return dir;},
+  cleanup:dir=>fs.rm(dir,{recursive:true,force:true}),
+  execute:async(dir,name,args)=>{
+   if(name==='inspect_json')return {ok:true,result:JSON.parse(await fs.readFile(path.join(dir,args.path),'utf8'))};
+   if(name==='write_file'){await fs.writeFile(path.join(dir,args.path),args.content);return {ok:true,result:'written'};}
+   throw Error('Unexpected scripted operation');
+  }
+ });
+ const requestLog=[];
+ const scriptedFetch=async(url,request)=>{
+  assert.match(String(url),/127\.0\.0\.1:8080\/v1\/chat\/completions$/);
+  const body=JSON.parse(request.body),mission=cases.find(c=>c.prompt===body.messages.find(x=>x.role==='user')?.content);
+  assert(mission);assert.equal(body.stream,true);assert(body.tools.some(t=>t.function.name==='inspect_json'));assert(body.tools.some(t=>t.function.name==='write_file'));
+  const history=body.messages.filter(m=>m.role==='tool');
+  requestLog.push({case:mission.category,turn:history.length});
+  const chunks=[],emit=(delta,finish_reason=null)=>chunks.push({choices:[{delta,finish_reason}]});
+  if(mission.category==='office')emit({content:'{"name":"inspect_json","arguments":{"path":"agenda.json"}}'},'stop');
+  else if(history.length<2){
+   const name=history.length===0?'inspect_json':'write_file';
+   const args=JSON.stringify(history.length===0?{path:Object.keys(mission.fixture)[0]}:{path:'answer.json',content:JSON.stringify(mission.expected.jsonFiles['answer.json'])});
+   // A real native stream splits function arguments across SSE deltas.
+   emit({tool_calls:[{index:0,id:'call-'+history.length,type:'function',function:{name,arguments:args.slice(0,9)}}]});
+   emit({tool_calls:[{index:0,function:{arguments:args.slice(9)}}]},'tool_calls');
+  }else emit({content:mission.category==='mathematics'?'DONE':'Done.'},'stop');
+  chunks.push({choices:[],usage:{prompt_tokens:31,completion_tokens:9}});
+  return new Response(chunks.map(c=>'data: '+JSON.stringify(c)+'\n\n').join('')+'data: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+ };
+ let backend;
+ const factory=()=>{backend=new OpenAIBackend({kind:'llama.cpp-cpu',model:'fixture',baseURL:'http://127.0.0.1:8080',fetchImpl:scriptedFetch});
+  backend.load=async()=>{backend.child={pid:123,exitCode:null,signalCode:null,kill(){throw Error('unexpected fixture termination')}};return {managed:true}};
+  backend.stats=async()=>({residency:'cpu-reported'});
+  backend.unload=async()=>{backend.child=null;return {ok:true}};
+  return backend;
+ };
+ let calibration;
+ // Keep the existing scheduled fixture's Quick result synthetic. The calibration
+ // itself passes through the same scheduled backendAdapter, real native SSE
+ // decoder, reference runSuite, actual rubric and isolated temporary fixture FS.
+ const suite=async({cases:quickCases,onResult,adapter,budget,signal})=>{
+  calibration=await runSuite({level:AGENTIC_PROTOCOL,cases,adapter,budget,signal,sandbox:sandbox()});
+  const results=quickCases.map(c=>({id:c.id,status:'completed',strictSuccess:true}));
+  for(const x of results)await onResult?.(x);
+  return {results,summary:{measured:results.length,strictSuccessRate:1,correctTasksPerMinute:20,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}};
+ };
+ try{
+  const result=await runScheduledWorkflow({config:f.config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory:sandbox,backendFactory:factory,perf:async()=>({summary:{infrastructureFailures:0},trials:[]}),suite});
+  assert.equal(result.results[0].status,'completed');
+  assert.deepEqual(calibration.results.map(x=>({strict:x.strictSuccess,functional:x.functionalSuccess,earned:x.agenticRubric.earned,tools:x.stats.successfulCalls,required:x.checks.requiredTools,format:x.checks.final})),[
+   {strict:true,functional:true,earned:4,tools:2,required:true,format:true},
+   {strict:false,functional:true,earned:4,tools:2,required:true,format:false},
+   {strict:false,functional:false,earned:0,tools:0,required:false,format:false}
+  ]);
+  assert.deepEqual(calibration.agenticScorecard.diagnostics,{measured:3,nativeToolUsed:2,requiredToolsCompleted:2,formatCompliant:1,workspaceSafe:3});
+  assert.equal(calibration.agenticScorecard.rating,null);
+  assert.equal(calibration.agenticScorecard.criteria.earned,8);
+  assert.deepEqual(requestLog.map(x=>x.turn),[0,1,2,0,1,2,0]);
+ }finally{await backend?.unload();await clean(f)}
+});

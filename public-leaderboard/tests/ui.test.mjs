@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
 import {fixture,args} from './fixture.mjs';
+import {syntheticAgenticObservation,syntheticGeneralObservation} from './rating-fixtures.mjs';
 import {domainFixture,professionalFixture} from './domain-fixture.mjs';
 import {summarizeGuardedArchive} from '../convert.mjs';
 import {validateContribution,protocolDigest,contributionDigest} from '../schema.mjs';
@@ -18,13 +19,13 @@ class E {
  get selectedOptions(){return this.children.filter(x=>x.value===this.value)}
  dispatch(name){this.events[name]?.()}
 }
-async function ui(row,dates={schemaVersion:1,releases:[],tests:[]},view='grouped'){
- const ids=['count-hardware','count-models','count-results','count-submissions','date-coverage','coverage-hidden','show-coverage-only','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty'];
- const options=['hardware','model','backend','version','quantization','context','suite','workload','protocol','sort','direction','secondary','view','columns','domain','domain-protocol'];
+async function ui(row,dates={schemaVersion:1,releases:[],tests:[]},view='grouped',generalObservations=[]){
+ const ids=['count-hardware','count-models','count-results','count-submissions','date-coverage','coverage-hidden','show-coverage-only','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty','rating-agentic-rows','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-agentic-note','rating-general-rows','rating-general-profile','rating-general-sort','rating-general-direction','rating-general-note'];
+ const options=['hardware','model','backend','version','quantization','context','suite','workload','protocol','sort','direction','secondary','view','columns','domain','domain-protocol','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-general-profile','rating-general-sort','rating-general-direction'];
  const map=Object.fromEntries(ids.map(id=>[id,new E(options.includes(id)?'select':'div')]));
  map.sort.append(...['hardware','model','peak','limit','speed','quality','useful'].map(x=>new E('option',x,x)));map.sort.value='hardware';
  const source=await fs.readFile(new URL('../site/app.js',import.meta.url),'utf8');
- const ctx={document:{getElementById:id=>map[id],createElement:tag=>new E(tag)},Option:function(label,value){return new E('option',label,value)},fetch:async()=>({ok:true,json:async()=>({schemaVersion:1,contributions:Array.isArray(row)?row:[row],dates})})};
+ const ctx={document:{getElementById:id=>map[id],createElement:tag=>new E(tag)},Option:function(label,value){return new E('option',label,value)},fetch:async()=>({ok:true,json:async()=>({schemaVersion:1,contributions:Array.isArray(row)?row:[row],dates,generalObservations})})};
  vm.runInNewContext(source,ctx,{filename:'app.js'});
  // Fetch chain is asynchronous; wait through the real Node event loop once.
  await new Promise(r=>setImmediate(r));if(view!=='decision'){map.view.value=view;map.view.dispatch('input')}return map;
@@ -216,4 +217,46 @@ test('decision memory sorts actual peak, ceiling, utilization and headroom null-
   change(m,'direction','desc');assert.match(text(cell(m,0,'model')),new RegExp(descFirst));assert.match(text(cell(m,2,'model')),/unknown-memory/);
  }
  assert.equal(cell(m,0,'headroom').children[0].textContent,'5 GiB');assert.equal(cell(m,1,'headroom').children[0].textContent,'2 GiB');
+});
+
+test('separate rating panels show meaningful zero vs unmeasured, never infer from ordinary Quick/Other data',async()=>{
+ const old=summarizeGuardedArchive(fixture(),args),empty=await ui(old);
+ assert.match(empty['rating-agentic-note'].textContent,/Unmeasured/);assert.match(empty['rating-general-note'].textContent,/Unmeasured/);assert.equal(empty['rating-agentic-rows'].children.length,0);assert.equal(empty['rating-general-rows'].children.length,0);
+ const a=syntheticAgenticObservation({earned:0}),g=syntheticGeneralObservation({earned:0}),m=await ui(a,undefined,'decision',[g]);
+ assert.equal(m['rating-agentic-rows'].children.length,1);assert.equal(m['rating-general-rows'].children.length,1);
+ assert.match(text(m['rating-agentic-rows'].children[0]),/0%.*0\/216 objective criteria/);assert.match(text(m['rating-general-rows'].children[0]),/0%.*0\/108 objective criteria/);
+ change(m,'columns','quality');assert.match(text(cell(m,0,'otherQuality')),/Not measured/);assert.match(text(cell(m,0,'quickQuality')),/Not measured/);
+ change(m,'protocol',a.results[0].protocolSha256);assert.match(m['match-note'].textContent,/independently/);
+ const partial=structuredClone(a);partial.results[0].agenticScorecard.complete=false;const wrong=structuredClone(a);wrong.results[0].protocol.framework='hermes';const bad=structuredClone(g);bad.complete=false;const mismatch=structuredClone(g);mismatch.closedBook.toolsExecuted=1;
+ const denied=await ui([partial,wrong],undefined,'decision',[bad,mismatch]);assert.equal(denied['rating-agentic-rows'].children.length,0);assert.equal(denied['rating-general-rows'].children.length,0);
+});
+test('objective ratings sort independently, exact comparison profiles filter distinct configurations, UTC unknown last',async()=>{
+ const a=syntheticAgenticObservation({name:'fixture/zero',earned:0}),b=syntheticAgenticObservation({name:'fixture/high',earned:4}),c=syntheticAgenticObservation({name:'fixture/different-runtime',earned:1,runtimeVersion:'b1235-abcdef01234'});
+ const g1=syntheticGeneralObservation({name:'fixture/general-zero',earned:0,cohort:'a'.repeat(64),date:'2026-12-24T12:00:00.000Z'}),g2=syntheticGeneralObservation({name:'fixture/general-high',earned:2,cohort:'f'.repeat(64),date:'2026-12-24T11:00:00.000Z'}),g3=syntheticGeneralObservation({name:'fixture/general-other-device',earned:1,cohort:'e'.repeat(64),hardwareDigest:'d'.repeat(64)});
+ const dates={schemaVersion:1,releases:[],tests:[a,b].map((x,i)=>({contributionId:x.contributionId,protocolSha256:x.results[0].protocolSha256,recordedAt:i?'2026-12-24T11:00:00.000Z':'2026-12-24T12:00:00.000Z',evidence:'guarded-coverage-batch-record-at'}))};
+ const m=await ui([a,b,c],dates,'decision',[g1,g2,g3]),ar=()=>m['rating-agentic-rows'].children,gr=()=>m['rating-general-rows'].children;
+ assert.match(text(ar()[0]),/fixture\/high/);assert.match(text(gr()[0]),/fixture\/general-high/);assert.match(m['rating-agentic-note'].textContent,/informational/);
+ change(m,'rating-agentic-direction','asc');assert.match(text(ar()[0]),/fixture\/zero/);assert.match(text(gr()[0]),/fixture\/general-high/);
+ change(m,'rating-general-sort','date');assert.match(text(gr()[0]),/fixture\/general-zero/);
+ change(m,'rating-agentic-sort','date');assert.match(text(ar().at(-1)),/different-runtime/);change(m,'rating-agentic-direction','desc');assert.match(text(ar()[0]),/fixture\/zero/);assert.match(text(ar().at(-1)),/different-runtime/);
+ assert.equal(m['rating-agentic-profile'].children.length,3);assert.equal(m['rating-general-profile'].children.length,3);assert.equal(new Set(m['rating-general-profile'].children.map(x=>x.textContent)).size,3);
+ const agenticMatch=m['rating-agentic-profile'].children.find(x=>x.value&&x.value.includes(a.runtime.version));change(m,'rating-agentic-profile',agenticMatch.value);assert.equal(ar().length,2);assert.match(m['rating-agentic-note'].textContent,/Exact matched profile/);
+ const generalMatch=m['rating-general-profile'].children.find(x=>x.value&&x.value.includes(g1.hardware.identityDigest));change(m,'rating-general-profile',generalMatch.value);assert.equal(gr().length,2);assert.match(m['rating-general-note'].textContent,/Exact matched profile/);
+});
+
+test('rating profile labels retain human version and stable duplicate numbers; digests are exact evidence only',async()=>{
+ const a=syntheticAgenticObservation({comparison:'a'.repeat(64)}),b=syntheticAgenticObservation({name:'fixture/agentic-b',comparison:'b'.repeat(64)});
+ const g=syntheticGeneralObservation({cohort:'c'.repeat(64)}),h=syntheticGeneralObservation({name:'fixture/general-b',cohort:'d'.repeat(64),hardwareDigest:'a'.repeat(64)});
+ const m=await ui([a,b],undefined,'decision',[g,h]),reverse=await ui([b,a],undefined,'decision',[h,g]);
+ for(const kind of ['agentic','general']){
+  const opts=m['rating-'+kind+'-profile'].children.filter(x=>x.value),other=reverse['rating-'+kind+'-profile'].children.filter(x=>x.value);
+  assert.equal(opts.length,2);assert.deepEqual(opts.map(x=>[x.value,x.textContent]),other.map(x=>[x.value,x.textContent]));
+  assert.match(opts[0].textContent,/Profile 1$/);assert.match(opts[1].textContent,/Profile 2$/);
+  for(const o of opts){assert.doesNotMatch(o.textContent,/[a-f0-9]{7,}/);assert.match(o.textContent,/NVIDIA GeForce RTX 2060 SUPER/);assert.match(o.textContent,/CUDA.*build [0-9]+.*ctx/);}
+  const rows=m['rating-'+kind+'-rows'].children;
+  for(const tr of rows){const td=tr.children.at(-1),primary=td.children[0].textContent,exact=td.children[1];
+   assert.ok(opts.some(o=>o.textContent===primary));assert.doesNotMatch(primary,/[a-f0-9]{7,}/);assert.equal(exact.tag,'details');assert.match(text(exact),/Exact evidence/);assert.match(text(exact),/[a-f0-9]{64}/);
+  }
+  change(m,'rating-'+kind+'-profile',opts[1].value);assert.equal(m['rating-'+kind+'-rows'].children.length,1);
+ }
 });

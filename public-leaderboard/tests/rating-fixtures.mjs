@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Synthetic schema/UI fixtures ONLY. Never write these to a public registry.
+import {fixture,args} from './fixture.mjs';
+import {summarizeGuardedArchive} from '../convert.mjs';
+import {DOMAINS,AGENTIC_V1_FIXTURE_SHA256,stableHash,protocolDigest,contributionDigest,validateContribution} from '../schema.mjs';
+import {GENERAL_CASES,GENERAL_DOMAINS,GENERAL_DIFFICULTIES,GENERAL_PROTOCOL,GENERAL_PROTOCOL_DIGEST,GENERAL_CONFIG_DIGEST,buildGeneralRequest,generalCaseHash,generalRequestDigest} from '../../packages/badgr-local/src/enhanced/general-intelligence.js';
+import {validateGeneralObservation} from '../general-intelligence-schema.mjs';
+export function syntheticAgenticObservation({name='fixture/agentic-a',earned=0,comparison='a'.repeat(64),runtimeVersion=null}={}){
+ const row=summarizeGuardedArchive(fixture(),args),p={...row.results[1].protocol,suite:'agentic-rating-v1',caseSetSha256:stableHash({fixtureSha256:AGENTIC_V1_FIXTURE_SHA256,comparisonFingerprint:comparison}),samples:54,seed:61429,framework:'reference',frameworkVersion:null,repetitions:1,warmups:0};
+ const strict=earned===4?54:0,groups=(names,n,key)=>names.map(x=>({[key]:x,measured:n,criteriaEarned:earned*n,criteriaPossible:4*n,strictSuccesses:earned===4?n:0}));
+ row.provenance.evidence='completed-guarded-coverage-cohort';row.model.repository=name;if(runtimeVersion)row.runtime.version=runtimeVersion;
+ const result={kind:'agent',protocol:p,protocolSha256:protocolDigest(p,row.provenance.badgrCommit),comparable:true,metrics:{measured:54,strictSuccesses:strict,functionalSuccesses:null,elapsedSeconds:54},agenticScorecard:{protocol:'agentic-rating-v1',batches:2,expected:54,measured:54,complete:true,criteriaEarned:earned*54,criteriaPossible:216,strictSuccesses:strict,rating:100*earned/4,fixtureSha256:AGENTIC_V1_FIXTURE_SHA256,comparisonFingerprint:comparison,domains:groups(DOMAINS,6,'domain'),difficulty:groups(['basic','intermediate','advanced'],18,'difficulty'),diagnostics:{measured:54,nativeToolUsed:strict,requiredToolsCompleted:strict,formatCompliant:strict,workspaceSafe:strict}}};
+ row.results=[result];row.contributionId=contributionDigest(row);return validateContribution(row);
+}
+export function syntheticGeneralObservation({name='fixture/general-a',earned=0,cohort='a'.repeat(64),date='2026-12-24T11:00:00.000Z',hardwareDigest='b'.repeat(64)}={}){
+ const label='Fixture Model Q4_K_M',model={repository:name,quantization:'Q4_K_M',filename:'Fixture-Q4_K_M.gguf',sizeBytes:4096,artifactSha256:'c'.repeat(64),revision:'d'.repeat(40),ggufFileType:15};
+ const cases=GENERAL_CASES.map(c=>({caseId:c.id,caseHash:generalCaseHash(c.id),requestDigest:generalRequestDigest(c.id,buildGeneralRequest(c.id,label)),strictSuccess:earned===2,earned,possible:2,elapsedMs:12}));
+ const summary=n=>({complete:true,strict:{correct:earned===2?n:0,attempted:n,measured:n,total:n,fraction:earned===2?1:0},criteria:{earned:earned*n,possible:2*n,observedPossible:2*n,fraction:earned/2}});
+ const testEvidence=[{lifecycleDigest:'e'.repeat(64),testedAt:date,measuredCases:54}];
+ const out={schema:1,kind:'general-intelligence-observation',protocol:GENERAL_PROTOCOL,protocolDigest:GENERAL_PROTOCOL_DIGEST,configDigest:GENERAL_CONFIG_DIGEST,cohortDigest:cohort,testedAt:date,testEvidence,testEvidenceDigest:stableHash(testEvidence),model:{label,...model,metadataDigest:stableHash(model)},runtime:{kind:'llama.cpp-cuda',executableSha256:'0b413aa2f58476ade675fe524d03a276b85d9acd76a1876886f58f6de9569614',librarySha256:'c4f8a1472d35e43cb66bf31fe910132d5765571045ce1c1301ee6ab3a42ab858',identityDigest:'f'.repeat(64),sourceClosureDigest:'1'.repeat(64)},hardware:{identityDigest:hardwareDigest,gpus:[{name:'NVIDIA GeForce RTX 2060 SUPER',vendor:'nvidia',totalBytes:8*2**30}]},closedBook:{isolationDigest:'2'.repeat(64),filterSha256:'343e6df508d2fd1e711a61986f6930315c199d0e05d6085a77c093609b9560e6',launcherSha256:'c444e4882c53324fe24f01a579023075b1dd463f12b53728521466bdc732b877',toolsExecuted:0,externalRequests:0,guardedSessions:1},rating:{kind:'semantic-criteria',fraction:earned/2},...summary(54),domains:GENERAL_DOMAINS.map(domain=>({domain,...summary(6)})),difficulty:GENERAL_DIFFICULTIES.map(difficulty=>({difficulty,...summary(18)})),cases};validateGeneralObservation(out);return out;
+}
