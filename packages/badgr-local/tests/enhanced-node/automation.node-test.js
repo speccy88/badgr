@@ -1286,3 +1286,33 @@ test('projected allowance can reject a full-sized transfer while current free di
  const {deps,counters}=fixtureDeps(store,[variant]);const t=Date.now();deps.diskFree=async()=>2*2**30+size+63*2**20;
  const r=await runAutomation({home,store,deps,now:()=>t});assert.equal(r.catalogReuse.lowDiskDiscovery,false);assert.equal(r.diskBlocked.kind,'operational-transfer-headroom-no-work');assert.equal(r.diskBlocked.maximumProjectedUnreservedBytes,63*2**20);assert.equal(Date.parse(r.nextDueAt)-t,30*60000);assert.equal(counters().downloads,0);assert.equal(counters().executions,0);assert.equal(r.cacheEvictionActions.length,0);assert.equal(store.get(r.archiveId).payload.measured,false);
 }));
+
+test('SHA-wide resource backoff remains intact; after expiry unseen native config precedes deferred exact retry',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:2,intervalHours:.25,retention:'keep-all'}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
+ let transfers=0,calls=[],variants=[model('a',buffers.a)],first=true;
+ deps.discover=async()=>({variants,errors:[],incomplete:false});
+ deps.download=async o=>downloadHfGguf({...o,fetchImpl:async()=>{transfers++;const b=buffers[o.filename[0]];return new Response(b,{headers:{'content-length':String(b.length)}})}});
+ const execute=deps.execute,t={value:Date.now()},now=()=>t.value;
+ deps.execute=async o=>{
+  const c=o.config.candidates[0];calls.push({id:c.id,key:o.config.automationIdentity});
+  if(!first)return execute(o);first=false;
+  const row=envelope('plan',{kind:'scheduled-result',scheduled:true,automationIdentity:o.config.automationIdentity,artifactId:'sha256:'+c.sha256,completed:false,reportIds:[],stage:'memory-stabilization',failure:'Prelaunch resources did not stabilize',hardware:hw,memorySafety:null,resourceDeferral:{category:'prelaunch-resource-stabilization',reason:'host-swap-outs-changing',runtimeStarted:false},stabilization:{status:'deferred',swapCounterChanges:3}},{at:new Date(now()).toISOString()});store.add(row);
+  return {results:[{status:'failed',resultId:row.id}]};
+ };
+ const failed=await runAutomation({home,store,deps,now});assert.equal(failed.results[0].configuration.id,'baseline');assert.equal(failed.results[0].resourceDeferral.runtimeStarted,false);assert.equal(transfers,1);
+ variants=[model('a',buffers.a),model('b',buffers.b)];t.value+=5*60000;
+ const review=await previewAutomation({home,store,refresh:true,deps});const cooling=review.candidates.find(c=>c.id==='a');assert.equal(cooling.eligible,false);assert.match(cooling.reason,/resource stabilization backoff/);
+ const active=await runAutomation({home,store,deps,now,force:true});assert.equal(active.results[0].id,'b');assert.equal(calls.length,2);assert.equal(transfers,2);
+ variants=[model('a',buffers.a)];t.value+=30*60000;
+ const aResults=[];
+ // B remains a valid exact managed candidate even if rotated off public catalog.
+ // Allow its one remaining independently eligible cell; no model is forced.
+ for(let i=0;i<4&&aResults.length<2;i++){
+  const next=await runAutomation({home,store,deps,now});assert.equal(next.status,'completed',why(next));
+  aResults.push(...next.results.filter(r=>r.id==='a'&&r.status==='completed'));t.value+=16*60000;
+ }
+ assert.deepEqual(aResults.map(r=>r.configuration.id),['batch-256-128','baseline']);
+ const aCalls=calls.filter(c=>c.id==='a');assert.equal(aCalls.length,3);assert.notEqual(aCalls[1].key,aCalls[0].key);assert.equal(aCalls[2].key,aCalls[0].key);assert.equal(transfers,2);assert.equal(counters().executions,4);
+}));

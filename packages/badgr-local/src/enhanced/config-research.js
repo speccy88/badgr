@@ -104,10 +104,11 @@ export function globalSwapOnlyRetry(entry,store,key,artifactSha){
 /** For an immutable artifact, completed attempts are never retried. Research also
  * avoids failed identical configuration work automatically; explicitly interrupted
  * manual resume is still independently checked at acquisition by automation. */
-export function selectConfiguration({configurations,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,manual=false,force=false,verifiedResume=false,verifiedOwned=false,now=Date.now()}={}){
+export function selectConfiguration({configurations,baseScope,artifactSha,settings,hardware,runtime,attempts={},store,manual=false,force=false,verifiedResume=false,verifiedOwned=false,now=Date.now(),verifiedNoChildRetry=null}={}){
  if(!Array.isArray(configurations))return null;
  const options=configurations.filter(c=>c.eligible);
  const research=settings.researchMode==='balanced';
+ let deferredChoice=null;
  for(const configuration of options){
   const scope=research?configurationScope(baseScope,{binary:settings.binary,version:hardware?.runtimes?.[runtime]?.version??null,fitPolicy:settings.fitPolicy,configuration}):baseScope;
   if(!HASH.test(artifactSha??''))return {configuration,scope,key:null};
@@ -124,9 +125,17 @@ export function selectConfiguration({configurations,baseScope,artifactSha,settin
    if(!resuming&&!deferred&&!globalSwap)continue;
    retryKind=globalSwap?'global-swap-only-second-attempt':deferred?'prelaunch-resource-deferral':resuming?'exact-resume':null;
   }
-  return {configuration,scope,key,...(retryKind?{retryKind}:{})};
+  const choice={configuration,scope,key,...(retryKind?{retryKind}:{})};
+  // Only archive-verified no-child retries may yield to a never-tried
+  // alternative. A failed, resumed, unsupported or completed cell is not new.
+  if(research&&!manual&&!force&&!verifiedResume&&!['context','taguchi'].includes(settings.researchKnobs)&&!configuration.studyKind&&verifiedOwned&&retryKind==='prelaunch-resource-deferral'){
+   const proof=verifiedNoChildRetry?.(entry,key);
+   if(proof){deferredChoice??={choice,proof};continue;}
+  }
+  if(deferredChoice&&entry)continue;
+  return deferredChoice?{...choice,configurationPreference:{category:'untried-native-config-before-verified-no-child-retry',deferredConfiguration:deferredChoice.choice.configuration.id,archiveId:deferredChoice.proof.archiveId,measured:false,runtimeStarted:false}}:choice;
  }
- return null;
+ return deferredChoice?.choice??null;
 }
 /** Terminality is not the same as having no due selection. In particular,
  * future backoff, prelaunch deferral, and the bounded global-swap retry remain

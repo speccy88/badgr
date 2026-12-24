@@ -18,3 +18,22 @@ test('verified archive cooldown is bounded, expires, and due artifact yields to 
 test('mismatched safety/configuration/history, nonempty reports or actual runtime start cannot activate rotation',()=>{
  for(const mutate of [f=>f.settings.maxMemoryGiB=7,f=>f.settings.cudaLoadMarginMiB=1024,f=>f.settings.binary='different',f=>f.row.payload.reportIds=['x'],f=>f.row.payload.resourceDeferral.runtimeStarted=true,f=>f.row.payload.memorySafety={processSamples:1},f=>f.row.payload.stabilization.status='stable',f=>f.attempt.archiveIds=[],f=>f.attempt.workloadScope='other',f=>f.row.payload.artifactId='sha256:'+'c'.repeat(64),f=>f.row.payload.hardware={...hardware,cpu:{model:'other'}}]){const f=fixture();mutate(f);assert.equal(rotationEvidence(f),null);}
 });
+
+test('verified no-child deferral yields only to never-tried admitted configurations and remains retryable',async()=>{
+ const {selectConfiguration}=await import('../../src/enhanced/config-research.js'),{verifiedResourceDeferral}=await import('../../src/enhanced/resource-rotation.js');
+ const f=fixture(),base={...f.attempt.configuration,id:'baseline',eligible:true},alt={...base,id:'batch',launchConfig:{contextTokens:4096,batchSize:256}},blocked={...alt,id:'blocked',eligible:false,launchConfig:{contextTokens:4096,batchSize:512}};
+ f.attempt.retryAt=new Date(at+15*60000).toISOString();
+ const attempts={[f.key]:f.attempt},store={get:id=>id===f.row.id?f.row:null,findLatestScheduledAutomation:key=>key===f.key?f.row:null},args={configurations:[base,blocked,alt],baseScope:scope,artifactSha:sha,settings:f.settings,hardware,runtime,attempts,store,verifiedOwned:true,now:at+31*60000};
+ const proof=(attempt,key)=>verifiedResourceDeferral({attempt,key,store,hardware,runtime,settings:f.settings,scope,now:args.now});
+ const select=extra=>selectConfiguration({...args,verifiedNoChildRetry:proof,...extra});
+ assert.equal(select({verifiedNoChildRetry:null}).configuration.id,'baseline'); // regression against former order
+ const choice=select();assert.equal(choice.configuration.id,'batch');assert.equal(choice.configurationPreference.archiveId,f.row.id);assert.equal(choice.configurationPreference.measured,false);
+ assert.equal(select({manual:true}).key,f.key);assert.equal(select({force:true}).key,f.key);assert.equal(select({verifiedResume:true}).key,f.key);assert.equal(select({settings:{...f.settings,researchKnobs:'taguchi'}}).key,f.key);
+ assert.equal(select({configurations:[base,blocked]}).key,f.key);
+ attempts[choice.key]={status:'completed'};assert.equal(select().key,f.key);
+ attempts[choice.key]={status:'failed',reason:'guard rejection'};assert.equal(select().key,f.key);
+ delete attempts[choice.key];args.now=at+91*60000;
+ assert.equal(rotationEvidence({...f,now:args.now}),null);assert.equal(select().configuration.id,'batch'); // old exact no-child evidence retains scheduling value, not cooldown
+ const latest=store.findLatestScheduledAutomation;store.findLatestScheduledAutomation=()=>({...f.row,id:'new-unlinked'});assert.equal(select().key,f.key);store.findLatestScheduledAutomation=latest;
+ f.row.payload.reportIds=['unverified'];assert.equal(select().key,f.key);
+});

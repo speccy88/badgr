@@ -1,6 +1,6 @@
 import {nextHistoricalCadence,cadencePointer} from './domain-cadence.js';
 import {planDomainReacquisition,proveDomainArtifactAbsent,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition,domainReacquisitionBlocks,domainReacquisitionFilter,verifyNewDomainArtifact} from './domain-reacquisition.js';
-import {rotationEvidence,resourceRotationFor,rankResourceRotation} from './resource-rotation.js';
+import {rotationEvidence,resourceRotationFor,rankResourceRotation,verifiedResourceDeferral} from './resource-rotation.js';
 import {selectDomainBackfill} from './domain-backfill.js';
 import {selectPracticalFollowup,reservePracticalFollowup,settlePracticalFollowup} from './practical-followup-dispatch.js';
 import {PRACTICAL_PROTOCOL,practicalCaseHash} from './fixtures/practical-holdout.js';
@@ -120,7 +120,7 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=n
  let configurations=null,researchChoice=null;
  if(research&&r){
    configurations=research.planConfigurations({model:v,hardware:h,runtime:r,help:research.help,settings:{...p,studyHistory:Object.values(state.attempts).filter(a=>a.sha256===sha&&a.workloadScope===scope).map(a=>({...a,studyIdentity:a.configuration?.studyIdentity})),studyBaseScope:scope},baseConfig:research.baseLaunchConfig(r,p)});
-   researchChoice=research.selectConfiguration({configurations,baseScope:scope,artifactSha:sha,settings:p,hardware:h,runtime:r,attempts:state.attempts,store:research.store,manual:acquired?.manual===true,force:acquired?.force===true,verifiedResume:acquired?.resumeBytes>0,verifiedOwned:acquired?.owned===true,now:acquired?.now});
+   researchChoice=research.selectConfiguration({configurations,baseScope:scope,artifactSha:sha,settings:p,hardware:h,runtime:r,attempts:state.attempts,store:research.store,manual:acquired?.manual===true,force:acquired?.force===true,verifiedResume:acquired?.resumeBytes>0,verifiedOwned:acquired?.owned===true,now:acquired?.now,verifiedNoChildRetry:(attempt,key)=>verifiedResourceDeferral({attempt,key,store:research.store,hardware:h,runtime:r,settings:p,scope,now:acquired?.now??Date.now()})});
  }
  const chosen=researchChoice?.configuration??researchChoice;
  const fit=chosen?.fit??baselineFit;
@@ -589,7 +589,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      }
     }
     if(!research){const configuration=configurations[0];return {configuration,scope:previewed.scope,key:sha?artifactKey(previewed.scope,sha):null};}
-    return selectConfiguration({configurations,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,manual:allowManual&&manual,force:allowManual&&force,verifiedResume:c.acquired?.resumeBytes>0,verifiedOwned:c.acquired?.owned===true,now:now()});
+    return selectConfiguration({configurations,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,manual:allowManual&&manual,force:allowManual&&force,verifiedResume:c.acquired?.resumeBytes>0,verifiedOwned:c.acquired?.owned===true,now:now(),verifiedNoChildRetry:(attempt,key)=>verifiedResourceDeferral({attempt,key,store,hardware:previewed.hardware,runtime:previewed.runtime,settings:p,scope:previewed.scope,now:now()})});
    };
    const bestCurrent=()=>research?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
    const managed=path.join(home,'managed-models');
@@ -1038,7 +1038,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      }else{
       choice=choose(c,c.sha256);
       if(!choice){result.reason='No untested eligible configuration';base.results.push(result);continue;}
-      key=choice.key;attemptScope=choice.scope;result.configuration=choice.configuration;if(choice.retryKind)result.retryKind=choice.retryKind;result.workloadScope=previewed.scope;
+      key=choice.key;attemptScope=choice.scope;result.configuration=choice.configuration;if(choice.configurationPreference)result.configurationPreference=choice.configurationPreference;if(choice.retryKind)result.retryKind=choice.retryKind;result.workloadScope=previewed.scope;
       const existing=s.attempts[key];
       const archived=archiveCompletion(store,key),historical=research?null:previousComparable(store,attemptScope,c.sha256,previewed.runtime,p.contextTokens);
       if(existing?.status==='completed'||archived||historical){
@@ -1108,7 +1108,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(liveDomainReacqBlocked(fp.sha256)){result.reason='Unresolved historical domain reacquisition for verified artifact SHA; no ordinary benchmark';base.results.push(result);continue;}
      choice=choice??choose(c,fp.sha256);
      if(!choice){result.reason='No untested eligible configuration';base.results.push(result);continue;}
-     key=choice.key??artifactKey(choice.scope,fp.sha256);attemptScope=choice.scope;result.configuration=choice.configuration;if(choice.retryKind)result.retryKind=choice.retryKind;result.workloadScope=previewed.scope;
+     key=choice.key??artifactKey(choice.scope,fp.sha256);attemptScope=choice.scope;result.configuration=choice.configuration;if(choice.configurationPreference)result.configurationPreference=choice.configurationPreference;if(choice.retryKind)result.retryKind=choice.retryKind;result.workloadScope=previewed.scope;
      const existing=s.attempts[key],archived=archiveCompletion(store,key),historical=research?null:previousComparable(store,attemptScope,fp.sha256,previewed.runtime,p.contextTokens);
      if(existing?.status==='completed'||archived||historical){
       if(archived&&existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,sha256:fp.sha256,status:'completed',...resultSummary(store,{resultId:archived.id})};
