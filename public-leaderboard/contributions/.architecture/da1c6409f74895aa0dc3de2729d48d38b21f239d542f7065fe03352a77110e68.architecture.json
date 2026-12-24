@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "da1c6409f74895aa0dc3de2729d48d38b21f239d542f7065fe03352a77110e68",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "unsloth/Llama-3.2-3B-Instruct-GGUF",
+    "revision": "e7d0997e49c9cb00d88b4c1a6a16aa894b0bbc31",
+    "artifactSha256": "8a03b72d9f457e95a2d0d302b4a24bbae04c106be8e2d0c0d4ecf318b528c29f",
+    "architectureFamily": "llama",
+    "architectureKind": "dense",
+    "totalParameters": 3212749888,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/unsloth/Llama-3.2-3B-Instruct-GGUF/revision/e7d0997e49c9cb00d88b4c1a6a16aa894b0bbc31?blobs=true",
+        "sha256": "81bb2bcf175e6a52607431b4d21c8326c30a23aa4f7fb8bc0a7947c4793b71f6",
+        "fields": [
+          "architectureFamily",
+          "architectureKind",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}
