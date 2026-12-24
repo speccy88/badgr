@@ -336,7 +336,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   if(rotation){view.resourceRotation=rotation;if(rotation.active&&view.eligible){view.eligible=false;view.reason='Verified no-child resource deferral: temporary rotation cooldown';}}
   const isHistoricalOnly=process.platform==='linux'&&settings.domainBackfillReacquire&&own?.deletedAt&&Object.values(state.attempts).some(a=>a.sha256===sha&&a.status==='completed');
   if(isHistoricalOnly&&(view.eligible||['Already tested for this hardware/runtime/benchmark identity','No untested compatible configuration available in bounded research mode'].includes(view.reason))){view.eligible=false;view.reason='Historical domain-only candidate (ordinary acquisition prohibited)';view.domainReacquisitionOnly=true;}
-  if(reacqBlocks.unknown||reacqBlocks.blocked.has(sha)||view.installed&&Object.entries(state.owned).some(([id,e])=>reacqBlocks.blocked.has(id)&&e.file&&canonicalPathEqual(e.file,v.files?.[0]?.path))){view.eligible=false;view.reason='Unresolved historical domain reacquisition; no ordinary benchmark or download';view.domainReacquisitionBlocked=true;}
+  if(reacqBlocks.unknown||reacqBlocks.retirementUnsettled||reacqBlocks.blocked.has(sha)||view.installed&&Object.entries(state.owned).some(([id,e])=>reacqBlocks.blocked.has(id)&&e.file&&canonicalPathEqual(e.file,v.files?.[0]?.path))){view.eligible=false;view.reason='Unresolved historical domain reacquisition; no ordinary benchmark or download';view.domainReacquisitionBlocked=true;}
   views.push(view);
  }
  // A restored verified public-owned descriptor is the sole identity of a
@@ -500,7 +500,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   };
   if(diskBefore?.critical)return {...base,status:'blocked',reason:'Managed filesystem too close to reserve for safe archive writes; no work started',diskBlocked:{kind:'disk-write-headroom',...diskBefore,measured:false,runtimeStarted:false},nextDueAt:diskBackoffAt(now(),p.intervalHours),archiveId:null};
   const deadline=AbortSignal.any([AbortSignal.timeout(p.maxRunMinutes*60000),...(signal?[signal]:[])]);
-  const started=now(),save=()=>atomicPrivateJson(stateFile(home),s),priorReacqBlocks=domainReacquisitionBlocks(s,store),domainReacqBlocked=sha=>priorReacqBlocks.unknown||priorReacqBlocks.blocked.has(sha);
+  const started=now(),save=()=>atomicPrivateJson(stateFile(home),s),priorReacqBlocks=domainReacquisitionBlocks(s,store),domainReacqBlocked=sha=>priorReacqBlocks.unknown||priorReacqBlocks.retirementUnsettled||priorReacqBlocks.blocked.has(sha);
+  if(priorReacqBlocks.retirementUnsettled&&!dryRun)return {...base,status:'blocked',reason:'Previous quarantine retirement is unresolved; explicit reconciliation required before any benchmark or acquisition'};
   // Ordinary unlink boundaries must consult current ledger/intent evidence, not
   // the cycle-start view: a historical transfer can create ownership mid-cycle.
   const liveDomainReacqBlocked=sha=>domainReacquisitionFilter(s,store)(sha);

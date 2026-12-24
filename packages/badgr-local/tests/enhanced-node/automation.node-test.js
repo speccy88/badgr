@@ -1162,3 +1162,11 @@ for(const research of [false,true])test('unattended normal-headroom acquisition 
  const recovered=await runAutomation({home,store,deps,now:()=>t});assert.equal(recovered.status,'completed',why(recovered));assert.equal(counters().executions,1);assert.equal(transfers,1);assert(fs.existsSync(output));
  const next=JSON.parse(fs.readFileSync(join(home,'automation-state.json')));assert.deepEqual(next.owned[sha],state.owned[sha]);assert.equal(Object.values(next.attempts)[0].status,'completed');assert(!Object.values(next.attempts).some(a=>a.reason==='Interrupted acquisition before publication'||a.partialPreserved===true||a.pendingVariant));
 }));
+
+test('orphan quarantine retirement blocks the whole automation cycle before discovery, acquisition or runtime',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true}});
+ store.add(envelope('plan',{kind:'domain-quarantine-retirement-intent-v1',planId:'a'.repeat(64),artifactId:'sha256:'+hash(buffers.a)}));
+ const deps={detect:async()=>{throw Error('must not detect')},discover:async()=>{throw Error('must not discover')},download:async()=>{throw Error('must not download')},execute:async()=>{throw Error('must not execute')}};
+ const result=await runAutomation({home,store,deps,force:true});assert.equal(result.status,'blocked');assert.match(result.reason,/retirement is unresolved/);
+ assert.equal(store.list({kind:'plan',payloadKind:'automation-cycle'}).length,0);
+}));

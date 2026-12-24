@@ -22,7 +22,7 @@ function knownPremeasurementReason({store,link,lifecycle,sha}){
  // list. This is a known source-level proof fault, NOT a measured result.
  return {reason:'known-legacy-native-adapter-proof-failure',legacyRunnerSourceDigest:LEGACY_ADAPTER_SOURCE,baselineLifecycleDigest:stableHash(life),baselineQuickDigest:stableHash(quick)};
 }
-const noActive=s=>!Object.values(s.attempts??{}).some(a=>['running','acquiring'].includes(a.status))
+export const quarantineIdleState=s=>!Object.values(s.attempts??{}).some(a=>['running','acquiring'].includes(a.status))
  &&!Object.values(s.coverageReuse??{}).some(a=>a.pending||a.status==='unknown-cleanup')
  &&!Object.values(s.practicalFollowups??{}).some(a=>['reserved','unknown-cleanup'].includes(a.status))
  &&!Object.values(s.domainReacquisitions??{}).some(a=>['reserved','acquiring','acquired'].includes(a.phase))
@@ -32,7 +32,7 @@ export function quarantineEvidence({state,store,planId,lifecycleId,cycleId,settl
  requireEvidence(HEX.test(planId??'')&&HEX.test(sha??'')&&entry.planId===planId&&entry.phase===(settled?'quarantined-retained':'unresolved')&&entry.schema===1&&entry.measured===null&&entry.runtimeStarted===null&&HEX.test(entry.fileProofDigest??'')&&!entry.cleanupIntentId&&!entry.settlementId,'No exact fully acquired unresolved entry');
  requireEvidence(own&&own.domainReacquisitionId===planId&&own.sha256===sha&&!own.deletedAt&&!own.cacheEviction&&!own.domainRetentionCompletedId&&typeof own.file==='string'&&Number.isSafeInteger(own.size)&&own.size>0,'Exact retained ownership unavailable');
  requireEvidence(state.best?.sha256!==sha&&state.stagedStudy?.active?.sha256!==sha,'Artifact protected by best/staged study');
- if(!settled)requireEvidence(noActive(state),'Active or uncertain job prevents quarantine');
+ if(!settled)requireEvidence(quarantineIdleState(state),'Active or uncertain job prevents quarantine');
  const intent=store.get(entry.intentId),i=intent?.payload,verified=store.get(entry.acquisitionId),v=verified?.payload;
  const descriptor=i?.descriptor,variant=own.sourceVariant;
  requireEvidence(intent?.kind==='plan'&&i?.kind==='domain-reacquisition-intent-v1'&&i.planId===planId&&i.artifactId===artifact(sha)&&i.planDigest===entry.planDigest&&i.fixtureProtocol===entry.fixtureProtocol&&i.measured===false&&i.runtimeStarted===false&&stableHash(i)===entry.intentDigest,'Exact archived acquisition intent unavailable');
@@ -60,5 +60,25 @@ export function validRetainedQuarantine(state,store,entry){
   const row=store.get(entry.quarantineId),p=row?.payload;
   if(row?.kind!=='plan'||p?.kind!=='domain-reacquisition-quarantine-v1'||p.planId!==entry.planId||p.artifactId!==artifact(entry.artifactSha))return false;
   return eq(p,quarantineEvidence({state,store,planId:entry.planId,lifecycleId:p.lifecycleId,cycleId:p.cycleId,settled:true}));
+ }catch{return false;}
+}
+
+
+// Validate the original immutable quarantine against its sealed pre-retirement
+// state, not the now-absent file. Best/staged protection is checked again at
+// retirement review; this replay is not authorization to delete anything.
+export function validRetiredQuarantine(state,store,entry){
+ try{
+  if(entry.phase!=='quarantined-retired'||!entry.retirementIntentId||!entry.retirementCompletionId)return false;
+  const intent=store.get(entry.retirementIntentId),completion=store.get(entry.retirementCompletionId),i=intent?.payload,c=completion?.payload,r=i?.review,old=i?.priorEntry,own=i?.priorOwned,q=store.get(entry.quarantineId);
+  if(intent?.kind!=='plan'||i?.kind!=='domain-quarantine-retirement-intent-v1'||completion?.kind!=='plan'||c?.kind!=='domain-quarantine-retirement-completed-v1'||i.planId!==entry.planId||c.planId!==entry.planId||i.artifactId!==artifact(entry.artifactSha)||c.artifactId!==i.artifactId||c.intentId!==intent.id||c.intentDigest!==stableHash(intent)||c.status!=='path-absent-verified'||c.measured!==false||c.allowRetry!==false||!Number.isSafeInteger(c.freeBytesAfter)||c.freeBytesAfter<2*2**30||!Number.isSafeInteger(c.freeBytesBefore)||c.freeBytesBefore<2*2**30||c.freeBytesAfter<=c.freeBytesBefore||c.observedFreeBytesDelta!==c.freeBytesAfter-c.freeBytesBefore||!Number.isFinite(Date.parse(c.retiredAt)))return false;
+  if(!old||!own||!q||q.payload?.allowDeletion!==false||q.payload?.retained!==true||r?.kind!=='retained-quarantine-retirement-review-v1'||r.planId!==entry.planId||r.artifactId!==i.artifactId||r.quarantineId!==q.id||r.quarantineDigest!==stableHash(q)||r.priorEntryDigest!==stableHash(old)||r.priorOwnedDigest!==stableHash(own)||r.fileProofDigest!==old.fileProofDigest||!HEX.test(r.authorizationReceipt??'')||!HEX.test(r.publisherProofDigest??'')||r.publisherProofDigest!==stableHash(i.publisher)||!HEX.test(r.bestProtectionDigest??'')||r.bestProtectionDigest!==stableHash(i.bestProof)||!Array.isArray(i.bestProof)||!i.bestProof.length||!Number.isSafeInteger(r.allocatedBytes)||r.allocatedBytes<=0||r.allocatedBytes>own.size||r.measured!==false||r.allowRetry!==false||r.requiredDiskReserveBytes!==2*2**30||i.confirmDigest!==stableHash(r))return false;
+  const v=own.sourceVariant,p=i.publisher;
+  if(p?.kind!=='verified-public-pinned-metadata-v1'||p.public!==true||p.gated!==false||p.repo!==v?.repo||p.revision!==v.revision||p.filename!==v.files?.[0]?.path||p.sha256!==entry.artifactSha||p.sizeBytes!==own.size)return false;
+  for(const row of i.bestProof){for(const score of [row.target,row.strictlyStronger?.score]){if(!score||stableHash(store.get(score.lifeId))!==score.lifeDigest||stableHash(store.get(score.reportId))!==score.reportDigest)return false;}}
+  const expected={...old,phase:'quarantined-retired',retirementIntentId:intent.id,retirementCompletionId:completion.id,retiredAt:c.retiredAt};
+  if(!eq(entry,expected)||!eq(state.owned?.[entry.artifactSha],{...own,deletedAt:c.retiredAt,quarantineRetirementCompletedId:completion.id}))return false;
+  const historical={...state,best:null,stagedStudy:{active:null},owned:{...state.owned,[entry.artifactSha]:own},domainReacquisitions:{...state.domainReacquisitions,[entry.planId]:old}};
+  return validRetainedQuarantine(historical,store,old);
  }catch{return false;}
 }

@@ -48,3 +48,46 @@ test('bounded categorical history projection retains all proof-relevant fields a
  store.ingest(Array.from({length:10000-records.length},(_,i)=>envelope('hardware',{kind:'irrelevant'},{id:'fill-'+i,at})));
  assert.equal(boundedDomainHistory(store).length,10000);
 }));
+
+import {proveNoAdvancedTargetReports,priorRetirementStore} from '../../src/enhanced/domain-retire-quarantine.js';
+test('retirement proof selects exact target/finalization rows without materializing unrelated archives',()=>fixture(async store=>{
+ const sha='c'.repeat(64),other='d'.repeat(64),large='z'.repeat(512*1024),at='2026-12-24T03:00:00Z';
+ store.ingest(Array.from({length:20},(_,i)=>envelope('catalog',{kind:'catalog',large},{id:'catalog-'+i,at})));
+ store.add(envelope('plan',{kind:'coverage-batch',artifactSha:other},{id:'other-batch',at}));
+ store.add(envelope('plan',{kind:'coverage-finalization',batchId:'other-batch'},{id:'other-final',at}));
+ const actualGet=store.get,selected=[];
+ store.get=id=>{selected.push(id);return actualGet(id)};
+ store.list=()=>assert.fail('retirement must not materialize whole archive');
+ proveNoAdvancedTargetReports(store,sha);
+ assert.deepEqual(selected.sort(),['other-batch','other-final']);
+ const fields=[{artifactId:'sha256:'+sha},{artifactSha:sha},{manifest:{artifactSha256:sha}},{execution:{artifactSha256:sha}}];
+ for(let i=0;i<fields.length;i++){
+  store.add(envelope('agent',{kind:'coverage-trial',...fields[i]},{id:'target-'+i,at}));
+  assert.throws(()=>proveNoAdvancedTargetReports(store,sha),/Independent advanced target/);
+ }
+ assert.equal(store.retirementHistoryEvidence(sha).filter(r=>r.target).length,4);
+ assert(!selected.some(id=>id.startsWith('catalog-')));
+}));
+test('retirement projection rejects ambiguous finalization and all-kind row sentinel',()=>fixture(async store=>{
+ const sha='a'.repeat(64),at='2026-12-24T03:00:00Z';
+ store.add(envelope('plan',{kind:'coverage-finalization',batchId:'missing'},{id:'ambiguous',at}));
+ assert.throws(()=>proveNoAdvancedTargetReports(store,sha),/ambiguous advanced archive/);
+ store.ingest(Array.from({length:9999},(_,i)=>envelope('hardware',{kind:'irrelevant'},{id:'fill-'+i,at})));
+ assert.equal(store.retirementHistoryEvidence(sha).length,10000);
+ assert.throws(()=>proveNoAdvancedTargetReports(store,sha),/Complete bounded advanced archive unavailable/);
+}));
+
+test('retirement replay preserves saturation when own intent occupies the final projection slot and late target lies beyond it',()=>fixture(async store=>{
+ const sha='e'.repeat(64),at='2026-12-24T03:00:00Z';
+ store.ingest(Array.from({length:9999},(_,i)=>envelope('hardware',{kind:'irrelevant'},{id:'fill-'+i,at})));
+ proveNoAdvancedTargetReports(store,sha);
+ assert.throws(()=>proveNoAdvancedTargetReports(store,sha,{reserveRows:2}),/Complete bounded advanced archive unavailable/);
+ store.add(envelope('plan',{kind:'domain-quarantine-retirement-intent-v1',artifactId:'sha256:'+sha},{id:'own-intent',at}));
+ store.add(envelope('agent',{kind:'coverage-trial',artifactId:'sha256:'+sha},{id:'late-advanced',at}));
+ const prior=priorRetirementStore(store,'own-intent');
+ assert.equal(prior.retirementHistoryEvidence(sha).length,10000);
+ assert.throws(()=>proveNoAdvancedTargetReports(prior,sha),/Complete bounded advanced archive unavailable/);
+ const fallback=priorRetirementStore({...store,retirementHistoryEvidence:undefined},'own-intent');
+ assert.equal(fallback.list({limit:10000}).length,10000);
+ assert.throws(()=>proveNoAdvancedTargetReports(fallback,sha),/Complete bounded advanced archive unavailable/);
+}));

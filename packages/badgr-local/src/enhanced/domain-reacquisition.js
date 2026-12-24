@@ -6,7 +6,7 @@ import {constants} from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {stableHash,boundedDomainHistory} from './store.js';
-import {validRetainedQuarantine} from './domain-quarantine-evidence.js';
+import {validRetainedQuarantine,validRetiredQuarantine} from './domain-quarantine-evidence.js';
 import {guardedDomainBaseline,verifyDomainBackfillLink} from './domain-backfill.js';
 import {hardwareProfile} from './coverage-resume.js';
 import {validSourceProof,verifyFinalizationChain} from './coverage-finalization.js';
@@ -148,13 +148,29 @@ export function domainReacquisitionBlocks(state,store){
   return true;
  }catch{return false}};
  const completed=new Set(Object.values(ledger).filter(validComplete).map(r=>r.planId));
- const quarantined=new Set(Object.values(ledger).filter(r=>validRetainedQuarantine(state,store,r)).map(r=>r.planId));
- let globalUnsettled=false;
+ const quarantined=new Set(Object.values(ledger).filter(r=>validRetainedQuarantine(state,store,r)||validRetiredQuarantine(state,store,r)).map(r=>r.planId));
+ let globalUnsettled=false,retirementUnsettled=Object.values(ledger).some(r=>r.phase==='quarantine-retirement-intent'||r.phase==='quarantined-retired'&&!quarantined.has(r.planId));
  for(const r of Object.values(ledger))if(!completed.has(r.planId)){blocked.add(r.artifactSha);if(!quarantined.has(r.planId))globalUnsettled=true;}
  const rows=store.list({kind:'plan',payloadKind:'domain-reacquisition-intent-v1',limit:1001});
- if(rows.length>1000)return {blocked,unknown:true};
- for(const r of rows){const p=r.payload;if(p?.kind!=='domain-reacquisition-intent-v1')continue;const sha=p.artifactId?.slice(7),entry=ledger[p.planId];if(!HEX.test(sha??''))return {blocked,unknown:true};if(!entry||entry.intentId!==r.id||!completed.has(entry.planId)){blocked.add(sha);if(!entry||entry.intentId!==r.id||!quarantined.has(entry.planId))globalUnsettled=true;}}
- return {blocked,unknown:false,globalUnsettled};
+ if(rows.length>1000)return {blocked,unknown:true,retirementUnsettled};
+ for(const r of rows){const p=r.payload;if(p?.kind!=='domain-reacquisition-intent-v1')continue;const sha=p.artifactId?.slice(7),entry=ledger[p.planId];if(!HEX.test(sha??''))return {blocked,unknown:true,retirementUnsettled};if(!entry||entry.intentId!==r.id||!completed.has(entry.planId)){blocked.add(sha);if(!entry||entry.intentId!==r.id||!quarantined.has(entry.planId))globalUnsettled=true;}}
+ // An interrupted retirement intent must block even if the ledger write
+ // never happened. Only one exact finalized retirement per plan is valid.
+ const retirementRows=store.list({kind:'plan',payloadKind:'domain-quarantine-retirement-intent-v1',limit:1001});
+ if(retirementRows.length>1000)return {blocked,unknown:true,globalUnsettled:true,retirementUnsettled:true};
+ const seenRetirement=new Set();
+ for(const row of retirementRows){const p=row.payload;if(p?.kind!=='domain-quarantine-retirement-intent-v1')continue;const sha=p.artifactId?.slice(7),entry=ledger[p.planId];if(!HEX.test(sha??'')||!HEX.test(p.planId??''))return {blocked,unknown:true,globalUnsettled:true,retirementUnsettled:true};blocked.add(sha);
+  if(seenRetirement.has(p.planId)||entry?.phase!=='quarantined-retired'||entry.retirementIntentId!==row.id||entry.artifactSha!==sha||!quarantined.has(p.planId))retirementUnsettled=true;
+  seenRetirement.add(p.planId);
+ }
+ const retirementCompletions=store.list({kind:'plan',payloadKind:'domain-quarantine-retirement-completed-v1',limit:1001});
+ if(retirementCompletions.length>1000)return {blocked,unknown:true,globalUnsettled:true,retirementUnsettled:true};
+ const seenCompletion=new Set();
+ for(const row of retirementCompletions){const p=row.payload;if(p?.kind!=='domain-quarantine-retirement-completed-v1')continue;const sha=p.artifactId?.slice(7),entry=ledger[p.planId];if(!HEX.test(sha??'')||!HEX.test(p.planId??''))return {blocked,unknown:true,globalUnsettled:true,retirementUnsettled:true};blocked.add(sha);
+  if(seenCompletion.has(p.planId)||!seenRetirement.has(p.planId)||entry?.phase!=='quarantined-retired'||entry.retirementCompletionId!==row.id||entry.artifactSha!==sha||!quarantined.has(p.planId))retirementUnsettled=true;
+  seenCompletion.add(p.planId);
+ }
+ return {blocked,unknown:false,globalUnsettled:globalUnsettled||retirementUnsettled,retirementUnsettled};
 }
 
 // For read-only filtering within a single candidate-planning phase, prove
@@ -162,7 +178,7 @@ export function domainReacquisitionBlocks(state,store){
 // must call again at each real transfer, benchmark or deletion boundary.
 export function domainReacquisitionFilter(state,store){
  const current=domainReacquisitionBlocks(state,store);
- return sha=>current.unknown||current.blocked.has(sha);
+ return sha=>current.unknown||current.retirementUnsettled||current.blocked.has(sha);
 }
 
 export async function verifyNewDomainArtifact({managed,plan,download,signal}){
