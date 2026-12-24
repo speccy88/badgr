@@ -654,10 +654,11 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     catch{return 0;}
     try{
      const managed=path.join(home,'managed-models');
-     let phaseBlocked=domainReacquisitionFilter(s,store);
+     let phaseBlocked=null;
      for(const [sha,entry] of Object.entries(s.owned)){
       if(deadline.aborted)break;
-      if(entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||protectsArtifact(queue,sha)||p.retention==='keep-best'&&sha===s.best?.sha256||phaseBlocked(sha))continue;
+      if(entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||protectsArtifact(queue,sha)||p.retention==='keep-best'&&sha===s.best?.sha256)continue;
+      phaseBlocked??=domainReacquisitionFilter(s,store);if(phaseBlocked(sha))continue;
       // Manual cycles may clean only their own selected exact artifact.
       const c=previewed.candidates.find(x=>!x.installed&&x.sha256===sha&&(!manual||x.id===modelId));
       if(!c)continue;
@@ -668,12 +669,13 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        // record is an intent, not a claim that the file was actually deleted.
        if(liveDomainReacqBlocked(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'historical-domain-intent-unresolved'});continue;}
        const decisionId=add(store,'plan',{kind:'owned-retention-decision',status:'verified-terminal-pending-unlink',artifactId:'sha256:'+sha,reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,noScore:report.guardedCompleted===0,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,supersededTransfers:report.supersededTransfers});
+       phaseBlocked=null;
        phaseBlocked=domainReacquisitionFilter(s,store);
        if(phaseBlocked(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'historical-domain-intent-unresolved'});continue;}
        if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){
         entry.deletedAt=nowISO(now);entry.retentionReason=report.reason;entry.retentionArchiveIds=report.archiveIds;entry.retentionDecisionId=decisionId;removed++;
         retentionReports.set(sha,{sha256:sha,status:'deleted',reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,supersededTransfers:report.supersededTransfers,decisionId});
-        save();phaseBlocked=domainReacquisitionFilter(s,store);
+        save();phaseBlocked=null;
        }
       }catch(e){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'owned-identity-or-delete-unconfirmed'});failed=true;}
      }
@@ -759,10 +761,11 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      // Candidate enumeration is read-only. Prove historical ownership once
      // here, not once for every irrelevant catalog row. The unlink loop below
      // independently re-proves after verification and after each intent.
-     const phaseBlocked=domainReacquisitionFilter(s,store);
+     let phaseBlocked=null;
      for(const c of previewed.candidates){
       const sha=c.sha256,entry=s.owned[sha];
-      if(!entry||entry.deletedAt||entry.cacheEvictionEligible!==true||entry.cacheEviction||!c.acquired?.owned||c.installed||sha===target.sha256||protectedBest.has(sha)||protectsArtifact(queue,sha)||c.acquired?.backoff||c.acquired?.resumeBytes>0||deadline.aborted||phaseBlocked(sha))continue;
+      if(!entry||entry.deletedAt||entry.cacheEvictionEligible!==true||entry.cacheEviction||!c.acquired?.owned||c.installed||sha===target.sha256||protectedBest.has(sha)||protectsArtifact(queue,sha)||c.acquired?.backoff||c.acquired?.resumeBytes>0||deadline.aborted)continue;
+      phaseBlocked??=domainReacquisitionFilter(s,store);if(phaseBlocked(sha))continue;
       const attempts=Object.values(s.attempts).filter(a=>a.sha256===sha);
       if(attempts.some(a=>['running','acquiring','failed'].includes(a.status)||a.partialPreserved===true||a.resourceDeferred===true||a.retryAt&&Date.parse(a.retryAt)>now()))continue;
       if(!await exactOwnedArtifact(c.variant,entry,managed))continue;
