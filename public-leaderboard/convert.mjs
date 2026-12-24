@@ -5,6 +5,7 @@ import {parseArgs} from 'node:util';
 import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
 import {verifyPrivateCoverageArchive} from './coverage-audit.mjs';
+import {canonicalRecordedAt,validateDateMetadata} from './dates.mjs';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {SCHEMA_VERSION,stableHash,contributionDigest,protocolDigest,normalizeDevice,normalizeRuntimeVersion,validateContribution,validateDomainScorecard} from './schema.mjs';
 const HASH=/^sha256:([a-f0-9]{64})$/i;
@@ -214,6 +215,33 @@ function summarizeFinalizedCoverage(records,{runId,modelRepo,revision,quantizati
  const result={kind:'agent',protocol,protocolSha256:protocolDigest(protocol,badgrCommit),comparable:false,metrics:{measured:totals.measured,strictSuccesses:totals.strict,functionalSuccesses:null,elapsedSeconds:totals.elapsed},coverageScorecard:{protocol:'coverage-resume-v1',fixtureProtocol:audit.fixtureProtocol,batches:audit.batches,expected:audit.expected,measured:audit.measured,complete:audit.complete,scorecard}};
  const out={schemaVersion:SCHEMA_VERSION,contributionId:null,provenance:{badgrCommit,evidence:'completed-guarded-coverage-cohort',artifactCheck:'sha256-verified-by-workflow',modelMetadata:'operator-declared-public-revision'},hardware,model:{repository:modelRepo,revision:revision.toLowerCase(),quantization:quantization.toUpperCase(),artifactSha256:artifactSha},runtime,memory,results:[result]};out.contributionId=contributionDigest(out);return validateContribution(out);
 }
+/** Deterministic, optional date-only projection from the exact same validated archive.
+ * Never substitutes acquisition, Git, model-card revision or publication timestamps. */
+export function summarizeGuardedDateMetadata(records,args){
+ const contribution=summarizeGuardedArchive(records,args),byId=new Map(records.map(r=>[r.id,r])),guardRow=byId.get(args.runId),guard=guardRow.payload,tests=[],guardAt=canonicalRecordedAt(guardRow.at);
+ const add=(result,row,evidence)=>{
+  const at=canonicalRecordedAt(row?.at);
+  if(!result||!at||!guardAt||at>guardAt)return;
+  tests.push({contributionId:contribution.contributionId,protocolSha256:result.protocolSha256,recordedAt:at,evidence});
+ };
+ const linked=guard.reportIds.map(id=>byId.get(id));
+ if(contribution.provenance.evidence==='completed-guarded-coverage-cohort'){
+  // The successful converter has already checked the finalized chronological prefix
+  // and every reused guarded batch. Never use a future batch or finalization timestamp.
+  const target=linked.find(r=>r?.kind==='plan'&&r.payload?.kind==='coverage-batch');
+  const cohort=records.filter(r=>r.kind==='plan'&&r.payload?.kind==='coverage-batch'&&r.payload.cohortId===target.payload.cohortId).sort((a,b)=>a.at.localeCompare(b.at)||a.id.localeCompare(b.id));
+  const prefix=cohort.slice(0,cohort.findIndex(r=>r.id===target.id)+1);
+  const measured=prefix.filter(r=>Number.isSafeInteger(r.payload.newMeasured)&&r.payload.newMeasured>0);
+  if(measured.length)add(contribution.results[0],measured.at(-1),'guarded-coverage-batch-record-at');
+ }else{
+  for(const row of linked.filter(r=>['performance','agent'].includes(r?.kind)&&r.payload?.kind==='run')){
+   const result=row.kind==='performance'?performanceResult(row.payload,args.badgrCommit,contribution.runtime):agentResult(row.payload,records,guard,args.badgrCommit,contribution.runtime);
+   if(result&&contribution.results.some(r=>r.protocolSha256===result.protocolSha256))add(result,row,'guarded-run-record-at');
+  }
+ }
+ const out={schemaVersion:1,releases:[],tests:tests.sort((a,b)=>a.protocolSha256.localeCompare(b.protocolSha256))};
+ return validateDateMetadata(out,[contribution]);
+}
 function readPrivate(file){
  const st=fs.lstatSync(file);assert(st.isFile()&&!st.isSymbolicLink()&&st.size<=512*1024*1024,'Private export must be regular JSON within size limit');
  let parsed;try{parsed=JSON.parse(fs.readFileSync(file,'utf8'))}catch{throw Error('Malformed private JSON export');}
@@ -221,13 +249,22 @@ function readPrivate(file){
  return parsed.records;
 }
 export function main(args=process.argv.slice(2)){
- const {values}=parseArgs({args,options:Object.fromEntries(['input','run-id','model-repo','revision','quantization','badgr-commit','output','mode'].map(key=>[key,{type:'string'}])),strict:true});
+ const {values}=parseArgs({args,options:Object.fromEntries(['input','run-id','model-repo','revision','quantization','badgr-commit','output','mode','dates-output'].map(key=>[key,{type:'string'}])),strict:true});
  for(const key of ['input','run-id','model-repo','revision','quantization','badgr-commit','output'])assert(values[key],'Missing required option --'+key);
- const row=summarizeGuardedArchive(readPrivate(values.input),{runId:values['run-id'],modelRepo:values['model-repo'],revision:values.revision,quantization:values.quantization,badgrCommit:values['badgr-commit'],mode:values.mode??'default'});
+ const records=readPrivate(values.input),conversion={runId:values['run-id'],modelRepo:values['model-repo'],revision:values.revision,quantization:values.quantization,badgrCommit:values['badgr-commit'],mode:values.mode??'default'};
+ const row=summarizeGuardedArchive(records,conversion);
  fs.mkdirSync(values.output,{recursive:true,mode:0o700});
  const root=fs.realpathSync(values.output),target=path.join(root,row.contributionId+'.json');
+ let dateTarget=null,metadata=null;
+ if(values['dates-output']){
+  fs.mkdirSync(values['dates-output'],{recursive:true,mode:0o700});
+  const dateRoot=fs.realpathSync(values['dates-output']);assert(dateRoot!==root,'Date metadata output must be separate from contribution output');
+  metadata=summarizeGuardedDateMetadata(records,conversion);
+  dateTarget=path.join(dateRoot,row.contributionId+'.dates.json');assert(!fs.existsSync(dateTarget),'Date metadata review output already exists');
+ }
  // Exclusive writes make duplicate contributions reviewable, not overwrite existing work.
  fs.writeFileSync(target,JSON.stringify(row,null,2)+'\n',{flag:'wx',mode:0o600});
+ if(dateTarget)fs.writeFileSync(dateTarget,JSON.stringify(metadata,null,2)+'\n',{flag:'wx',mode:0o600});
  console.log('Review generated contribution '+row.contributionId+'.json before copying to contributions/. Nothing published.');
  return target;
 }

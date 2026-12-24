@@ -9,7 +9,7 @@ import {coverageManifest,runCoverageBatch} from '../../packages/badgr-local/src/
 import {buildCases} from '../../packages/badgr-local/src/enhanced/fixtures/suites.js';
 import {summarizeTrials} from '../../packages/badgr-local/src/enhanced/tune.js';
 import {verifyPrivateCoverageArchive} from '../coverage-audit.mjs';
-import {summarizeGuardedArchive} from '../convert.mjs';
+import {summarizeGuardedArchive,summarizeGuardedDateMetadata} from '../convert.mjs';
 const sha='a'.repeat(64),rev='b'.repeat(40),raw=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),files=['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js'];
 async function archive({finalized=false,batchCount=3,backfill=false,reacquired=false,companion=false}={}){
  const git=args=>execFileSync('git',args,{maxBuffer:16*2**20});const commit=git(['rev-parse','HEAD']).toString().trim();
@@ -88,4 +88,15 @@ test('companion fails closed on absent/forged same-lifecycle trials, duplicate r
   r=>r.find(x=>x.payload.kind==='scheduled-result').payload.memorySafety.cleanup.confirmed=false
  ]){const copy=structuredClone(prior);mutate(copy);assert.throws(()=>summarizeGuardedArchive(copy,opts));}
  const domainOnly=await archive({finalized:true,batchCount:1});assert.throws(()=>summarizeGuardedArchive(domainOnly.records,{...opts,...domainOnly,mode:'coverage-companion'}),/requires one exact linked performance run and Quick run|Companion lifecycle identity unavailable/);
+});
+
+test('cumulative dated observation uses latest exact measured prefix batch, not future batches or finalization',async()=>{
+ const {records,...o}=await archive({finalized:true,batchCount:3,companion:true});
+ const guards=records.filter(r=>r.payload.kind==='scheduled-result'),opts={...o,runId:guards[0].id,modelRepo:'fixture/model',quantization:'Q4_K_M'};
+ const source=records.find(r=>guards[0].payload.reportIds.includes(r.id)&&r.payload.kind==='coverage-batch');
+ const coverage=summarizeGuardedArchive(records,opts),dates=summarizeGuardedDateMetadata(records,opts);
+ assert.deepEqual(dates.tests,[{contributionId:coverage.contributionId,protocolSha256:coverage.results[0].protocolSha256,recordedAt:source.at,evidence:'guarded-coverage-batch-record-at'}]);
+ const companion=summarizeGuardedArchive(records,{...opts,mode:'coverage-companion'}),sidecar=summarizeGuardedDateMetadata(records,{...opts,mode:'coverage-companion'});
+ assert.equal(sidecar.tests.length,2);
+ for(const t of sidecar.tests){const result=companion.results.find(r=>r.protocolSha256===t.protocolSha256),record=records.find(r=>guards[0].payload.reportIds.includes(r.id)&&r.kind===result.kind&&r.payload.kind==='run');assert.equal(t.recordedAt,record.at);assert.equal(t.contributionId,companion.contributionId);assert.equal(t.evidence,'guarded-run-record-at');}
 });

@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {validateContribution,MAX_FILE_BYTES,SCHEMA_VERSION} from './schema.mjs';
+import {loadDateMetadata} from './dates.mjs';
 const HERE=path.dirname(fileURLToPath(import.meta.url));
 export async function loadContributions(directory=path.join(HERE,'contributions')){
  const rows=[],entries=await fs.readdir(directory,{withFileTypes:true});
@@ -20,13 +21,14 @@ export async function loadContributions(directory=path.join(HERE,'contributions'
  }
  return rows;
 }
-export async function buildSite({contributionDirectory=path.join(HERE,'contributions'),outDirectory=path.join(HERE,'dist')}={}){
+export async function buildSite({contributionDirectory=path.join(HERE,'contributions'),outDirectory=path.join(HERE,'dist'),dateMetadataFile=path.join(path.dirname(contributionDirectory),'dates.json')}={}){
  const contributions=await loadContributions(contributionDirectory);
+ const dates=await loadDateMetadata(dateMetadataFile,contributions);
  const names=['index.html','style.css','app.js','results.json','.nojekyll'];
  await fs.mkdir(outDirectory,{recursive:true});
  for(const e of await fs.readdir(outDirectory,{withFileTypes:true}))if(!names.includes(e.name)||!e.isFile()||e.isSymbolicLink())throw Error('Output directory contains unexpected files; use a fresh build directory');
  for(const name of names.slice(0,3))await fs.copyFile(path.join(HERE,'site',name),path.join(outDirectory,name));
- await fs.writeFile(path.join(outDirectory,'results.json'),JSON.stringify({schemaVersion:SCHEMA_VERSION,contributions})+'\n');
+ await fs.writeFile(path.join(outDirectory,'results.json'),JSON.stringify({schemaVersion:SCHEMA_VERSION,contributions,dates})+'\n');
  await fs.writeFile(path.join(outDirectory,'.nojekyll'),'');
  return {contributions:contributions.length,results:contributions.reduce((sum,c)=>sum+c.results.length,0)};
 }
