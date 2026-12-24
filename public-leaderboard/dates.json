@@ -48,6 +48,22 @@
       "releaseDate": "2024-10-21",
       "sourceUrl": "https://newsroom.ibm.com/2024-10-21-ibm-introduces-granite-3-0-high-performing-ai-models-built-for-business",
       "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "ggufvault/AgentCPM-Explore-GGUF",
+      "revision": "4476c4956f40fb6ebe1aba790ed84e781c78c4f2",
+      "model": "openbmb/AgentCPM-Explore",
+      "releaseDate": "2026-01-12",
+      "sourceUrl": "https://github.com/OpenBMB/AgentCPM",
+      "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "Xylolabs/Qwen2.5-7B-Instruct-1M-GGUF",
+      "revision": "e444b89022d8df5aa7733617ee6a8d2a4b6a394f",
+      "model": "Qwen/Qwen2.5-7B-Instruct-1M",
+      "releaseDate": "2025-01-27",
+      "sourceUrl": "https://qwenlm.github.io/blog/qwen2.5-1m/",
+      "evidence": "publisher-release-announcement"
     }
   ],
   "tests": [
@@ -398,6 +414,72 @@
       "protocolSha256": "6dcb46a00f7782f6b2410a9769d3fdde5db65d247aab1cc2afae0b55b008f156",
       "recordedAt": "2026-12-24T14:07:06.583Z",
       "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "0b0ca415ecaaba8f35ec1f7279c3dbaa769d107f378f2ff9e47c9b30a274b9fe",
+      "protocolSha256": "7df4c89842fffff47e303bcacb80b58b7e373441dc0a3b7a4c85d42a1f92e56b",
+      "recordedAt": "2026-12-24T13:53:39.601Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "284d839f0f4b08e47e6ef1495ae1fa9edeedf94a784221a7d354a5e714f9fffb",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T14:28:15.200Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "7361bfab361d38c9d1094c36e46b561a68bd024f4a08a57990e71b59e0564857",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T14:20:02.771Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "863988e503c0bcd456f26a7f6353ba760da56b8c4d73cbdaa32f134fb7f771fd",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T14:24:23.824Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "d94f043810e9289bb7d7829c41ab2fd95264c05e8349fe8619e99160c7833dc3",
+      "protocolSha256": "7df4c89842fffff47e303bcacb80b58b7e373441dc0a3b7a4c85d42a1f92e56b",
+      "recordedAt": "2026-12-24T14:34:15.269Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "e99e82b9e67b32189910a6c37774ec4fecfffb95a183432c02216b84cfe866af",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T14:32:31.855Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "bf54723e23747df518d2edb58be52c0daff395cc4d9f460aa1548629a3b4a232",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T14:51:30.706Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "e73e7903aadd4ca49bb130016f9ebdcc26870e7df49904d6d2b90e6516c33b9a",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T15:10:29.334Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "3e6373b44d45ce00fe6c3af052401e1d4c593103e2b93771d00798925eeadd24",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T15:15:00.365Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "4de45aabcb528bdaa675c193f0dc50f9cad1098ab276dc0531a69448e46ce6ed",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T15:19:07.782Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "bf9d67919ed2b2b4dbdaad5aeadf8786e459011d40f0441c74aa9537f22035fc",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T15:23:11.362Z",
+      "evidence": "guarded-run-record-at"
     }
   ]
 }

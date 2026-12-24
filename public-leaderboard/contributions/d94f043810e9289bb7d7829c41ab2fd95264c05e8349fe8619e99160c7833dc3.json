@@ -1,0 +1,224 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "d94f043810e9289bb7d7829c41ab2fd95264c05e8349fe8619e99160c7833dc3",
+  "provenance": {
+    "badgrCommit": "b79bc8ab275a65f946415a825135045d9d0ca775",
+    "evidence": "completed-guarded-coverage-cohort",
+    "artifactCheck": "sha256-verified-by-workflow",
+    "modelMetadata": "operator-declared-public-revision"
+  },
+  "hardware": {
+    "kind": "dedicated-gpu",
+    "platform": "linux",
+    "architecture": "x64",
+    "device": "NVIDIA GeForce RTX 2060 SUPER",
+    "deviceMemoryBytes": 8589934592,
+    "systemMemoryBytes": 7721418752
+  },
+  "model": {
+    "repository": "ayushshah/Qwen3-1.7B-Chat-GGUF",
+    "revision": "138ec844206f44257b099437d2d8d3efd7cccda4",
+    "quantization": "Q6_K",
+    "artifactSha256": "e5631ff5a4d31365fc2adc3bef3ce40efaee079de74786fe9d42d5ad06fca50a"
+  },
+  "runtime": {
+    "backend": "llama.cpp-cuda",
+    "version": "0.7.0-dev-b12178-03ec60072",
+    "contextTokens": 2048,
+    "cacheTypeK": "f16",
+    "cacheTypeV": "f16",
+    "flashAttention": null,
+    "batchSize": null,
+    "microbatchSize": 512,
+    "threads": null,
+    "optimization": "none"
+  },
+  "memory": {
+    "scope": "cuda-process-vram",
+    "peakBytes": 1835008000,
+    "ceilingBytes": 8589934592,
+    "hostReserveBytes": 1073741824,
+    "gpuReserveBytes": 268435456,
+    "minHostAvailableBytes": 5187010560,
+    "minGpuFreeBytes": 6326059008,
+    "samples": 222,
+    "samplingIntervalMs": 200
+  },
+  "results": [
+    {
+      "kind": "agent",
+      "protocol": {
+        "version": "badgr-agent-case-v1",
+        "suite": "coverage-resume-v1",
+        "caseSetSha256": "e8f91d4978566e15de3d504115b3384c3259bb7cb099542b27dd4524f98c71de",
+        "samples": 27,
+        "seed": 2718,
+        "contextTokens": 2048,
+        "maxTokens": 768,
+        "timeoutMs": 60000,
+        "requestTimeoutMs": 30000,
+        "repetitions": 1,
+        "warmups": 0,
+        "framework": "reference",
+        "frameworkVersion": null,
+        "temperature": null,
+        "topP": null,
+        "topK": null,
+        "thinking": null
+      },
+      "protocolSha256": "7df4c89842fffff47e303bcacb80b58b7e373441dc0a3b7a4c85d42a1f92e56b",
+      "comparable": false,
+      "metrics": {
+        "measured": 27,
+        "strictSuccesses": 0,
+        "functionalSuccesses": null,
+        "elapsedSeconds": 30.015259415000155
+      },
+      "coverageScorecard": {
+        "protocol": "coverage-resume-v1",
+        "fixtureProtocol": "domain-scorecard-v1",
+        "batches": 3,
+        "expected": 27,
+        "measured": 27,
+        "complete": true,
+        "scorecard": {
+          "protocol": "domain-scorecard-v1",
+          "scope": "dedicated",
+          "fingerprint": "5b8093d72a0ce67e9272ef7086beed1468fa755ff4bd982404a3062d843520e9",
+          "seed": 2718,
+          "rows": [
+            {
+              "domain": "python_coding",
+              "status": "complete",
+              "expected": 3,
+              "requested": 3,
+              "measured": 3,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 7.406913176999951,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": "7a4c30252fcaa5a65c7f84469c0b317cda60ce7f00093319d4e5dca55ad3eef9",
+              "plannedFingerprint": "15b0430679aef490d69c2266b681ca50fc8a2fe48f50e3567dc67d4f7f5e5a17",
+              "observedFingerprint": "7a4c30252fcaa5a65c7f84469c0b317cda60ce7f00093319d4e5dca55ad3eef9"
+            },
+            {
+              "domain": "programming",
+              "status": "complete",
+              "expected": 3,
+              "requested": 3,
+              "measured": 3,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 1.5871354680000223,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": "792667bd078a4fbe1f04f18860bd4b414bd1fe4bc72fad0b5aacde06c5615256",
+              "plannedFingerprint": "54388d99306b8b3d116cbbdb0209ad732698c1f0b6ecdf7c41cf40fc28e0ab0e",
+              "observedFingerprint": "792667bd078a4fbe1f04f18860bd4b414bd1fe4bc72fad0b5aacde06c5615256"
+            },
+            {
+              "domain": "terminal",
+              "status": "complete",
+              "expected": 3,
+              "requested": 3,
+              "measured": 3,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 5.137494095000089,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": "215feb6b9027eef2fb612ec90000f42fb964a69c1f279b63314a3aa5a3d70f4f",
+              "plannedFingerprint": "58880bcfa20905d63f70d9e9e36e7e28bcccd4a378300337df9198df9ffe842c",
+              "observedFingerprint": "215feb6b9027eef2fb612ec90000f42fb964a69c1f279b63314a3aa5a3d70f4f"
+            },
+            {
+              "domain": "mathematics",
+              "status": "complete",
+              "expected": 3,
+              "requested": 3,
+              "measured": 3,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 2.680388519999979,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": "5b480f954cd378b1446f15a5cada1c43b8c90a4cbd26f95d9de018ac7715e37e",
+              "plannedFingerprint": "42d264efeb126a2d5ae2e95ced3eb6f8f208112121eb67e137beda223ab61882",
+              "observedFingerprint": "5b480f954cd378b1446f15a5cada1c43b8c90a4cbd26f95d9de018ac7715e37e"
+            },
+            {
+              "domain": "science",
+              "status": "complete",
+              "expected": 3,
+              "requested": 3,
+              "measured": 3,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 0.36862487300002245,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": "8d15f78b5bbebc1b2abd7dbf568a0eb7bcb2db1ed8877bbc0340ebcbe9bfe2fe",
+              "plannedFingerprint": "364fbf7eb90d4e122b67cfe58009a8889b9be9549e0317e9584be65fa4bfdfde",
+              "observedFingerprint": "8d15f78b5bbebc1b2abd7dbf568a0eb7bcb2db1ed8877bbc0340ebcbe9bfe2fe"
+            },
+            {
+              "domain": "web",
+              "status": "complete",
+              "expected": 3,
+              "requested": 3,
+              "measured": 3,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 3.905515560000087,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": "988f3514e33b1f94c2abe388d6508176b4d19fafb84eef9b6199269816018f7f",
+              "plannedFingerprint": "dfce85435eb3605ff49515fd95c50fc8f0fe14c7556a11e8c51e9ff1c3bb4754",
+              "observedFingerprint": "988f3514e33b1f94c2abe388d6508176b4d19fafb84eef9b6199269816018f7f"
+            },
+            {
+              "domain": "engineering",
+              "status": "complete",
+              "expected": 3,
+              "requested": 3,
+              "measured": 3,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 0.8622806979999877,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": "7a5ee2dff2f185e71cda568cd67f8ba7157529c32afc263942146869deb77736",
+              "plannedFingerprint": "d40632cef56b238ff3abe0f510cb45057a62a7c5c05583fa0c1aeb759f7149ed",
+              "observedFingerprint": "7a5ee2dff2f185e71cda568cd67f8ba7157529c32afc263942146869deb77736"
+            },
+            {
+              "domain": "design_functional",
+              "status": "complete",
+              "expected": 3,
+              "requested": 3,
+              "measured": 3,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 0.9341012050000135,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": "adfc0f25c6458a0427fec39cd1e551adc89bbeeab5268d7711b101ac3c97b28f",
+              "plannedFingerprint": "ee068e1c8d7ba70c940796c0bd631f143db2166a2ecb7669a6a866e45c65bfd8",
+              "observedFingerprint": "adfc0f25c6458a0427fec39cd1e551adc89bbeeab5268d7711b101ac3c97b28f"
+            },
+            {
+              "domain": "office",
+              "status": "complete",
+              "expected": 3,
+              "requested": 3,
+              "measured": 3,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 7.1328058190000005,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": "0b61a2cfb5044c9ceec3ba060398e19d70957f57d9839c91a20a11c87c0226c2",
+              "plannedFingerprint": "024767ac01d6188038c78caa3155f51b37e0f294d93e6b657af118e1214d65a8",
+              "observedFingerprint": "0b61a2cfb5044c9ceec3ba060398e19d70957f57d9839c91a20a11c87c0226c2"
+            }
+          ],
+          "requested": 27,
+          "expected": 27,
+          "complete": true
+        }
+      }
+    }
+  ]
+}
