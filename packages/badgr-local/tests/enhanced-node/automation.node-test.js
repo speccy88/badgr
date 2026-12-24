@@ -732,8 +732,22 @@ async function cachePressureFixture({lateHistoricalIntent=false,lowRescan=false}
   deps.discover=async o=>{if(o.huggingFace)return{variants:[draft,remote],errors:[],incomplete:false};scans++;return{variants:[model('local',buffers.b,local)],errors:[],incomplete:false}};
   await previewAutomation({home,store,refresh:true,deps});
   const result=await runAutomation({home,store,deps});
-  assert.equal(scans,2);assert.equal(fs.existsSync(plan.output),false,JSON.stringify(result.cacheEvictionActions));
-  assert.equal(result.cacheEvictionActions[0].status,'deleted');assert.equal(counters().executions,1);assert.equal(counters().downloads,0);
+  // Strict cache eviction deliberately remains POSIX-only; Windows lacks a
+  // verified delete-by-handle primitive. There must be no fake reclaim or
+  // second scan when eviction is denied, but ordinary eligible local work
+  // must still run and archive its own exact fresh descriptor.
+  if(process.platform==='win32'){
+   assert.equal(scans,1);assert.equal(fs.existsSync(plan.output),true);
+   const retainedDigest=createHash('sha256');let retainedBytes=0;
+   for await(const chunk of fs.createReadStream(plan.output)){retainedBytes+=chunk.length;retainedDigest.update(chunk)}
+   assert.equal(retainedBytes,bytes);assert.equal(retainedDigest.digest('hex'),sha);
+   assert.equal(result.cacheEvictionActions[0].status,'retained');
+   assert.equal(result.cacheEvictionActions[0].reason,'strict-identity-or-checksum-verification-failed');
+  }else{
+   assert.equal(scans,2);assert.equal(fs.existsSync(plan.output),false,JSON.stringify(result.cacheEvictionActions));
+   assert.equal(result.cacheEvictionActions[0].status,'deleted');
+  }
+  assert.equal(counters().executions,1);assert.equal(counters().downloads,0);
   assert.equal(result.results[0].id,'local');const descriptor=store.get(result.results[0].catalogDescriptorId).payload;assert.equal(descriptor.variants[0].id,'local');assert.equal(descriptor.verifiedSha256,hash(buffers.b));return;
  }
  // Simulated disk gauge, keyed to actual path existence. No real host
@@ -1083,7 +1097,7 @@ test('low disk permits exact owned artifact, does not force re-download or delet
  const r=await runAutomation({home,store,deps});assert.equal(r.status,'completed',why(r));assert.equal(counters().executions,1);assert.equal(counters().downloads,0);assert.equal(r.diskBlocked,undefined);assert.equal(fs.existsSync(plan.output),true);assert.equal(r.results[0].downloadedBytes,0);
 }));
 
-test('low disk re-scans local roots after verified cache reclaim and links selected local descriptor',()=>cachePressureFixture({lowRescan:true}));
+test('low disk re-scans local roots after verified POSIX reclaim or retains on Windows and links selected local descriptor',()=>cachePressureFixture({lowRescan:true}));
 test('low disk archives actual selected descriptor even when policy chooses beyond pre-ranking 100',()=>exchange(async(home,store)=>{
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.05,aiResearch:true,retention:'keep-all'}});
  const bytes=new Map(Array.from({length:110},(_,i)=>['candidate'+i,Buffer.from('GGUF fixture beyond cap '+i)]));
