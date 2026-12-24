@@ -154,7 +154,7 @@ export function buildBenchmarkMatrix(records,{allowDemo=false,inputLimit=10000,d
   }else if(r.kind==='plan'&&p.kind==='automation-cycle'){
    const list=Array.isArray(p.results)?p.results:[];
    for(let i=0;i<list.length;i++){
-    const c=list[i],row=rowBase(r,{model:c.model??c.id,hardware:p.hardware,runtimeKind:p.runtime,settings:p.settings});row.id=r.id+':'+i;row.status=text(c.status,'Unknown cycle status');row.metrics={strictRate:num(c.strictSuccessRate),correctTasksPerMinute:num(c.correctTasksPerMinute),generationRate:num(c.generationTokensPerSecond),measured:num(c.measured)};
+    const c=list[i],row=rowBase(r,{model:c.model??c.id,hardware:p.hardware,runtimeKind:p.runtime,settings:p.settings});row.id=r.id+':'+i;row.modelCardArtifactId=typeof c.sha256==='string'&&/^[a-f0-9]{64}$/.test(c.sha256)?'sha256:'+c.sha256:null;row.status=text(c.status,'Unknown cycle status');row.metrics={strictRate:num(c.strictSuccessRate),correctTasksPerMinute:num(c.correctTasksPerMinute),generationRate:num(c.generationTokensPerSecond),measured:num(c.measured)};
     setDetails(row,[{recordId:r.id,status:row.status,reason:short(c.reason??null,300),archiveIds:Array.isArray(c.archiveIds)?c.archiveIds.slice(0,40):[]}]);
     add(row,{kind:'automation',identity:{runtime:p.runtime??null,benchmarkMode:p.benchmarkMode??null},rankable:false,protocol:'Scheduled '+text(p.benchmarkMode,'benchmark')+' cycle summary',reason:'Cycle summaries may reference already displayed archived runs; not counted twice or independently ranked'});
    }

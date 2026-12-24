@@ -2,7 +2,8 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import { openStore } from './store.js';
-const assets=new Map([['/','index.html'],['/app.js','app.js'],['/automation-ui.js','automation-ui.js'],['/matrix-ui.js','matrix-ui.js'],['/matrix.css','matrix.css'],['/presentation.js','presentation.js'],['/simulator-ui.js','simulator-ui.js'],['/charts.js','charts.js'],['/style.css','style.css']]);
+import {archivedModelCards} from './dashboard/model-card.js';
+const assets=new Map([['/','index.html'],['/app.js','app.js'],['/automation-ui.js','automation-ui.js'],['/matrix-ui.js','matrix-ui.js'],['/matrix.css','matrix.css'],['/presentation.js','presentation.js'],['/model-card.js','model-card.js'],['/simulator-ui.js','simulator-ui.js'],['/charts.js','charts.js'],['/style.css','style.css']]);
 const types={html:'text/html; charset=utf-8',js:'application/javascript; charset=utf-8',css:'text/css; charset=utf-8'};
 const enc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function csvRecords(records){
@@ -113,7 +114,9 @@ export async function createDashboard({dir,port=8765,demo=false,automationApi}={
       if(url.pathname==='/api/records'){
         const kind=url.searchParams.get('kind');
         const records=store.list({kind,limit:1000});
-        return reply(200,'application/json',JSON.stringify({schema:1,demo,records,summary:store.countSummary(),historyLimit:1000}));
+        const artifactIds=records.map(r=>r.payload?.artifactId).filter(Boolean);
+        const modelCards=demo||!artifactIds.length?{}:archivedModelCards(store,store.list({kind:'plan',payloadKind:'automation-cycle',limit:1000}),{wanted:artifactIds});
+        return reply(200,'application/json',JSON.stringify({schema:1,demo,records,modelCards,summary:store.countSummary(),historyLimit:1000}));
       }
       if(url.pathname==='/api/matrix'){
         const {buildBenchmarkMatrix}=await import('./matrix.js');
@@ -125,13 +128,17 @@ export async function createDashboard({dir,port=8765,demo=false,automationApi}={
         const cycles=store.list({kind:'plan',payloadKind:'automation-cycle',limit:10000});
         const lifecycle=store.list({kind:'plan',payloadKind:'scheduled-result',limit:10000});
         const matrix=buildBenchmarkMatrix([...runs,...details,...cycles,...lifecycle],{allowDemo:demo,inputLimit:50000,displayLimit:10000});
+        matrix.modelCards=demo?{}:archivedModelCards(store,cycles,{wanted:[...[...runs,...details,...lifecycle].map(r=>r.payload?.artifactId).filter(Boolean),...cycles.flatMap(c=>(c.payload?.results??[]).map(r=>typeof r?.sha256==='string'?'sha256:'+r.sha256:null).filter(Boolean))]});
         if(more)matrix.warning=[matrix.warning,'More than 10,000 runs are archived; this view displays the latest 10,000. Older rows remain available in the private store.'].filter(Boolean).join(' ');
         return sendJson(reply,200,matrix);
       }
       if(url.pathname==='/api/recommend'){
         const {recommendRuns}=await import('./recommendation.js');
         const workload=url.searchParams.get('workload')??'agent',sort=url.searchParams.get('sort')??'throughput';
-        return reply(200,'application/json',JSON.stringify(recommendRuns([...store.list({kind:'agent',limit:10000}),...store.list({kind:'plan',payloadKind:'scheduled-result',limit:10000})],{workload,sort,allowDemo:demo})));
+        const recommendations=recommendRuns([...store.list({kind:'agent',limit:10000}),...store.list({kind:'plan',payloadKind:'scheduled-result',limit:10000})],{workload,sort,allowDemo:demo});
+        const wanted=recommendations.groups.flatMap(g=>g.rows.map(r=>r.artifactIdentity).filter(Boolean));
+        recommendations.modelCards=demo||!wanted.length?{}:archivedModelCards(store,store.list({kind:'plan',payloadKind:'automation-cycle',limit:1000}),{wanted});
+        return reply(200,'application/json',JSON.stringify(recommendations));
       }
       if(url.pathname==='/api/simulate'){
         const catalog=store.list({kind:'catalog',limit:1000}).find(r=>r.id===url.searchParams.get('catalog'));

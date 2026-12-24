@@ -21,3 +21,5 @@ form{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}label{c
 @media(max-width:420px){.auto-settings,.auto-fields,.auto-state{grid-template-columns:1fr}}
 
 .auto-fields textarea{font:inherit;display:block;margin-top:4px;background:var(--bg);color:var(--text);border:1px solid var(--edge);border-radius:7px;padding:9px;width:100%;min-width:0;resize:vertical}
+
+.model-card-links{display:flex;gap:8px;flex-wrap:wrap;margin-top:5px;font-size:11px;line-height:1.4}.model-card-links a{color:var(--accent,#7dd3fc);text-decoration:underline;text-underline-offset:2px;white-space:nowrap}

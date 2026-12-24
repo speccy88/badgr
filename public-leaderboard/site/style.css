@@ -26,3 +26,5 @@ table{min-width:2350px}th{white-space:normal;min-width:105px}th:nth-child(-n+4){
 .rating-section + .rating-section{margin-top:24px;padding-top:20px;border-top:1px solid var(--line,#444)}
 .rating-section h3{margin:0 0 6px}
 .rating-section .sort-toolbar{margin:10px 0}
+
+.model-card-links{display:flex;gap:8px;flex-wrap:wrap;margin-top:5px;font-size:11px;line-height:1.3}.model-card-links a{text-decoration:underline;text-underline-offset:2px;white-space:nowrap}

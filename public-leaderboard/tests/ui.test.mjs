@@ -260,3 +260,17 @@ test('rating profile labels retain human version and stable duplicate numbers; d
   change(m,'rating-'+kind+'-profile',opts[1].value);assert.equal(m['rating-'+kind+'-rows'].children.length,1);
  }
 });
+
+test('exact public model card and pinned revision links cover all historical rows, ratings and domains without rewriting identity',async()=>{
+ const {loadContributions}=await import('../build.mjs'),{loadDateMetadata}=await import('../dates.mjs');
+ const contributions=await loadContributions(),dates=await loadDateMetadata(new URL('../dates.json',import.meta.url),contributions);
+ const a=syntheticAgenticObservation(),g=syntheticGeneralObservation();
+ const m=await ui([...contributions,a],dates,'decision',[g]);
+ const anchors=e=>[...(e.tag==='a'?[e]:[]),...e.children.flatMap(anchors)];
+ const check=(e,model)=>{const links=anchors(e);assert.equal(links.length,2);assert.equal(links[0].href,'https://huggingface.co/'+model.repository);assert.equal(links[1].href,links[0].href+'/tree/'+model.revision);for(const l of links){assert.equal(l.target,'_blank');assert.equal(l.rel,'noopener noreferrer');}assert.match(links[0].textContent,/Model card/);};
+ change(m,'view','observations');
+ for(let i=0;i<m.results.children.length;i++){const e=cell(m,i,'model'),repo=e.children[0].textContent;const links=anchors(e);const exact=[...contributions,a].find(c=>c.model.repository===repo&&links[1]?.href.endsWith(c.model.revision));assert.ok(exact,repo);check(e,exact.model);}
+ check(m['rating-agentic-rows'].children[0].children[0],a.model);check(m['rating-general-rows'].children[0].children[0],g.model);
+ m['domain-matrix-panel'].open=true;m['domain-matrix-panel'].dispatch('toggle');assert.ok(m['matrix-results'].children.length>0);for(const row of m['matrix-results'].children){assert.equal(anchors(row).filter(x=>x.textContent.includes('Model card')).length,1);}
+ const bad=structuredClone(contributions[0]);bad.model.repository='bad/../external';const unsafe=await ui(bad);assert.equal(anchors(cell(unsafe,0,'model')).length,0);
+});

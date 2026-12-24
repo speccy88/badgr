@@ -374,3 +374,7 @@ never existing contribution JSON, decision scores, or date registry. An empty
 registry remains explicitly unmeasured. No synthetic fixture, partial cohort,
 estimate, raw response, private archive identifier or invented test date belongs
 in either public rating view.
+
+### Model cards and immutable revisions
+
+The leaderboard links to the public Hugging Face card of the exact archived artifact repository and, separately, to its immutable revision. The repository card may receive publisher updates; the pinned Files view identifies the original source used for the test. Historical links come from already validated contribution identities and do not alter any observation, metric, digest, or comparison scope. Local dashboard links require an explicit public, nongated discovery descriptor, matching full artifact checksum, and linked completed guarded lifecycle; unverified local aliases and conflicting source identities remain unlinked. No external requests occur when displaying these links.

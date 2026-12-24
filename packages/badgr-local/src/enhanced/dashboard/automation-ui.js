@@ -1,4 +1,5 @@
 // Local, same-origin automation controls. All preferences are persisted by the runner.
+import {appendModelCardLinks,catalogModelIdentity} from './model-card.js';
 const byId=id=>document.getElementById(id);
 const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n};
 const humanDate=value=>value&&Number.isFinite(new Date(value).getTime())?new Date(value).toLocaleString():'Not scheduled';
@@ -57,7 +58,7 @@ export function initAutomation({demo=false,onRefresh=()=>{}}={}){
      if(c.eligible&&selected===c.id){radio.checked=true;has=true;}
      radio.addEventListener('change',()=>{selected=c.id;toggle();});
      const details=node('span'); details.append(node('strong',c.model??c.id),node('small',[c.quantization,c.bytes?((c.bytes/2**30).toFixed(2)+' GiB'):null,c.installed?'Installed':c.source,c.eligible?'Eligible':c.reason??'Not eligible',c.selection?.estimatedParameters?((c.selection.estimatedParameters/1e9).toFixed(2)+'B parameters ('+c.selection.parameterSource+')'):null].filter(Boolean).join(' · ')));
-     label.append(radio,details);list.append(label);
+     label.append(radio,details);const identity=catalogModelIdentity(c.variant);if(identity){const item=node('div');item.append(label);appendModelCardLinks(item,identity);list.append(item)}else list.append(label);
    }
    if(!has)selected=null;
    target.replaceChildren(node('p',candidates.length+' candidate(s) · '+candidates.filter(c=>c.eligible).length+' available for a new test.'),list);

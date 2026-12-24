@@ -1,3 +1,4 @@
+import {appendModelCardLinks} from './model-card.js';
 /** Accessible, read-only comparison matrix. All values are server projections. */
 const el=(tag,value,cls)=>{const n=document.createElement(tag);if(value!==undefined&&value!==null)n.textContent=String(value);if(cls)n.className=cls;return n};
 const state={group:'all',search:'',status:'all',showEmpty:false,sort:new Map(),expanded:new Set(),data:null,target:null,endpoint:'/api/matrix',demo:false,overviewSort:null,overviewMetric:null,overviewDirection:'desc',overviewPage:0,protocolPage:0};
@@ -76,7 +77,7 @@ function groupView(group,rows){
  for(const row of ordered){
   const tr=el('tr',null,row.rank===1&&group.rankable&&group.totalRows>1?'bm-winner':'');
   tr.append(el('td',row.rank===null?'—':String(row.rank),'bm-rankcol'));
-  const model=el('td',null,'bm-modelcol');model.append(el('strong',row.model),el('small',[row.config,row.framework||'',row.status].filter(Boolean).join(' · ')));tr.append(model);
+  const model=el('td',null,'bm-modelcol');model.append(el('strong',row.model),el('small',[row.config,row.framework||'',row.status].filter(Boolean).join(' · ')));appendModelCardLinks(model,state.data?.modelCards?.[row.modelCardArtifactId??row.artifactId]);tr.append(model);
   for(const c of columns){
    const val=row.metrics?.[c.key],td=el('td',formatMatrixValue(val,c.format),'bm-number');
    if(!Number.isFinite(val))td.classList.add('bm-missing');
@@ -147,6 +148,7 @@ function overviewView(data){
  for(const row of rows.slice(state.overviewPage*perRowPage,(state.overviewPage+1)*perRowPage)){
   const tr=el('tr'),model=el('td',null,'bm-modelcol');
   model.append(el('strong',row.model),el('small',row.hardware),el('small',row.identity+' · '+row.observations+' observation(s)'));
+  appendModelCardLinks(model,state.data?.modelCards?.[row.modelCardArtifactId??row.artifactId]);
   const rank=row.protocols[state.overviewSort]?.rank;if(Number.isFinite(rank))model.append(el('small','Matched rank #'+rank,'bm-ranklabel'));
   tr.append(model);
   for(const protocol of cols){

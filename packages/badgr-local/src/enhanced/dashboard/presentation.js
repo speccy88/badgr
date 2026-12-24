@@ -49,7 +49,7 @@ export function inferenceView(record){
    config=formatConfig({...p.loadInfo?.config,...p.config,...p.settings});
    detail=[Number.isFinite(s.completed)?s.completed+' completed':null,Number.isFinite(s.infrastructureFailures)&&s.infrastructureFailures>0?s.infrastructureFailures+' infrastructure failures':null,p.loadFailure?'Load failed':null,p.cleanupFailure?'Cleanup failed':null].filter(Boolean).join(' · ');
  }
- return {model:p.model??'Local artifact',runtime,hardware:hardwareLabel(p.hardware),protocol,config,detail,promptRate,generationRate,ttft};
+ return {artifactId:p.artifactId??null,model:p.model??'Local artifact',runtime,hardware:hardwareLabel(p.hardware),protocol,config,detail,promptRate,generationRate,ttft};
 }
 /** Records arrive newest-first. Prefer observed generation throughput, not
  * a newer endpoint response which measured only time to first token. */
@@ -61,12 +61,12 @@ export function agentView(record){
  if(record.kind!=='agent'||!isRun(record))return null;
  const p=record.payload,s=p.summary;
  if(!s||!Number.isFinite(s.correctTasksPerMinute))return null;
- return {model:p.model??'Local model',framework:p.framework??'Reference',suite:p.level??'Unknown suite',hardware:hardwareLabel(p.hardware),
+ return {artifactId:p.artifactId??null,model:p.model??'Local model',framework:p.framework??'Reference',suite:p.level??'Unknown suite',hardware:hardwareLabel(p.hardware),
    strictSuccesses:numeric(s.strictSuccesses),measured:numeric(s.measured),attempted:numeric(s.attempted),throughput:s.correctTasksPerMinute};
 }
 export function tuningView(record){
  if(record.kind!=='tuning'||!isRun(record))return null;
  const p=record.payload,r=p.recommendation;
  if(!r)return null;
- return {model:p.model??p.requestedModel??'Unrecorded model',runtime:p.runtimeKind??'Unrecorded runtime',hardware:hardwareLabel(p.hardware),objective:p.objective??'Unknown',config:formatConfig(r.config),score:numeric(r.score),baseline:numeric(r.baselineObjectiveScore),heldOut:numeric(r.heldOutObjectiveScore),validated:r.heldOutValidated===true,improved:r.heldOutImproved===true};
+ return {artifactId:p.artifactId??null,model:p.model??p.requestedModel??'Unrecorded model',runtime:p.runtimeKind??'Unrecorded runtime',hardware:hardwareLabel(p.hardware),objective:p.objective??'Unknown',config:formatConfig(r.config),score:numeric(r.score),baseline:numeric(r.baselineObjectiveScore),heldOut:numeric(r.heldOutObjectiveScore),validated:r.heldOutValidated===true,improved:r.heldOutImproved===true};
 }
