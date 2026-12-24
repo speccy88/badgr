@@ -78,3 +78,17 @@ test('bounded runtime hash reads actual complete content, decrements aggregate b
   await assert.rejects(lockedHash(dir),/Unverified runtime file/);
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
+import {verifyHashProofs} from '../../src/enhanced/coverage-resume.js';
+test('earlier runtime library reassessed at end of the complete hash sequence',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'coverage-runtime-mutation-'));try{
+  const a=path.join(dir,'libggml-first.so'),b=path.join(dir,'libggml-second.so');
+  await fs.writeFile(a,'first');await fs.writeFile(b,Buffer.alloc(2*1024*1024,42));
+  const first=await lockedHash(a,{returnProof:true});
+  // Replace content in place without changing inode or file size, ensuring the
+  // earlier saved digest cannot be reused even though the mapping is unchanged.
+  await fs.writeFile(a,'other');
+  const second=await lockedHash(b,{returnProof:true});
+  await assert.rejects(verifyHashProofs([first,second]),/changed after fingerprint/);
+  await assert.doesNotReject(verifyHashProofs([await lockedHash(a,{returnProof:true}),second]));
+ }finally{await fs.rm(dir,{recursive:true,force:true});}
+});

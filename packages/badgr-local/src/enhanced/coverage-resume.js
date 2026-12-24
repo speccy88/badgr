@@ -45,7 +45,7 @@ export function parseEngineMappings(maps){
  if(byPath.size>32)throw Error('Engine library list exceeds bound');
  return [...byPath.values()].sort((a,b)=>a.file<b.file?-1:a.file>b.file?1:0);
 }
-export async function lockedHash(file,{signal,maxBytes=512*2**20,remaining=null,mapping=null,followProcExe=false}={}){
+export async function lockedHash(file,{signal,maxBytes=512*2**20,remaining=null,mapping=null,followProcExe=false,returnProof=false}={}){
  signal?.throwIfAborted();
  // /proc/PID/exe is the one intentional symlink; engine libraries opened
  // from /proc maps must be real inode-matching files, not replaced symlinks.
@@ -61,8 +61,18 @@ export async function lockedHash(file,{signal,maxBytes=512*2**20,remaining=null,
   }
   const after=await fd.stat({bigint:true}),named=await (followProcExe?fs.stat:fs.lstat)(file,{bigint:true});
   if(BigInt(count)!==st.size||!statSame(st,after)||!statSame(st,named))throw Error('Runtime file changed');
-  signal?.throwIfAborted();return h.digest('hex');
+  signal?.throwIfAborted();const sha256=h.digest('hex');return returnProof?{file,sha256,stat:st,followProcExe}:sha256;
  }finally{await fd.close();}
+}
+// Recheck each completed fingerprint once all mapped files have been read.
+// A previously hashed library may otherwise change in-place during a later read.
+export async function verifyHashProofs(proofs,signal){
+ for(const p of proofs){
+  signal?.throwIfAborted();
+  const named=await (p.followProcExe?fs.stat:fs.lstat)(p.file,{bigint:true});
+  if(!named.isFile()||!statSame(p.stat,named))throw Error('Runtime file changed after fingerprint');
+ }
+ signal?.throwIfAborted();
 }
 async function privateInstance(home){
  const file=path.join(home,'coverage-instance-id');
@@ -81,14 +91,15 @@ async function engineHash({load,backend,signal}){
  const options={signal,maxBytes:ENGINE_HASH_LIMITS.maxFileBytes,remaining};
  const exeBefore=await fs.stat(exe,{bigint:true});
  const mapsBefore=parseEngineMappings(await fs.readFile(mapFile,{encoding:'utf8',signal}));
- const digest=await lockedHash(exe,{...options,followProcExe:true});
+ const exeProof=await lockedHash(exe,{...options,followProcExe:true,returnProof:true}),proofs=[exeProof];
  const libraries=[];
- for(const m of mapsBefore)libraries.push({name:path.basename(m.file),sha256:await lockedHash(m.file,{...options,mapping:m})});
+ for(const m of mapsBefore){const proof=await lockedHash(m.file,{...options,mapping:m,returnProof:true});proofs.push(proof);libraries.push({name:path.basename(m.file),sha256:proof.sha256});}
+ await verifyHashProofs(proofs,signal);
  // Verify the live process still maps the same files after the bounded read.
  const exeAfter=await fs.stat(exe,{bigint:true}),mapsAfter=parseEngineMappings(await fs.readFile(mapFile,{encoding:'utf8',signal}));
  if(!statSame(exeBefore,exeAfter)||mapsBefore.length!==mapsAfter.length||mapsBefore.some((m,i)=>{const n=mapsAfter[i];return m.file!==n.file||m.ino!==n.ino||m.major!==n.major||m.minor!==n.minor;}))throw Error('Running engine mappings changed during fingerprint');
  signal?.throwIfAborted();
- return {executable:digest,libraries};
+ return {executable:exeProof.sha256,libraries};
 }
 export function hardwareProfile(h,kind){
  if(!h||h.source!=='detected'||typeof h.platform!=='string'||typeof h.release!=='string'||typeof h.architecture!=='string'||typeof h.cpu?.model!=='string'||!Number.isInteger(h.cpu.logicalCores)||!Number.isFinite(h.memory?.totalBytes)||typeof h.memory.unified!=='boolean'||!Array.isArray(h.gpus)||typeof h.runtimes?.[kind]?.version!=='string')throw Error('Incomplete hardware/build evidence');
