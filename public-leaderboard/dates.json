@@ -64,6 +64,14 @@
       "releaseDate": "2025-01-27",
       "sourceUrl": "https://qwenlm.github.io/blog/qwen2.5-1m/",
       "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "bartowski/Yi-1.5-6B-Chat-GGUF",
+      "revision": "d91a0cede594cb9f627e4601b8660b55d09dd3c2",
+      "model": "01-ai/Yi-1.5-6B-Chat",
+      "releaseDate": "2024-05-13",
+      "sourceUrl": "https://github.com/01-ai/Yi-1.5",
+      "evidence": "publisher-release-announcement"
     }
   ],
   "tests": [
@@ -479,6 +487,84 @@
       "contributionId": "bf9d67919ed2b2b4dbdaad5aeadf8786e459011d40f0441c74aa9537f22035fc",
       "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
       "recordedAt": "2026-12-24T15:23:11.362Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "dd334c75e036478c580a0fbf11a9d5cdffa58afa47476b9d83fcfbc0a705eeda",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T17:07:25.983Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "6f8fefb3553d3585a316c8d929d63a8ff5b29166d76203856efe6b2161f39aca",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T17:11:22.135Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "5219deeb76663753cf5ab2b2aa2256c8a556509bb77fe7c3e9a8e97c504d6537",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T17:15:21.143Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "d87504705e1b147590a15c65f4a76ae465b8d60ee2aa5d254c5f132976f91ee5",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T17:19:16.634Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "6d6beea9953070970f81a9a1b77b2be01131c7834a1c220cc9ebabc51524f506",
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "recordedAt": "2026-12-24T17:14:11.185Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "4a27a2b72cfe0d80e19aa261a13c128ea9a4a1687b177af0f87b31364a9b2d22",
+      "protocolSha256": "29d1d349b342233a58afa15fef4076e6cf78b2db0386b03462a963c32888a26e",
+      "recordedAt": "2026-12-24T17:13:37.461Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "4a27a2b72cfe0d80e19aa261a13c128ea9a4a1687b177af0f87b31364a9b2d22",
+      "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
+      "recordedAt": "2026-12-24T17:13:39.572Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "1b0b559c49bb128cea04ae97d80bb26d0a24fca01709f2a6a8d1bf8e39949bc0",
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "recordedAt": "2026-12-24T17:20:10.755Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "b965271842b1767f03df2e321279b59e393ada9d6568ab8dfc3aa5b6193ccae3",
+      "protocolSha256": "29d1d349b342233a58afa15fef4076e6cf78b2db0386b03462a963c32888a26e",
+      "recordedAt": "2026-12-24T17:19:46.867Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "b965271842b1767f03df2e321279b59e393ada9d6568ab8dfc3aa5b6193ccae3",
+      "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
+      "recordedAt": "2026-12-24T17:19:50.073Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "485f7053805b087bec4f8011c1e85b2eafbc8b178559b139ccc54ca8f3ac7c96",
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "recordedAt": "2026-12-24T17:26:00.658Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "c715624d0c8eecc313813f58d6e99d33b6f8556e60f0382e54e0e3d8a71867b6",
+      "protocolSha256": "29d1d349b342233a58afa15fef4076e6cf78b2db0386b03462a963c32888a26e",
+      "recordedAt": "2026-12-24T17:25:20.890Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "c715624d0c8eecc313813f58d6e99d33b6f8556e60f0382e54e0e3d8a71867b6",
+      "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
+      "recordedAt": "2026-12-24T17:25:23.965Z",
       "evidence": "guarded-run-record-at"
     }
   ]
