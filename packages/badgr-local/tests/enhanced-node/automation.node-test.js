@@ -868,3 +868,23 @@ test('domain measurement policy is opt-in and validates enum',()=>exchange(async
  assert.equal(await enhancedCli(['automation-config','--home',home,'--domain-study','true','--domain-study-policy','all-completed'],io),0,err);assert.equal(out.domainStudyPolicy,'all-completed');
  assert.notEqual(await enhancedCli(['automation-config','--home',home,'--domain-study-policy','invalid'],io),0);
 }));
+
+test('verified no-child prelaunch deferral rotates retained artifact behind a new independently admitted candidate, then expires without duplicate downloads',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,researchMode:'balanced',maxResearchConfigs:1,intervalHours:.25,retention:'keep-all'}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);deps.researchHelp=async()=> '--n-gpu-layers N';
+ let transfers=0,calls=[],variants=[model('a',buffers.a)],first=true;
+ deps.discover=async()=>({variants,errors:[],incomplete:false});
+ deps.download=async o=>downloadHfGguf({...o,fetchImpl:async()=>{transfers++;const b=buffers[o.filename[0]];return new Response(b,{headers:{'content-length':String(b.length)}})}});
+ const execute=deps.execute;const t={value:Date.now()},now=()=>t.value;
+ deps.execute=async o=>{
+  const c=o.config.candidates[0];calls.push(c.id);
+  if(!first)return execute(o);first=false;
+  const row=envelope('plan',{kind:'scheduled-result',scheduled:true,automationIdentity:o.config.automationIdentity,artifactId:'sha256:'+c.sha256,completed:false,reportIds:[],stage:'memory-stabilization',failure:'Prelaunch resources did not stabilize',hardware:hw,memorySafety:null,resourceDeferral:{category:'prelaunch-resource-stabilization',reason:'host-swap-outs-changing',runtimeStarted:false},stabilization:{status:'deferred',swapCounterChanges:3}},{at:new Date(now()).toISOString()});store.add(row);
+  return {results:[{status:'failed',resultId:row.id}]};
+ };
+ const failed=await runAutomation({home,store,deps,now});assert.equal(failed.results[0].resourceDeferral.runtimeStarted,false);assert.equal(failed.results[0].resourceRotation.measured,false);const saved=Object.values(JSON.parse(fs.readFileSync(join(home,'automation-state.json'),'utf8')).attempts)[0];assert.equal(saved.resourceRotation.archiveId,failed.results[0].resourceRotation.archiveId);
+ variants=[model('a',buffers.a),model('b',buffers.b)];t.value+=16*60000;
+ const next=await runAutomation({home,store,deps,now,force:true});assert.equal(next.status,'completed',why(next));assert.equal(next.resourceRotation.find(c=>c.id==='a')?.active,true);assert.deepEqual(calls,['a','b']);assert.equal(transfers,2);
+ t.value+=60*60000;
+ const last=await runAutomation({home,store,deps,now,force:true});assert.equal(last.status,'completed',why(last));assert.deepEqual(calls,['a','b','a']);assert.equal(transfers,2);assert.equal(counters().executions,2);
+}));

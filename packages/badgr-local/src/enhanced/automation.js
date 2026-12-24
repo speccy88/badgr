@@ -1,3 +1,4 @@
+import {rotationEvidence,resourceRotationFor,rankResourceRotation} from './resource-rotation.js';
 import {selectDomainBackfill} from './domain-backfill.js';
 import {selectPracticalFollowup,reservePracticalFollowup,settlePracticalFollowup} from './practical-followup-dispatch.js';
 import {PRACTICAL_PROTOCOL,practicalCaseHash} from './fixtures/practical-holdout.js';
@@ -238,7 +239,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
  const variants=[...(row?.payload.variants??[])].slice(0,1500),knownIds=new Set(variants.map(v=>v.id)),nowMs=now();
  const pending=new Map(),resourceBackoff=new Map();
  for(const a of Object.values(state.attempts))if(a.status==='failed'&&HASH.test(a.sha256??'')&&(a.partialPreserved===true||a.pendingVariant||/cancel|timeout|interrupt|network|stream|transient/i.test(a.reason??'')))pending.set(a.sha256,a);
- for(const a of Object.values(state.attempts))if(a.status==='failed'&&a.resourceDeferred===true&&HASH.test(a.sha256??'')&&(!resourceBackoff.has(a.sha256)||Date.parse(a.retryAt)>Date.parse(resourceBackoff.get(a.sha256).retryAt)))resourceBackoff.set(a.sha256,a);
+ for(const a of Object.values(state.attempts))if(a.status==='failed'&&a.resourceDeferred===true&&a.workloadScope===scope&&HASH.test(a.sha256??'')&&(!resourceBackoff.has(a.sha256)||Date.parse(a.retryAt)>Date.parse(resourceBackoff.get(a.sha256).retryAt)))resourceBackoff.set(a.sha256,a);
  if(!settings.localOnly&&settings.allowDownloads&&(pending.size||Object.keys(state.owned).length)){
   for(const [sha,attempt] of pending){const v=attempt.pendingVariant;if(v?.source==='huggingface'&&v.files?.[0]?.sha256===sha&&!knownIds.has(v.id)&&variants.length<2000){variants.push(v);knownIds.add(v.id);}}
   for(const [sha,entry] of Object.entries(state.owned)){const v=entry.sourceVariant;if(!entry.deletedAt&&v?.source==='huggingface'&&v.files?.[0]?.sha256===sha&&!knownIds.has(v.id)&&variants.length<2000){variants.push(v);knownIds.add(v.id);}}
@@ -308,6 +309,10 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   }
   if(acquired?.resumeBytes>=4)acquired.reserve=!!(prefixHeader?.status==='incomplete'||view.eligible||/^Outside guarded disk headroom/.test(view.reason??'')||/^No untested compatible configuration/.test(view.reason??'')&&view.configurations?.some(x=>x.eligible));
   if(acquired?.backoff&&!(acquired.manual&&acquired.force&&acquired.resumeBytes>0&&!acquired.resourceBackoff)){view.eligible=false;view.reason=acquired.resourceBackoff?'Owned artifact waiting for resource stabilization backoff':'Exact partial transfer waiting for normal backoff';}
+  const config=view.researchChoice?.configuration??(!research?{launchConfig:baseLaunchConfig(runtime,settings)}:null);
+  const rotationConfigs=config?[config]:(view.configurations??[]);
+  const rotation=rotationConfigs.map(configuration=>resourceRotationFor({candidate:view,state,store,hardware:h,runtime,settings,scope,now:nowMs,configuration})).filter(Boolean).sort((a,b)=>b.at-a.at)[0];
+  if(rotation){view.resourceRotation=rotation;if(rotation.active&&view.eligible){view.eligible=false;view.reason='Verified no-child resource deferral: temporary rotation cooldown';}}
   views.push(view);
  }
  // A restored verified public-owned descriptor is the sole identity of a
@@ -333,7 +338,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
  const candidates=rankCandidates(filtered,{attempts:state.attempts,scope,benchmarkMode:settings.benchmarkMode,now:nowMs});
  const pendingTransfers=pendingAcquisitions(filtered);
  prioritizeAcquisitions(candidates,freeBytes,pendingTransfers,settings.maxPendingDownloads);
- const ranked=applyHostLoadRanking(candidates,hostLoad,settings.fitPolicy);
+ const ranked=rankResourceRotation(applyHostLoadRanking(candidates,hostLoad,settings.fitPolicy));
  const observed=new Set();
  for(const c of ranked){
   const o=observationFor(c,{scope,runtime,version:h.runtimes?.[runtime]?.version,settings,evictedVerified:c.evictedReacquisitionReview===true});
@@ -761,7 +766,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(p.policyMode==='openai'&&!permitted&&prepared.lanes.length>=2)base.policyDecision.reason='daily-policy-call-limit';
     }
    }
-   if(!manual)selected=preserveHostLoadOrder(selected);
+   if(!manual)selected=rankResourceRotation(preserveHostLoadOrder(selected));
+   base.resourceRotation=candidates.filter(c=>c.resourceRotation).map(c=>({id:c.id,model:c.model,...c.resourceRotation,retryAt:new Date(c.resourceRotation.cooldownUntil).toISOString()}));
    if(!selected.length){base.reason=manual?candidates[0]?.reason:pendingTransfers.size?'Waiting for an incomplete download: current backoff or guarded disk reserve blocks new work':'No new compatible candidates';}
    const needsSandbox=selected.length&&p.benchmarkMode==='agent';
    const image=needsSandbox?await (deps.sandboxChoice??sandboxChoice)(p):null;
@@ -878,7 +884,9 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     }catch(e){failed=true;result.status='failed';result.reason=e.message;
      if(Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;result.downloadedBytes=e.downloadedBytes;result.resumedBytes=e.resumedBytes??0;result.partialPreserved=e.partialPreserved===true;
       if(result.partialPreserved&&!c.installed){const prefix=await resumePrefixBytes(c,managed)||0;if(prefix>=4)pendingTransfers.set(reservationKey(c.variant),{key:reservationKey(c.variant),prefixBytes:prefix,remainingBytes:c.bytes-prefix,backoff:true,retryAt:null});}}
-     if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,policyLane:result.policyLane,selection:c.selection,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,resourceDeferred:result.resourceDeferral?.runtimeStarted===false,archiveIds:result.archiveIds??prior?.archiveIds,...(result.resourceDeferral?{resourceDeferral:result.resourceDeferral}:{}),partialPreserved:result.partialPreserved===true,...(result.partialPreserved===true&&!c.installed?{pendingVariant:c.variant}:{}),finishedAt:nowISO(now),retryAt:new Date(now()+(result.resourceDeferral?Math.max(.25,Math.min(p.intervalHours,2**Math.min(attempt,5))):Math.min(p.intervalHours,2**Math.min(attempt,5)))*HOUR).toISOString()};save();}}
+     if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,policyLane:result.policyLane,selection:c.selection,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,resourceDeferred:result.resourceDeferral?.runtimeStarted===false,archiveIds:result.archiveIds??prior?.archiveIds,...(result.resourceDeferral?{resourceDeferral:result.resourceDeferral}:{}),partialPreserved:result.partialPreserved===true,...(result.partialPreserved===true&&!c.installed?{pendingVariant:c.variant}:{}),finishedAt:nowISO(now),retryAt:new Date(now()+(result.resourceDeferral?Math.max(.25,Math.min(p.intervalHours,2**Math.min(attempt,5))):Math.min(p.intervalHours,2**Math.min(attempt,5)))*HOUR).toISOString()};
+       const savedAttempt=s.attempts[key];if(savedAttempt.resourceDeferred){const proof=(savedAttempt.archiveIds??[]).slice(0,100).map(id=>rotationEvidence({attempt:savedAttempt,key,row:store.get(id),hardware:previewed.hardware,runtime:previewed.runtime,settings:p,scope:previewed.scope,now:now()})).find(Boolean);if(proof){savedAttempt.resourceRotation=proof;result.resourceRotation=proof;}}
+       save();}}
     }
     base.results.push(result);
    }

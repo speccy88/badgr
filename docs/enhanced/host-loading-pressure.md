@@ -126,3 +126,9 @@ available, 1 GiB host reserve and 512 MiB staging margin has an estimated
 5.984 GB required staging budget, and can therefore be temporarily held while
 the caution is valid; this is not a measured physical impossibility. Smaller
 eligible candidates continue normally.
+
+## Bounded resource-deferral rotation
+
+An acquired artifact must not monopolize scheduled discovery simply because its ordinary retry time equals the next interval. Only an independently verified completed-false, no-child memory-stabilization deferral (empty report IDs, no memory watchdog report or measured score) is eligible for this policy. The archived lifecycle must match pinned SHA, exact attempt/configuration identity, workload scope, stable host/engine profile, current fit and memory ceiling. For conservative CUDA staging it must also match cache-off, host reserve and loading margin. Incomplete or mismatched evidence does not activate this policy.
+
+For a matching archived deferral, the cooldown is max(30 minutes, 1.5 scheduling intervals), capped at 48 hours; a subsequent rotation preference lasts max(30 minutes, one scheduling interval), with total lifetime capped at 72 hours. During cooldown the exact retained configuration is not admitted. Once due, it remains selectable but ranks behind independently qualified alternatives until the bounded rotation window expires. A lone due eligible candidate can proceed. Existing deterministic/host-load/AI ordering persists among alternatives. Newly verified evidence is persisted with the attempt and cycle; prior archived evidence can be recomputed after restart. No resource denial counts as a model score, no watchdog or fit admission is weakened, and no artifact is deleted, redownloaded, or force-launched by rotation. The normal disk reserve and retention policy remain authoritative. If no independently safe alternative exists, the scheduler may legitimately defer.
