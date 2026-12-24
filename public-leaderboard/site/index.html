@@ -16,19 +16,20 @@
 <section class="cards" aria-label="Registry totals"><div class="card"><strong id="count-hardware">0</strong><span>Hardware profiles</span></div><div class="card"><strong id="count-models">0</strong><span>Model revisions</span></div><div class="card"><strong id="count-results">0</strong><span>Benchmark observations</span></div><div class="card"><strong id="count-submissions">0</strong><span>Contributions</span></div></section>
 <section class="panel" aria-labelledby="hw-heading"><div class="section-head"><div><h2 id="hw-heading">Tested hardware</h2><p>Choose a tested device to see its runs.</p></div><button id="all-hardware" type="button" class="outline">Show all hardware</button></div><div id="hardware-cards" class="hardware-grid"></div></section>
 <section class="panel" aria-labelledby="result-heading">
-<div class="section-head"><div><h2 id="result-heading">Benchmark explorer</h2><p>One row per measured configuration by default. Complementary observations are combined only from the same contribution; use exact protocol filtering for matched comparisons.</p></div><a href="./results.json" class="outline" download>Download public JSON</a></div>
+<div class="section-head"><div><h2 id="result-heading">Benchmark explorer</h2><p>Decision view groups exact public artifact, hardware and runtime settings for display only. Values are separate measured observations; use the exact contribution and protocol views for inspection.</p></div><a href="./results.json" class="outline" download>Download public JSON</a></div>
 <div class="filters" id="filters">
 <label>Device<select id="hardware"></select></label><label>Model<select id="model"></select></label><label>Backend<select id="backend"></select></label><label>Runtime version<select id="version"></select></label>
 <label>Quantization<select id="quantization"></select></label><label>Context tokens<select id="context"></select></label><label>Workload<select id="suite"></select></label><label>Similar recorded workload (informational)<select id="workload"></select></label><label>Exact protocol<select id="protocol"></select></label>
 <label>Maximum peak (GiB)<input id="max-peak" type="number" min="0" step="0.1" placeholder="Any"></label><label>Maximum ceiling (GiB)<input id="max-limit" type="number" min="0" step="0.1" placeholder="Any"></label>
 <label>Min generation tok/s<input id="min-speed" type="number" min="0" step="1" placeholder="Any"></label><label>Min any measured strict success %<input id="min-quality" type="number" min="0" max="100" step="1" placeholder="Any"></label>
-<label>View<select id="view"><option value="grouped">Measured configurations</option><option value="observations">Raw observations</option></select></label>
-<label>Capability domain<select id="domain"></select></label><label>Complete domain protocol<select id="domain-protocol" disabled></select></label>
+<label>View<select id="view"><option value="decision">Decision view (exact configuration)</option><option value="grouped">Individual contributions</option><option value="observations">Raw observations</option></select></label>
+<label class="coverage-option"><input id="show-coverage-only" type="checkbox"> Show coverage-only configurations</label><label>Capability domain<select id="domain"></select></label><label>Complete domain protocol<select id="domain-protocol" disabled></select></label>
 <label>Columns<select id="columns"><option value="core">Core (compact)</option><option value="speed">Speed details</option><option value="quality">Quality details</option><option value="memory">Memory details</option><option value="all">All metrics</option></select></label>
 <button id="reset" class="outline" type="button">Reset filters</button>
 </div>
 <p class="muted">Model release dates cite the original publisher, not quantization uploads or repository commits. Test recorded (UTC) is the actual archived benchmark result time; grouped rows show the latest known visible observation. Unknown dates sort last. Local time is displayed below UTC.</p>
 <p id="date-coverage" class="muted" role="status"></p>
+<p id="coverage-hidden" class="muted" role="status"></p>
 <div class="sort-toolbar" aria-label="Ordering controls"><label>Sort by<select id="sort"></select></label><label>Direction<select id="direction"><option value="desc">Descending ↓</option><option value="asc">Ascending ↑</option></select></label><label>Then by (manual sort)<select id="secondary"></select></label>
 </div>
 <p class="muted">Cumulative coverage resume: distinct finalized multi-load measurements only. Partial coverage is informational; absent results remain unmeasured.</p>
@@ -40,7 +41,7 @@
 <div id="empty" class="empty" role="status" hidden></div>
 <details id="domain-matrix-panel" class="domain-matrix-panel">
 <summary>All-domain evidence matrix</summary>
-<p>One row per exact scorecard, or an explicit missing-evidence row. Uses the explorer's current filters. Distinct dedicated, legacy and cumulative protocols remain separate. Measured domains appear first by default; click a domain to sort observed strict percentages (missing last); this is informational ordering, never a cross-protocol rank.</p>
+<p>One row per exact scorecard, or an explicit missing-evidence row. Uses the explorer's current filters. Distinct dedicated, legacy and cumulative protocols remain separate. Measured domains appear first by default; click a domain to sort only complete measured domain percentages (incomplete and missing last); partial cells show observed successes and coverage, not a full-domain score; this is informational ordering, never a cross-protocol rank.</p>
 <label>Evidence view<select id="matrix-tier"><option value="all">All visible scorecards</option><option value="measured">Measured scorecards only</option><option value="dedicated-measured">Measured dedicated / cumulative only</option><option value="dedicated">Dedicated domain / professional</option><option value="coverage-resume-v1">Finalized cumulative coverage</option><option value="legacy-partial">Legacy partial</option><option value="missing">No visible scorecard</option></select></label>
 <p id="matrix-count" role="status" class="muted"></p>
 <div class="table-scroll" tabindex="0" aria-label="Scrollable domain coverage matrix"><table id="domain-matrix"><thead><tr id="matrix-heads"></tr></thead><tbody id="matrix-results"></tbody></table></div>

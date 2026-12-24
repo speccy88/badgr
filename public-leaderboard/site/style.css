@@ -18,3 +18,7 @@ table{min-width:2350px}th{white-space:normal;min-width:105px}th:nth-child(-n+4){
 /* Date evidence stays readable; the table, not the page, scrolls on mobile. */
 .compact-columns th[data-key=releaseDate]{min-width:125px}.compact-columns th[data-key=testDate]{min-width:154px}
 #domain-matrix th[data-key=testDate]{min-width:154px}
+
+.coverage-option input{display:inline;width:auto;margin:0 6px 0 0;vertical-align:middle}.coverage-option{align-self:center}
+
+.partial-evidence{color:var(--sub);font-weight:650}.coverage-option input{accent-color:var(--accent)}

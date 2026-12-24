@@ -18,8 +18,8 @@ class E {
  get selectedOptions(){return this.children.filter(x=>x.value===this.value)}
  dispatch(name){this.events[name]?.()}
 }
-async function ui(row,dates={schemaVersion:1,releases:[],tests:[]}){
- const ids=['count-hardware','count-models','count-results','count-submissions','date-coverage','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty'];
+async function ui(row,dates={schemaVersion:1,releases:[],tests:[]},view='grouped'){
+ const ids=['count-hardware','count-models','count-results','count-submissions','date-coverage','coverage-hidden','show-coverage-only','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty'];
  const options=['hardware','model','backend','version','quantization','context','suite','workload','protocol','sort','direction','secondary','view','columns','domain','domain-protocol'];
  const map=Object.fromEntries(ids.map(id=>[id,new E(options.includes(id)?'select':'div')]));
  map.sort.append(...['hardware','model','peak','limit','speed','quality','useful'].map(x=>new E('option',x,x)));map.sort.value='hardware';
@@ -27,7 +27,7 @@ async function ui(row,dates={schemaVersion:1,releases:[],tests:[]}){
  const ctx={document:{getElementById:id=>map[id],createElement:tag=>new E(tag)},Option:function(label,value){return new E('option',label,value)},fetch:async()=>({ok:true,json:async()=>({schemaVersion:1,contributions:Array.isArray(row)?row:[row],dates})})};
  vm.runInNewContext(source,ctx,{filename:'app.js'});
  // Fetch chain is asynchronous; wait through the real Node event loop once.
- await new Promise(r=>setImmediate(r));return map;
+ await new Promise(r=>setImmediate(r));if(view!=='decision'){map.view.value=view;map.view.dispatch('input')}return map;
 }
 const change=(m,id,value)=>{m[id].value=value;m[id].dispatch('input')};
 const text=e=>[e.textContent,...e.children.map(text)].join(' ');
@@ -42,7 +42,7 @@ test('one row per contribution combines measured runtime and quick evidence, pre
  assert.match(m['match-note'].textContent,/not a ranking/);
  change(m,'view','observations');assert.equal(m.results.children.length,2);change(m,'view','grouped');assert.equal(m.results.children.length,1);
  change(m,'protocol',row.results[1].protocolSha256);assert.equal(m.results.children.length,1);assert.match(m['match-note'].textContent,/Exact matched/);assert.match(text(cell(m,0,4)),/Filtered out/);
- change(m,'min-quality','90');assert.equal(m.results.children.length,0);assert.equal(m.empty.hidden,false);m.reset.dispatch('click');assert.equal(m.results.children.length,1);assert.equal(m.view.value,'grouped');
+ change(m,'min-quality','90');assert.equal(m.results.children.length,0);assert.equal(m.empty.hidden,false);m.reset.dispatch('click');assert.equal(m.results.children.length,1);assert.equal(m.view.value,'decision');
  m['hardware-cards'].children[0].dispatch('click');assert.notEqual(m.hardware.value,'');assert.equal(m['hardware-cards'].children[0].attrs['aria-pressed'],'true');m['all-hardware'].dispatch('click');assert.equal(m.hardware.value,'');
 });
 test('informational smoke values have sortable measured numbers but are never a matched ranking',async()=>{
@@ -120,7 +120,7 @@ test('all-domain matrix keeps protocols separate and differentiates missing, out
  change(m,'matrix-tier','missing');assert.equal(matrix.children.length,1);assert.match(text(matrix),/No scorecard/);
  change(m,'matrix-tier','dedicated');assert.equal(matrix.children.length,3);
  change(m,'view','observations');assert.equal(matrix.children.length,3);
- m.reset.dispatch('click');assert.equal(matrix.children.length,4);
+ m.reset.dispatch('click');change(m,'view','grouped');assert.equal(matrix.children.length,4);
  change(m,'min-quality','51');assert.equal(m.results.children.length,1);assert.equal(matrix.children.length,1);assert.match(text(matrix),/Domain study/);
 });
 
@@ -149,4 +149,71 @@ test('runtime cells show concise release with exact distinct builds in expandabl
  const versions=new Set();for(let i=0;i<2;i++){const td=cell(m,i,'runtime');assert.equal(td.children[0].textContent,'CUDA · 0.7.0-dev');assert.match(td.children[1].textContent,/4,096 ctx/);assert.equal(td.children[2].tag,'details');assert.equal(td.children[2].children[0].textContent,'Build details');assert.equal(cell(m,i,'model').children[1].textContent,a.model.quantization);assert.match(cell(m,i,'model').title,new RegExp(a.model.revision));versions.add(td.title);}
  assert.deepEqual([...versions].sort(),['Exact runtime '+a.runtime.version,'Exact runtime '+b.runtime.version]);assert.ok(m.version.children.some(o=>o.value===a.runtime.version)&&m.version.children.some(o=>o.value===b.runtime.version));
  change(m,'version',b.runtime.version);assert.equal(m.results.children.length,1);assert.match(text(cell(m,0,'runtime')),/12179-0abcdef12/);
+});
+
+function coverageContribution(base,measured,variant={}){
+ const domain=summarizeGuardedArchive(domainFixture({cap:27,completed:measured}),args),r=domain.results.find(x=>x.protocol.suite==='domain-scorecard-v1'),card=r.domainScorecard;delete r.domainScorecard;r.protocol.suite='coverage-resume-v1';r.metrics.functionalSuccesses=null;r.coverageScorecard={protocol:'coverage-resume-v1',fixtureProtocol:'domain-scorecard-v1',batches:measured/9,expected:27,measured,complete:measured===27,scorecard:card};
+ const c=structuredClone(base);c.results=[r];c.provenance.evidence='completed-guarded-coverage-cohort';Object.assign(c.runtime,variant);return valid(c);
+}
+const recorded=(c,r,at)=>({contributionId:c.contributionId,protocolSha256:r.protocolSha256,recordedAt:at,evidence:r.protocol.suite==='coverage-resume-v1'?'guarded-coverage-batch-record-at':'guarded-run-record-at'});
+test('default decision view joins only exact public configuration and displays one latest real observation, not a pooled score',async()=>{
+ const a=summarizeGuardedArchive(fixture(),args),c9=coverageContribution(a,9),c18=coverageContribution(a,18),other=coverageContribution(a,9,{cacheTypeK:'q8_0'});
+ const repeated=structuredClone(a);repeated.results=[repeated.results[0]];repeated.results[0].metrics.generationTokensPerSecond=99;valid(repeated);
+ const tests=[...a.results.map(r=>recorded(a,r,'2026-01-01T10:00:00.000Z')),recorded(c9,c9.results[0],'2026-01-02T10:00:00.000Z'),recorded(c18,c18.results[0],'2026-01-03T10:00:00.000Z'),recorded(other,other.results[0],'2026-01-04T10:00:00.000Z'),recorded(repeated,repeated.results[0],'2026-01-02T10:00:00.000Z')];
+ const m=await ui([a,c9,c18,other,repeated],{schemaVersion:1,releases:[],tests},'decision');assert.equal(m.view.value,'decision');assert.equal(m.results.children.length,1);
+ assert.match(m['coverage-hidden'].textContent,/1 coverage-only configurations hidden/);
+ assert.match(text(cell(m,0,'speed')),/99.*Latest of 2/);assert.match(text(cell(m,0,'quickQuality')),/50%/);
+ const evidence=text(cell(m,0,'coverage'));assert.match(evidence,/18\/27 measured.*Latest of 2 reports/);assert.match(evidence,/9\/27 measured/);assert.match(evidence,/All 5 exact observations/);assert.doesNotMatch(cell(m,0,'coverage').children[0].textContent,/27\/27/);assert.match(m['match-note'].textContent,/not an overall rank/);
+ m['show-coverage-only'].checked=true;m['show-coverage-only'].dispatch('input');assert.equal(m.results.children.length,2);
+ m['show-coverage-only'].checked=false;m['show-coverage-only'].dispatch('input');assert.equal(m.results.children.length,1);
+ m['domain-matrix-panel'].open=true;m['domain-matrix-panel'].dispatch('toggle');assert.equal(m['matrix-results'].children.filter(r=>text(r).includes('Cumulative')).length,3);
+ change(m,'view','grouped');assert.equal(m.results.children.length,5);change(m,'view','observations');assert.equal(m.results.children.length,6);
+ m.reset.dispatch('click');assert.equal(m.view.value,'decision');assert.equal(m.results.children.length,1);
+});
+test('decision view avoids arbitrary latest selection when repeated observations lack time, partial domain displays observed denominator and neutral styling',async()=>{
+ const a=summarizeGuardedArchive(fixture(),args),c9=coverageContribution(a,9),c18=coverageContribution(a,18),repeat=structuredClone(a);repeat.results=[repeat.results[0]];repeat.results[0].metrics.generationTokensPerSecond=99;valid(repeat);
+ const m=await ui([a,c9,c18,repeat],{schemaVersion:1,releases:[],tests:[recorded(c9,c9.results[0],'2026-01-02T10:00:00.000Z')]},'decision');assert.equal(m.results.children.length,1);assert.match(text(cell(m,0,'speed')),/Multiple observations; latest unverified/);assert.match(text(cell(m,0,'coverage')),/Multiple coverage reports/);
+ change(m,'domain','python_coding');assert.match(text(cell(m,0,'domainQuality')),/Multiple reports; latest unverified/);
+ change(m,'view','grouped');// Exact partial rows remain visible in the matrix.
+ m['domain-matrix-panel'].open=true;m['domain-matrix-panel'].dispatch('toggle');const idx=m['matrix-heads'].children.findIndex(h=>h.attrs['data-key']==='python_coding');
+ assert.ok(m['matrix-results'].children.some(row=>text(row.children[idx]).includes('1/3 coverage')&&text(row.children[idx]).includes('observed')&&row.children[idx].children[0].className==='partial-evidence'));
+ assert.ok(m['matrix-results'].children.every(row=>!text(row.children[idx]).includes('0%')||!text(row.children[idx]).includes('1/3 coverage')));
+});
+
+test('actual public site registry groups exact configurations without hiding coverage evidence or changing metrics',async()=>{
+ const {loadContributions}=await import('../build.mjs'),{loadDateMetadata}=await import('../dates.mjs');
+ const contributions=await loadContributions(),dates=await loadDateMetadata(new URL('../dates.json',import.meta.url),contributions);
+ const key=c=>JSON.stringify([c.model,c.hardware,c.runtime].map(o=>Object.entries(o).sort(([a],[b])=>a.localeCompare(b))));
+ const groups=new Map();for(const c of contributions){const k=key(c);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(c)}
+ const actionable=g=>g.some(c=>c.results.some(r=>!['domain-scorecard-v1','professional-work-v1','coverage-resume-v1'].includes(r.protocol.suite)));
+ const expected=[...groups.values()].filter(actionable).length,hidden=groups.size-expected;
+ const m=await ui(contributions,dates,'decision');assert.equal(m.results.children.length,expected);assert.match(m['shown'].textContent,new RegExp(contributions.reduce((n,c)=>n+c.results.length,0)+' filtered observations'));
+ if(hidden)assert.match(m['coverage-hidden'].textContent,new RegExp(hidden+' coverage-only'));
+ assert.ok(m.results.children.some(row=>text(row).includes('measured')&&text(row).includes('Cumulative')&&text(row).includes('gen tok/s')));
+ m['show-coverage-only'].checked=true;m['show-coverage-only'].dispatch('input');assert.equal(m.results.children.length,groups.size);
+ change(m,'view','observations');assert.equal(m.results.children.length,contributions.reduce((n,c)=>n+c.results.length,0));
+});
+
+test('decision date sort uses original contribution timestamp and source-specific measurement, unknown groups last both ways',async()=>{
+ const a=summarizeGuardedArchive(fixture(),args),b=coverageContribution(a,9),other=structuredClone(a),unknown=structuredClone(a);
+ other.model.repository='example/newer-release';unknown.model.repository='example/unknown-date';[other,unknown].forEach(valid);
+ const release=(r,date)=>({repository:r.model.repository,revision:r.model.revision,model:r.model.repository,releaseDate:date,sourceUrl:'https://example.org/releases/fictional',evidence:'publisher-release-announcement'});
+ const tests=[...a.results.map(r=>recorded(a,r,'2026-01-01T10:00:00.000Z')),recorded(b,b.results[0],'2026-01-04T10:00:00.000Z'),...other.results.map(r=>recorded(other,r,'2026-01-03T10:00:00.000Z'))];
+ const m=await ui([a,b,other,unknown],{schemaVersion:1,releases:[release(a,'2025-01-01'),release(other,'2025-02-01')],tests},'decision');
+ change(m,'sort','testDate');assert.match(text(cell(m,0,'testDate')),/2026-01-04.*3\/3 observations dated/);assert.match(text(cell(m,2,'model')),/unknown-date/);
+ change(m,'direction','asc');assert.match(text(cell(m,0,'model')),/newer-release/);assert.match(text(cell(m,2,'model')),/unknown-date/);
+ change(m,'sort','releaseDate');assert.match(text(cell(m,0,'model')),/newer-release/);change(m,'direction','asc');assert.match(text(cell(m,0,'model')),/FICTIONAL-model/);assert.match(text(cell(m,2,'model')),/unknown-date/);
+});
+
+test('decision memory sorts actual peak, ceiling, utilization and headroom null-last in both directions',async()=>{
+ const a=summarizeGuardedArchive(fixture(),args),b=structuredClone(a),u=structuredClone(a),u2=structuredClone(a);
+ b.model.repository='example/higher-peak';b.memory.peakBytes=5*2**30;b.memory.ceilingBytes=7*2**30;valid(b);
+ u.model.repository='example/unknown-memory';u.results=[u.results[0]];valid(u);
+ u2.model.repository=u.model.repository;u2.results=[u2.results[0]];u2.results[0].metrics.generationTokensPerSecond+=1;valid(u2);
+ const m=await ui([a,b,u,u2],{schemaVersion:1,releases:[],tests:[]},'decision');assert.equal(m.results.children.length,3);
+ for(const [k,ascFirst,descFirst] of [['peak','FICTIONAL-model','higher-peak'],['limit','higher-peak','FICTIONAL-model'],['utilization','FICTIONAL-model','higher-peak'],['headroom','higher-peak','FICTIONAL-model']]){
+  change(m,'sort',k);change(m,'direction','asc');assert.match(text(cell(m,0,'model')),new RegExp(ascFirst));assert.match(text(cell(m,2,'model')),/unknown-memory/);assert.equal(cell(m,2,k).children[0].textContent,'—');
+  change(m,'direction','desc');assert.match(text(cell(m,0,'model')),new RegExp(descFirst));assert.match(text(cell(m,2,'model')),/unknown-memory/);
+ }
+ assert.equal(cell(m,0,'headroom').children[0].textContent,'5 GiB');assert.equal(cell(m,1,'headroom').children[0].textContent,'2 GiB');
 });
