@@ -1,7 +1,8 @@
 import {loadDomainBackfillReservation,verifyDomainBackfillLink} from './domain-backfill.js';
 import {loadPracticalReservation} from './practical-followup-dispatch.js';
 import {buildQuickProof,finalizeQuickProof,planPracticalFollowup,matchesPracticalFollowupExecution,validQuickGuard} from './quick-baseline-proof.js';
-import {verifyRunnerSource} from './coverage-finalization.js';
+import {verifyRunnerSource,validSourceProof} from './coverage-finalization.js';
+import {finalizeVisionObservation} from './vision-public.js';
 import {practicalPlan,summarizePractical} from './practical-quality.js';
 import {PRACTICAL_PROTOCOL} from './fixtures/practical-holdout.js';
 import {finalizeCoverageBatch} from './coverage-finalization.js';
@@ -24,7 +25,9 @@ import {createHash,randomUUID} from 'node:crypto';
 import {envelope,stableHash} from './store.js';
 import {runScheduled} from './schedule-runner.js';
 import {detectHardware,parseLinuxMem,parseMacVm} from './hardware.js';
-import {lfm3ArtifactModality} from './lfm3-capability.js';
+import {lfm3ArtifactModality,verifiedLfm3Capability} from './lfm3-capability.js';
+import {VISION_PROTOCOL,VISION_LIMITS,VISION_PINS,scoreVisionResults} from './vision-protocol.js';
+import {normalizeVisionProjector,visionDecoderPin,validateVisionMode,VISION_PROJECTOR_BUDGET_BYTES,visionBudget,visionProvenance,runVisionCases} from './vision-runtime.js';
 import {readGgufMetadata,fromGguf} from './gguf.js';
 import {standaloneModelRole} from './compatibility.js';
 import {hostLoadingAdmission} from './host-loading-admission.js';
@@ -65,10 +68,11 @@ function candidate(c){
  if(options.config===null||typeof options.config!=='object'||Array.isArray(options.config))throw Error('Invalid managed backend config');
  if(Object.values(options.config).some(v=>typeof v==='object'||typeof v==='function'))throw Error('Backend config must contain scalar supported launch knobs');
  if(c.backend.kind==='llama.cpp-cpu'&&options.config.gpuLayers!==undefined&&options.config.gpuLayers!==0)throw Error('CPU run must not offload to GPU');
+ const visionProjector=c.visionProjector===undefined?null:normalizeVisionProjector(c.visionProjector);
  const sha256=c.sha256.toLowerCase(),artifactId='sha256:'+sha256;
- const key=artifactId+':'+stableHash({kind:options.kind,binary:options.binary,config:options.config,engineProfile:options.engineProfile??null,optimization:options.optimization??null}).slice(0,32);
- const modality=lfm3ArtifactModality(sha256,c.revision),modelName=modality==='text-only-decoder'?c.modelName.slice(0,180)+' (text-only decoder)':c.modelName;
- return {id:c.id,key,artifactId,sha256,revision:/^[a-f0-9]{40}$/.test(c.revision??'')?c.revision:null,modelPath:c.modelPath,modelName,backend:options};
+ const key=artifactId+':'+stableHash({kind:options.kind,binary:options.binary,config:options.config,engineProfile:options.engineProfile??null,optimization:options.optimization??null,...(visionProjector?{visionProtocol:VISION_PROTOCOL,projectorSha256:visionProjector.sha256}:{})}).slice(0,32);
+ const modality=lfm3ArtifactModality(sha256,c.revision),modelName=modality==='text-only-decoder'&&!visionProjector?c.modelName.slice(0,180)+' (text-only decoder)':c.modelName;
+ return {id:c.id,key,artifactId,sha256,revision:/^[a-f0-9]{40}$/.test(c.revision??'')?c.revision:null,modelPath:c.modelPath,modelName,backend:options,...(visionProjector?{visionProjector}: {})};
 }
 function studySettings(value,contextTokens){
  if(value===undefined)return null;
@@ -179,7 +183,7 @@ async function preflightDefault(c,info,config,s,home,{store,now=Date.now}={}){
  const cacheBudget=c.backend.optimization?.maxBytes??0;
  if(!Number.isFinite(hw.memory?.availableBytes)||hw.memory.availableBytes<s.minRamBytes+cacheBudget)return {allowed:false,deferable:true,reason:'Insufficient host RAM headroom including opted-in SSD lookup cache budget'};
  const adaptiveRisk=verifyAdaptiveContentionRisk(config.hostLoadingRisk,{store,hardware:hw,runtime:c.backend.kind,binary:c.backend.binary,benchmarkMode:config.benchmarkMode??'agent',fitPolicy:s.fitPolicy,contextTokens:s.contextTokens,seed:s.seed,maxMemoryBytes:s.maxMemoryBytes,scope:config.hostLoadingScope,ssdMode:c.backend.optimization?'enabled':'off',now:now()});
- const hostLoading={...hostLoadingAdmission({hardware:hw,runtime:c.backend.kind,weightBytes:info.size,hostReserveBytes:s.minRamBytes,cacheBytes:cacheBudget,loaderMarginBytes:s.cudaLoadMarginBytes,adaptiveRisk}),adaptiveRiskReview:adaptiveRisk.reason};
+ let hostLoading={...hostLoadingAdmission({hardware:hw,runtime:c.backend.kind,weightBytes:info.size+(c.visionProjector?VISION_PROJECTOR_BUDGET_BYTES:0),hostReserveBytes:s.minRamBytes,cacheBytes:cacheBudget,loaderMarginBytes:s.cudaLoadMarginBytes,adaptiveRisk}),adaptiveRiskReview:adaptiveRisk.reason};
  if(hostLoading.allowed===false)return {allowed:false,deferable:true,reason:hostLoading.reason,hostLoading,hardware:hw};
  if(cacheBudget>s.maxMemoryBytes)return {allowed:false,reason:'SSD lookup cache budget exceeds configured host memory ceiling'};
  let modelBudget=info.size*1.2+GIB; // safe-fit conservative coarse gate
@@ -188,9 +192,16 @@ async function preflightDefault(c,info,config,s,home,{store,now=Date.now}={}){
   // Use the actual local artifact, not catalog guesses; repeated after SHA verification.
   const launch=c.backend.config;
   if(c.backend.kind!=='llama.cpp-cpu'&&launch.gpuLayers!==undefined&&launch.gpuLayers<shape.layers+1)return {allowed:false,reason:'Maximum capacity supports full GPU offload only; choose sufficient gpuLayers'};
-  fit=evaluateFitPolicy({format:'gguf',complete:metadata.complete,weightBytes:info.size,artifactSha:c.sha256,revision:c.revision,shape},hw,{runtime:c.backend.kind,contextTokens:s.contextTokens,fitPolicy:s.fitPolicy,minRamBytes:s.minRamBytes,minVramBytes:s.minVramBytes,maxMemoryBytes:s.maxMemoryBytes,cacheTypeK:launch.cacheTypeK??'f16',cacheTypeV:launch.cacheTypeV??'f16',microbatch:launch.microbatchSize??512});
+  fit=evaluateFitPolicy({format:'gguf',complete:metadata.complete,weightBytes:info.size,artifactSha:c.sha256,revision:c.revision,shape},hw,{runtime:c.backend.kind,contextTokens:s.contextTokens,fitPolicy:s.fitPolicy,minRamBytes:s.minRamBytes,minVramBytes:s.minVramBytes,maxMemoryBytes:s.maxMemoryBytes,cacheTypeK:launch.cacheTypeK??'f16',cacheTypeV:launch.cacheTypeV??'f16',microbatch:c.visionProjector?256:launch.microbatchSize??512});
   if(!fit.allowed)return {allowed:false,deferable:['Insufficient host RAM headroom','Outside guarded GPU headroom','Outside guarded RAM headroom'].includes(fit.reason),reason:fit.reason};
   modelBudget=fit.requiredBytes;
+ }
+ if(c.visionProjector){
+  visionDecoderPin(c);if(info.size!==VISION_PINS.decoders[0].bytes||!verifiedLfm3Capability(hw.runtimes?.['llama.cpp-cuda']?.lfm3ArchitectureEvidence))return {allowed:false,reason:'Exact official vision decoder/runtime proof unavailable'};
+  const g=hw.gpus?.filter(x=>x.vendor==='nvidia')??[];if(g.length!==1)return {allowed:false,reason:'Vision requires one dedicated GPU'};
+  let budget;try{budget=visionBudget(modelBudget,{freeBytes:g[0].freeBytes,maxMemoryBytes:s.maxMemoryBytes,gpuReserveBytes:s.minVramBytes,hostAvailableBytes:hw.memory.availableBytes,hostRequiredBytes:info.size+s.minRamBytes+s.cudaLoadMarginBytes});}catch{return {allowed:false,reason:'Vision resource telemetry unavailable'};}
+  if(!budget.allowed)return {allowed:false,deferable:budget.requiredBytes<=s.maxMemoryBytes,reason:'Vision projector and image scratch exceed conservative GPU/host headroom',visionBudget:budget};
+  modelBudget=budget.requiredBytes;hostLoading={...hostLoading,applicable:true,requiredHostBytes:Math.max(hostLoading.requiredHostBytes??0,budget.requiredHostBytes),policy:'vision-conservative-host-loading-v1',visionBudget:budget};
  }
  if(c.backend.kind!=='llama.cpp-cuda')modelBudget+=cacheBudget;
  if(modelBudget>s.maxMemoryBytes)return {allowed:false,reason:'Estimated runtime allocation including memory-resident lookup cache exceeds configured memory ceiling'};
@@ -288,7 +299,8 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    validateEngineProfile(c.backend.kind,c.backend.engineProfile,c.backend.optimization,{managed:true});
   }
  }
- const mode=config.benchmarkMode??'agent';if(!['agent','inference'].includes(mode))throw Error('Invalid benchmark mode');
+ const mode=config.benchmarkMode??'agent';if(!['agent','inference','vision'].includes(mode))throw Error('Invalid benchmark mode');
+ if(mode==='vision')validateVisionMode(config,candidates,s);else if(candidates.some(c=>c.visionProjector))throw Error('Projector requires explicit exclusive vision benchmark mode');
  if(config.coverageExpectedCohort!==undefined&&(!config.coverageOnly||!isHash(config.coverageExpectedCohort)))throw Error('Invalid expected coverage cohort');
  if(config.practicalFollowup!==undefined&&(!isHash(config.practicalFollowup)||config.automationIdentity!==config.practicalFollowup||candidates.length!==1||mode!=='agent'||s.study||config.coverageOnly||config.captureQuickBaselineProof||s.domainStudy||s.promote||s.aiJudge||candidates[0].backend.optimization))throw Error('Invalid exclusive practical-only reservation');
  if(config.captureQuickBaselineProof!==undefined&&typeof config.captureQuickBaselineProof!=='boolean')throw Error('Invalid quick proof opt-in');
@@ -296,7 +308,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  if(config.domainBackfill===true&&(!config.coverageOnly||config.coverageExpectedCohort||candidates.length!==1||s.promote||s.aiJudge||candidates[0].backend.optimization))throw Error('Invalid exclusive initial domain reservation');
  if(config.coverageOnly===true&&(!s.domainStudy||!s.domainResume||mode!=='agent'||s.study))throw Error('Coverage-only reuse requires opt-in exact agent coverage');
  if(s.study?.kind==='sampling'&&mode!=='agent')throw Error('Taguchi sampling study requires the agent quality workload');
- const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:s.study?.workload??(mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null};
+ const profile={id:config.profile?.id??'scheduled-local-v1',suiteVersion:s.study?.workload??(mode==='vision'?VISION_PROTOCOL:mode==='inference'?'badgr.automation-inference.v1':'badgr.synthetic.v1'),settings:s,sandboxImage:config.sandboxImage??null};
  if(dryRun)return runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:true});
  if(config.enabled!==true||!store?.add||(mode==='agent'&&(!config.sandboxImage||typeof config.sandboxImage!=='string')))throw Error('Real workflow requires enabled=true, private store, and an explicitly selected local sandbox image');
  if(config.allowDownloads===true)throw Error('Scheduled automatic download is not implemented; acquire and verify artifacts separately');
@@ -305,21 +317,23 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   try{
    const c=byKey.get(id);if(!c)return {allowed:false};
    const info=await inspectFile(c,config.modelRoots,s.maxModelBytes);
+   let projector=null;if(c.visionProjector){projector=await inspectFile(c.visionProjector,config.modelRoots,VISION_PINS.projector.bytes);if(projector.size!==VISION_PINS.projector.bytes||info.size!==VISION_PINS.decoders[0].bytes||info.size+projector.size>s.maxModelBytes)throw Error('Exact vision artifact sizes exceed authorized model budget');}
    const result=await preflight(c,info,config,s,home,{store,now});
    if(!result?.allowed&&!result?.deferable){guardStops.push({id,reason:result?.reason??'Resource preflight denied',...(result?.modelRole?{category:'static-standalone-role-incompatible',measured:false,runtimeStarted:false,modelRole:result.modelRole}:{})});return {allowed:false}}
    if(signal?.aborted)return {allowed:false};
    const sandbox=mode==='agent'?sandboxFactory(config.sandboxImage):null;
-   prepared.set(id,{info,hardware:result.hardware??null,sandbox});return {allowed:true};
+   prepared.set(id,{info,projector,hardware:result.hardware??null,sandbox});return {allowed:true};
   }catch(e){guardStops.push({id,reason:e.message});return {allowed:false}}
  };
  const executor=async({id,signal,maxRunMs})=>{
   const c=byKey.get(id),p=prepared.get(id),start=now();
   if(!c||!p)return {completed:false};
   const reportIds=[],runId=randomUUID();
-  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null,domainBackfill=null;
+  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null,domainBackfill=null,visionObservation=null,visionSourceProof=null,visionScorecardId=null;
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
    await verifyArtifact(p.info,c,signal);
+   if(c.visionProjector){if(!p.projector)throw Error('Missing exact projector preparation');await verifyArtifact(p.projector,c.visionProjector,signal);visionSourceProof=await quickSourceProof({signal});if(!validSourceProof(visionSourceProof))throw Error('Vision requires verified clean runner source before launch');}
    const refreshed=await preflight(c,p.info,config,s,home,{store,now});
    hostLoading=refreshed?.hostLoading??null;
    if(!refreshed?.allowed&&!refreshed?.deferable){failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
@@ -353,12 +367,14 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    }
    p.hardware=stabilization.confirmation?.hardware??p.hardware;
    const fresh=await exactStat(o=>fs.stat(p.info.actual,o));if(!sameMetadata(fresh,p.info))throw Error('Artifact metadata changed after checksum verification');
+   if(c.visionProjector){const current=await exactStat(o=>fs.stat(p.projector.actual,o));if(!sameMetadata(current,p.projector)||await fs.realpath(c.visionProjector.modelPath)!==p.projector.actual)throw Error('Projector metadata changed after checksum verification');}
    if(signal.aborted)return {completed:false};
    m=monitor(c,s,signal,thermal);
    const launchConfig={...c.backend.config,contextTokens:s.contextTokens,...(s.fitPolicy==='maximum-capacity'?{gpuLayers:c.backend.kind==='llama.cpp-cpu'?0:10000,microbatchSize:c.backend.config.microbatchSize??512,cacheTypeK:c.backend.config.cacheTypeK??'f16',cacheTypeV:c.backend.config.cacheTypeV??'f16'}:{})};
    // Always full discrete GPU offload for scheduled CUDA; runtime verifies logs and
    // actual CUDA device/KV placement. The watchdog independently samples live memory.
    if(c.backend.kind==='llama.cpp-cuda')launchConfig.gpuLayers=10000;
+   if(c.visionProjector)Object.assign(launchConfig,{contextTokens:4096,batchSize:256,microbatchSize:256,cacheTypeK:'f16',cacheTypeV:'f16'});
    stage='memory-prelaunch';
    const guardedSample=async(args)=>{
     // Native independent memory/host counters and runtime placement/SSD logs are
@@ -368,7 +384,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    };
    watchdog=memoryWatchdogFactory({kind:c.backend.kind,limits:s,getChild:()=>backend?.child??null,signal:m.signal,sample:guardedSample,intervalMs:memoryIntervalMs,sampleTimeoutMs:memorySampleTimeoutMs,optimization:c.backend.optimization,initialCounters:stabilization.initialCounters});
    if(!await watchdog.arm()){failure=watchdog.reason()??'Memory guard could not be armed';if(/host swap-out|host available memory|gpu memory|page-out|memory.pressure/i.test(failure))resourceDeferral={category:'prelaunch-resource-stabilization',reason:'counter-or-reserve-changed-before-launch',runtimeStarted:false};return {completed:false}}
-   backend=backendFactory({...c.backend,config:launchConfig,strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>watchdog.childStarted(child),modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
+   backend=backendFactory({...c.backend,config:launchConfig,strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>watchdog.childStarted(child),modelPath:p.info.actual,model:c.modelName,...(c.visionProjector?{visionProjector:{...c.visionProjector,modelPath:p.projector.actual},visionCandidate:{...c,modelPath:p.info.actual,visionProjector:{...c.visionProjector,modelPath:p.projector.actual}},visionCapability:p.hardware?.runtimes?.['llama.cpp-cuda']?.lfm3ArchitectureEvidence}:{}),startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
    stage='load';
    const load=await backend.load(backend.model,launchConfig,{signal:watchdog.signal});
    if(!load?.managed)throw Error('Scheduled workflow refuses externally owned runtime');
@@ -376,6 +392,12 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(c.backend.optimization&&!load.optimization)throw Error('Opted-in SSD optimization did not provide runtime evidence');
    if(!await watchdog.verifyLoaded(load)){failure=watchdog.reason()??'Memory or residency safety check failed';return {completed:false}}
 
+   if(mode==='vision'){
+    stage='vision-only';const proof=load.visionProof;verifiedManagedAdapterKind(backend,load,c.backend.kind);
+    const provenance=visionProvenance({candidate:c,capability:p.hardware?.runtimes?.['llama.cpp-cuda']?.lfm3ArchitectureEvidence,alias:proof?.alias,decoderEvidence:proof?.decoderEvidence,projectorEvidence:proof?.projectorEvidence,modalities:proof?.modalities,watchdogArmed:true});
+    const obs=await runVisionCases({backend,signal:watchdog.signal,timeoutMs:s.requestTimeoutMs,remainingMs:()=>maxRunMs-(now()-start)});
+    visionObservation={provenance,trials:obs.trials,nativeEvidence:proof};completed=obs.complete;if(!completed)failure='Vision fixture cohort incomplete';return {completed};
+   }
    const adapter=backendAdapter(backend,load,c.backend.kind);
    const budget={context:s.contextTokens,maxTokens:s.maxTokens,timeoutMs:s.taskTimeoutMs,requestTimeoutMs:s.requestTimeoutMs,...(config.benchmark?.sampling? s.sampling:{})};
    const profileConfig={runtimeKind:c.backend.kind,launchConfig,budget,seed:s.seed,...(s.study?{study:s.study,sampling:s.sampling}:{}),maxMemoryBytes:s.maxMemoryBytes,strictGpu:c.backend.kind==='llama.cpp-cuda',...(c.backend.engineProfile?{engineProfile:c.backend.engineProfile}:{}),...(c.backend.optimization?{optimization:c.backend.optimization}: {})};
@@ -576,7 +598,14 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(watchdog?.reason()){failure=watchdog.reason();completed=false;guardStops.push({id,reason:failure,memorySafety:true})}
    if(signal.aborted||watchdog?.signal.aborted)completed=false;
    const memorySafety=watchdog?.report(cleanup)??null;
+   if(visionObservation){
+    try{const guardPassed=completed&&!signal.aborted&&!watchdog?.signal.aborted&&validQuickGuard({kind:'plan',payload:{kind:'scheduled-result',scheduled:true,completed,failure,memorySafety}});const scorecard=scoreVisionResults({...visionObservation,guardPassed,aborted:signal.aborted||watchdog?.signal.aborted===true});if(scorecard.score===null)completed=false;visionScorecardId=record('plan',{kind:'vision-scorecard',runId,scorecard,guardPassed,nativeEvidence:visionObservation.nativeEvidence});reportIds.push(visionScorecardId);}catch(e){failure='Vision scorecard proof invalid';completed=false;}
+   }
    const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence,hostLoading,stabilization:stabilization?.report??null,resourceDeferral});
+   if(visionScorecardId&&completed&&!signal.aborted){
+    try{const sourceAfter=await quickSourceProof({signal});record('plan',finalizeVisionObservation({scoreRow:store.get(visionScorecardId),lifecycle:store.get(recordId),sourceBefore:visionSourceProof,sourceAfter}));}
+    catch{record('plan',{kind:'vision-finalization-unavailable',scorecardId:visionScorecardId,lifecycleId:recordId,reason:'source-or-guard-proof-unavailable'});}
+   }
    if(practicalPlanProof&&practicalRunId&&completed&&!signal.aborted){
     try{
      const source=await quickSourceProof({signal}),life=store.get(recordId),run=store.get(practicalRunId);
