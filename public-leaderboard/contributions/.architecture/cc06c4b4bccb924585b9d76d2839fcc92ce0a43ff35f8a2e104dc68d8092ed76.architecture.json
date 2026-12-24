@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "cc06c4b4bccb924585b9d76d2839fcc92ce0a43ff35f8a2e104dc68d8092ed76",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "bartowski/open-thoughts_OpenThinker-Agent-v1-GGUF",
+    "revision": "b5c3da09b9086a335ca7d2308dfa1c2a58714b66",
+    "artifactSha256": "d4681373915706b217dd4f6bbd349af2c8974ac0929f17158a73ce2fdf4ff3db",
+    "architectureFamily": "qwen3",
+    "architectureKind": "dense",
+    "totalParameters": 8190735360,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/bartowski/open-thoughts_OpenThinker-Agent-v1-GGUF/revision/b5c3da09b9086a335ca7d2308dfa1c2a58714b66?blobs=true",
+        "sha256": "c74d5347eeab53f5e94dff3750a898cc76699bc824bfcd90c7e36f6e1650d676",
+        "fields": [
+          "architectureFamily",
+          "architectureKind",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}

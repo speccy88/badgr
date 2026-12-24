@@ -104,6 +104,14 @@
       "releaseDate": "2024-08-22",
       "sourceUrl": "https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/discover-the-new-multi-lingual-high-quality-phi-3-5-slms/4225280",
       "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "bartowski/open-thoughts_OpenThinker-Agent-v1-GGUF",
+      "revision": "b5c3da09b9086a335ca7d2308dfa1c2a58714b66",
+      "model": "open-thoughts/OpenThinker-Agent-v1",
+      "releaseDate": "2025-12-05",
+      "sourceUrl": "https://www.openthoughts.ai/blog/agent",
+      "evidence": "publisher-release-announcement"
     }
   ],
   "tests": [
@@ -717,6 +725,30 @@
       "contributionId": "e0a0c87dc85f33579f8c434504fe7978558b162dce37033d90f97a7ac8d66710",
       "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
       "recordedAt": "2026-12-24T22:09:02.931Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "cc06c4b4bccb924585b9d76d2839fcc92ce0a43ff35f8a2e104dc68d8092ed76",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T22:40:50.061Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "40c87b4fb6b60cc08b314bd77c616691c2dd9bfba722d1a5a9309c9bcf91a513",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T22:44:57.539Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "32dfb70e77c4199395c263e50afb173fd74baa719963bc8a58c832327af6ed90",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T22:49:00.534Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "cc327fb7766fe49bdbe674f7f921dad67e99a220b5d46c7b7d8b6be50265e3f8",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T22:53:09.219Z",
       "evidence": "guarded-run-record-at"
     }
   ]
