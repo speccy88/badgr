@@ -13,7 +13,7 @@ import {stagedEnabled,queueIdentity,stagedQueue,protectsArtifact,enqueuePromotio
 import {exactStat,metadataIdentity,sameMetadata,sameFullMetadata,canonicalPathEqual,normalWindowsPath} from './file-identity.js';
 import {hostLoadEvidence,applyHostLoadRanking,preserveHostLoadOrder,verifyAdaptiveContentionRisk} from './host-load-ranking.js';
 import {hostLoadingAdmission} from './host-loading-admission.js';
-import {inspectResumableHeader,revalidateResumableHeaderSource,inspectResumablePrefixBytes,inspectOwnedGgufHeader,revalidateOwnedGgufHeaderSource} from './resumable-header.js';
+import {inspectResumableHeader,revalidateResumableHeaderSource,inspectResumablePrefixBytes,inspectOwnedGgufHeader,revalidateOwnedGgufHeaderSource,comparePinnedShape} from './resumable-header.js';
 import {pendingAcquisitions,prioritizeAcquisitions,acquisitionCheck,acquisitionSummary,OPERATIONAL_TRANSFER_HEADROOM_BYTES} from './acquisition-policy.js';
 import {diskPressure,diskNoWork,diskBackoffAt} from './disk-no-work.js';
 import {prepareAdaptivePolicy,applyAdaptivePolicy} from './adaptive-policy.js';
@@ -29,7 +29,8 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {acquireLock,atomicPrivateJson,envelope,stableHash} from './store.js';
 import {detectHardware} from './hardware.js';
-import {discoverModels} from './discovery.js';
+import {discoverModels,manualHeaderDescriptor,fetchManualPinnedGgufHeader} from './discovery.js';
+import {fromGguf} from './gguf.js';
 import {planExploration,advanceExploration,rankCandidates,selectionEvidence} from './exploration.js';
 export {selectionEvidence} from './exploration.js';
 import {evaluateFitPolicy,FIT_POLICIES} from './fit-policy.js';
@@ -273,6 +274,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
  const hostLoad=hostLoadEvidence({state,store,hardware:h,runtime,scope,settings,scopeFor:archived=>scopeFor(archived,runtime,settings,ssdCache?.sha256),now:nowMs});
  const adaptiveRisk=verifyAdaptiveContentionRisk(hostLoad.adaptiveContentionRisk,{store,hardware:h,runtime,binary:settings.binary,benchmarkMode:settings.benchmarkMode,fitPolicy:settings.fitPolicy,contextTokens:settings.contextTokens,maxMemoryBytes:Math.floor(settings.maxMemoryGiB*GIB),scope,ssdMode:settings.ssdMode,now:nowMs});
  const managed=path.join(home,'managed-models'),views=[];
+ const manualMatches=manualModelId?variants.filter(v=>v.id===manualModelId):[];
  for(const v of variants){
   const sha=v.files?.[0]?.sha256,entry=HASH.test(sha??'')?pending.get(sha):null,own=HASH.test(sha??'')?state.owned[sha]:null;
   let acquired=null,admissionVariant=v;
@@ -299,7 +301,33 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
     acquired.prefixHeader={status:'complete',bytesRead:prefixHeader.bytesRead,publisherShaVerified:false,provisional:true,identity:prefixHeader.identity};
    }else acquired.prefixHeader={status:prefixHeader.status,reason:prefixHeader.reason,bytesRead:prefixHeader.bytesRead??null,publisherShaVerified:false,provisional:true};
   }
+  let selectedHeader=null;
+  if(v.id===manualModelId&&v.source==='huggingface'&&v.shape?.metadataComplete!==true&&!entry&&!own&&!settings.localOnly&&settings.allowDownloads&&manualHeaderDescriptor(v)){
+   // Metadata-only, exactly one selected immutable catalog object. Never
+   // broaden automatic discovery, or replace owned/resumable evidence.
+   const fingerprint=stableHash({descriptor:manualHeaderDescriptor(v),shape:v.shape??{}});
+   if(manualMatches.length!==1)selectedHeader={status:'blocked',reason:'selected-catalog-identity-ambiguous'};
+   else if(deps.manualHeaderCache?.size&&!deps.manualHeaderCache.has(fingerprint))selectedHeader={status:'blocked',reason:'selected-catalog-identity-changed'};
+   else {
+    selectedHeader=deps.manualHeaderCache?.get(fingerprint)??null;
+    if(!selectedHeader){
+     try {
+      const metadata=await fetchManualPinnedGgufHeader(v,{fetchImpl:deps.manualHeaderFetch,signal});
+      const shape=fromGguf(metadata);
+      if(!metadata.complete||!shape.metadataComplete||typeof shape.architecture!=='string'||!Number.isSafeInteger(shape.layers)||shape.layers<=0||!Number.isSafeInteger(shape.contextLength)||shape.contextLength<=0||!Number.isSafeInteger(shape.vocabSize)||shape.vocabSize<=0)
+       selectedHeader={status:'blocked',reason:'selected-bounded-header-incomplete'};
+      else{
+       const conflicts=comparePinnedShape(v.shape??{},shape);
+       selectedHeader=conflicts.length?{status:'blocked',reason:'selected-header-shape-conflict',conflicts}:{status:'complete',reason:null,shape:{...shape,totalParameters:v.shape?.totalParameters??v.totalParameters??null,metadataSource:'gguf-header',metadataComplete:true}};
+      }
+     }catch{selectedHeader={status:'blocked',reason:signal?.aborted?'selected-metadata-cancelled':'selected-immutable-header-unverified'};}
+     deps.manualHeaderCache?.set(fingerprint,selectedHeader);
+    }
+   }
+   if(selectedHeader.status==='complete')admissionVariant={...v,shape:selectedHeader.shape};
+  }
   const view=candidateView(admissionVariant,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker,research,acquired,adaptiveRisk);
+  if(selectedHeader){view.selectedHeader={status:selectedHeader.status,reason:selectedHeader.reason,conflicts:selectedHeader.conflicts??[],publisherArtifactVerified:false,measured:false};if(selectedHeader.status!=='complete'){view.eligible=false;view.reason=selectedHeader.reason;}}
   if(own?.cacheEviction?.phase==='intent'||own?.cacheEviction?.phase==='uncertain'){view.eligible=false;view.reason='Owned cache eviction intent requires identity reconciliation; no reacquisition';}
   if(own?.deletedAt&&own.cacheEviction?.phase==='completed'){
    const e=own.cacheEviction;
@@ -483,6 +511,7 @@ function archiveCompletion(store,key){return store.findCompletedAutomation(key);
 export async function runAutomation({home,store,force=false,modelId,dryRun=false,signal,now=Date.now,deps={}}){
  const release=acquireLock(home);
  try{
+  deps={...deps,manualHeaderCache:new Map()};
   const p=readAutomationSettings(home),s=stateAt(home),manual=typeof modelId==='string'&&modelId.length>0;
   const base={schema:1,settings:p,startedAt:nowISO(now),results:[],catalogId:null,best:s.best,nextDueAt:s.nextDueAt};
   if(!dryRun&&!manual&&(!p.enabled||p.mode!=='automatic'))return {...base,status:'disabled',reason:'Enable automatic mode in preferences, or select one model manually.'};
@@ -1030,7 +1059,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     if(deadline.aborted||dispatched>=p.maxCandidates)break;
     if(c.domainReacquisitionOnly||c.domainReacquisitionBlocked||domainReacqBlocked(c.sha256))continue;
     let key=null,fp,file,resumeOverride=false,choice=null,attemptScope=previewed.scope;
-    const result={id:c.id,model:c.model,selection:c.selection,...(c.diagnosticHint?{diagnosticHint:c.diagnosticHint}:{}),fitPolicy:p.fitPolicy,...(c.acquired?.prefixHeader?{provisionalHeader:{source:'managed-resumable-prefix',status:c.acquired.prefixHeader.status,bytesRead:c.acquired.prefixHeader.bytesRead,publisherShaVerified:false}}:{}),...(policyLanes.has(c)?{policyLane:policyLanes.get(c)}:{}),status:'skipped'};
+    const result={id:c.id,model:c.model,selection:c.selection,...(c.selectedHeader?{selectedHeader:c.selectedHeader}:{}),...(c.diagnosticHint?{diagnosticHint:c.diagnosticHint}:{}),fitPolicy:p.fitPolicy,...(c.acquired?.prefixHeader?{provisionalHeader:{source:'managed-resumable-prefix',status:c.acquired.prefixHeader.status,bytesRead:c.acquired.prefixHeader.bytesRead,publisherShaVerified:false}}:{}),...(policyLanes.has(c)?{policyLane:policyLanes.get(c)}:{}),status:'skipped'};
     try{
      if(c.installed){
       file=await fsp.realpath(c.variant.files[0].path);if(!(await rootsFor(p,home)).some(root=>within(root,file)))throw Error('Installed model is outside discovered roots');

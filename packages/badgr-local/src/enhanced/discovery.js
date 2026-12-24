@@ -89,21 +89,51 @@ function shapeFromHub(data,config){
 export async function fetchRemoteGgufHeader(repo,revision,file,opts={}){
  if(!SAFE_SHA.test(revision)||!validFile(file)||!/\.gguf$/i.test(file))throw new Error('GGUF metadata probe requires immutable revision and safe file path');
  const limit=boundedInt(opts.maxHeaderBytes,1024*1024,8*1024*1024);
+ const expectedBytes=opts.expectedBytes;
+ if(expectedBytes!==undefined&&(!Number.isSafeInteger(expectedBytes)||expectedBytes<24))throw Error('Invalid expected artifact byte length');
  let url=HUB+'/'+encodedRepo(repo)+'/resolve/'+revision+'/'+file.split('/').map(encodeURIComponent).join('/');
  const fetchImpl=opts.fetchImpl??fetch;
  for(let i=0;i<5;i++){
   const parsed=new URL(url);
-  if(parsed.protocol!=='https:'||parsed.username||parsed.password||!(parsed.hostname==='huggingface.co'||parsed.hostname.endsWith('.huggingface.co')||parsed.hostname.endsWith('.hf.co')||parsed.hostname.endsWith('.xethub.hf.co')))throw new Error('untrusted artifact redirect');
+  if(parsed.protocol!=='https:'||parsed.username||parsed.password||parsed.port||!(parsed.hostname==='huggingface.co'||parsed.hostname.endsWith('.huggingface.co')||parsed.hostname.endsWith('.hf.co')||parsed.hostname.endsWith('.xethub.hf.co')))throw new Error('untrusted artifact redirect');
   const r=await fetchImpl(url,{headers:{Range:'bytes=0-'+(limit-1)},redirect:'manual',signal:AbortSignal.any([AbortSignal.timeout(20000),...(opts.signal?[opts.signal]:[])])});
   if(r.status>=300&&r.status<400){const to=r.headers.get('location');await r.body?.cancel().catch(()=>{});if(!to)throw new Error('missing artifact location');url=new URL(to,url).href;continue;}
   const range=/^bytes 0-(\d+)\/(\d+|\*)$/.exec(r.headers.get('content-range')??'');
-  if(r.status!==206||!range||Number(range[1])+1>limit){await r.body?.cancel().catch(()=>{});throw new Error('server did not honor bounded Range request');}
+  if(r.status!==206||!range||Number(range[1])+1>limit||expectedBytes!==undefined&&(Number(range[2])!==expectedBytes||Number(range[1])+1>expectedBytes)){await r.body?.cancel().catch(()=>{});throw new Error('server did not honor bounded Range request');}
   const reader=r.body?.getReader();if(!reader)throw new Error('stream unavailable');let n=0,buf=[];
   try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>limit)throw new Error('GGUF header response exceeds bound');buf.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});}
   if(n!==Number(range[1])+1)throw new Error('truncated GGUF range');
   return parseGgufBuffer(Buffer.concat(buf));
  }
  throw new Error('too many artifact redirects');
+}
+/** Read only an explicitly selected immutable single-file descriptor. The
+ * publisher's LFS SHA is checked freshly from the exact revision; it is not
+ * a checksum of the returned prefix, which never authorizes loading weights. */
+export function manualHeaderDescriptor(v){
+ const f=v?.files?.[0];
+ if(v?.source!=='huggingface'||v.format!=='gguf'||v.complete!==true||v.gated===true||v.private===true||v.split===true||v.files?.length!==1||
+   typeof v.repo!=='string'||!REPO.test(v.repo)||v.repo.includes('..')||!SAFE_SHA.test(v.revision??'')||
+   !validFile(f?.path)||!f.path.endsWith('.gguf')||SPLIT_GGUF.test(f.path)||ANCILLARY.test(f.path)||
+   !Number.isSafeInteger(v.weightBytes)||v.weightBytes<24||f.sizeBytes!==v.weightBytes||!(/^[a-f0-9]{64}$/i.test(f.sha256??''))||
+   v.stem!==f.path||v.id!==v.repo+'@'+v.revision+':'+v.stem)return null;
+ return {repo:v.repo,revision:v.revision,filename:f.path,sha256:f.sha256.toLowerCase(),bytes:v.weightBytes};
+}
+export async function fetchManualPinnedGgufHeader(v,{fetchImpl=fetch,signal,timeoutMs=20000}={}){
+ const d=manualHeaderDescriptor(v);
+ if(!d)throw Error('Exact public selected GGUF descriptor required');
+ if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>20000)throw Error('Invalid selected metadata timeout');
+ const deadline=AbortSignal.any([AbortSignal.timeout(timeoutMs),...(signal?[signal]:[])]);
+ const opts={fetchImpl,signal:deadline,maxRetries:0,maxBytes:8*2**20,maxHeaderBytes:8*2**20,expectedBytes:d.bytes};
+ deadline.throwIfAborted();
+ const info=(await getJSON(HUB+'/api/models/'+encodedRepo(d.repo)+'/revision/'+d.revision+'?blobs=true',opts)).data;
+ const rows=Array.isArray(info?.siblings)?info.siblings.filter(x=>(x.path??x.rfilename)===d.filename):[];
+ const f=rows.length===1?normalizeFile(rows[0]):null;
+ if(info?.sha!==d.revision||info?.id!==d.repo||info?.private!==false||info?.gated!==false||!f||typeof f.sha256!=='string'||f.sha256.toLowerCase()!==d.sha256||f.sizeBytes!==d.bytes||rows[0].lfs?.size!==undefined&&rows[0].lfs.size!==d.bytes)throw Error('Selected immutable publisher metadata differs from catalog');
+ deadline.throwIfAborted();
+ const header=await fetchRemoteGgufHeader(d.repo,d.revision,d.filename,opts);
+ deadline.throwIfAborted();
+ return header;
 }
 export async function discoverHfRepo(repo,opts={}){
  const id=encodedRepo(repo);
