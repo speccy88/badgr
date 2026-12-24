@@ -1,0 +1,68 @@
+import {test} from 'node:test';import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';
+import {stableHash} from '../../src/enhanced/store.js';
+import {downloadHfGguf} from '../../src/enhanced/hf-download.js';
+import {planDomainReacquisition,proveDomainArtifactAbsent,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition} from '../../src/enhanced/domain-reacquisition.js';
+const GIB=2**30,sha='a'.repeat(64),rev='b'.repeat(40),runtime='llama.cpp-cpu',scope='d'.repeat(64);
+const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:sha,gitBlob:rev}],sourceProof={protocol:'verified-git-closure-v1',commit:rev,files,closureDigest:stableHash(files)};
+const hardware={source:'detected',platform:'linux',release:'test',architecture:'x64',cpu:{model:'fixture',logicalCores:2},memory:{totalBytes:8*GIB,unified:false},gpus:[],runtimes:{[runtime]:{version:'test'}}};
+const now=Date.parse('2031-01-01');
+function fixture(){
+ const state={attempts:{},owned:{},coverageReuse:{},domainReacquisitions:{}},rows=[],candidates=[];
+ const cfg={launchConfig:{gpuLayers:0},eligible:true,fit:{allowed:true,policy:'safe-fit',maxMemoryBytes:8*GIB}};
+ const settings={domainBackfillReacquire:true,domainBackfill:true,domainResume:true,domainStudy:true,domainStudyPolicy:'all-completed',benchmarkMode:'agent',ssdMode:'off',allowDownloads:true,localOnly:false,domainTier:'screen',contextTokens:4096,fitPolicy:'safe-fit',maxMemoryGiB:8,maxModelGiB:8,maxDownloadGiB:8,maxPendingDownloads:2,domainMinutes:15,maxJobMinutes:15,retention:'delete-after-test'};
+ const add=(name,quality,size=GIB/4)=>{
+  const hash=name.repeat(64),key='baseline-'+name,common={scheduled:true,artifactId:'sha256:'+hash,scheduleRunId:'schedule-'+name,automationIdentity:key};
+  const variant={source:'huggingface',repo:'fixture/'+name,revision:rev,format:'gguf',complete:true,weightBytes:size,files:[{path:'model.gguf',sha256:hash,sizeBytes:size}],shape:{metadataSource:'publisher-header'}};
+  const life={id:'life-'+name,kind:'plan',payload:{...common,kind:'scheduled-result',completed:true,reportIds:['quick-'+name],hardware,engineEvidence:{version:'test'},memorySafety:{kind:runtime,breach:null,cleanup:{attempted:true,confirmed:true},killRequested:false,swapoutDelta:0,devicePeakBytes:100,peakRssBytes:100,ceilingBytes:8*GIB,hostReserveBytes:50,minHostAvailableBytes:100,processSamples:4,sampleIntervalMs:200,sampleTimeoutMs:1000}}};
+  const quick={id:'quick-'+name,kind:'agent',payload:{...common,kind:'run',level:'quick',requestedCases:4,completedCases:4,summary:{attempted:4,measured:4,disabled:0,cancelled:0,infrastructureFailures:0,strictSuccessRate:quality,correctTasksPerMinute:2},profileConfig:{runtimeKind:runtime,launchConfig:{...cfg.launchConfig,contextTokens:4096},budget:{context:4096,timeoutMs:30000,maxTokens:768,requestTimeoutMs:30000}}}};
+  state.attempts[key]={status:'completed',workloadScope:scope,sha256:hash,archiveIds:[life.id],configuration:cfg};
+  state.owned[hash]={sha256:hash,file:path.resolve('/fictional/'+name),size,deletedAt:new Date(now-1000).toISOString(),sourceVariant:structuredClone(variant)};
+  const candidate={sha256:hash,variant,bytes:size,installed:false,eligible:false,reason:'Already tested for this hardware/runtime/benchmark identity',fit:cfg.fit,hostLoading:{allowed:true}};
+  candidates.push(candidate);rows.push(life,quick);return {life,quick,candidate,owned:state.owned[hash]};
+ };
+ const a=add('a',.5),b=add('c',1),store={get:id=>rows.find(r=>r.id===id),list:()=>rows,findCompletedAutomation:key=>rows.find(r=>r.payload.kind==='scheduled-result'&&r.payload.automationIdentity===key)};
+ return {settings,state,store,candidates,scope,hardware,runtime,sourceProof,configurations:()=>[cfg],managed:path.resolve('/fictional'),freeBytes:8*GIB,pending:new Map(),remainingTransferBytes:8*GIB,remainingMs:1800000,remainingCandidates:1,now,proveAbsent:async({owned})=>({status:'verified-absent',output:owned.file,freeBytes:8*GIB}),rows,a,b,cfg};
+}
+test('default disabled, retained work preferred; best historical measured quality selected only for separately missing domain plan',async()=>{
+ const f=fixture();f.settings.domainBackfillReacquire=false;assert.equal((await planDomainReacquisition(f)).plan,null);
+ f.settings.domainBackfillReacquire=true;assert.equal((await planDomainReacquisition({...f,retainedChoice:{}})).plan,null);
+ const before=stableHash(f.state),r=await planDomainReacquisition(f);assert.equal(r.status,'reviewable-plan');assert.equal(r.eligiblePlans,2);assert.equal(r.plan.artifactSha,'c'.repeat(64));assert.equal(r.plan.measured,false);assert.equal(r.plan.runtimeStarted,false);assert.equal(r.plan.retention,'finalized-domain-success-requires-existing-owned-retention-cleanup');assert.equal(r.plan.diskReserveBytes,2*GIB);assert.equal(stableHash(f.state),before);
+});
+test('historical mismatches, stale local metadata, domain prior, unresolved/duplicate state and retained artifact are never reacquired',async()=>{
+ for(const change of [f=>f.b.life.payload.memorySafety.swapoutDelta=1,f=>f.b.quick.payload.summary.measured=3,f=>f.b.candidate.variant.revision='d'.repeat(40),f=>f.b.candidate.variant.shape.metadataSource='gguf-owned-header',f=>f.b.candidate.hostLoading.allowed=false,f=>delete f.b.owned.deletedAt,f=>f.b.owned.cacheEviction={phase:'uncertain'},f=>f.rows.push({payload:{artifactId:'sha256:'+'c'.repeat(64),fixtureProtocol:'domain-scorecard-v1'}}),f=>f.state.domainReacquisitions.old={artifactSha:'c'.repeat(64),fixtureProtocol:'domain-scorecard-v1',phase:'completed'},f=>f.state.attempts.failed={sha256:'c'.repeat(64),status:'failed'}]){
+  const f=fixture();change(f);assert.equal((await planDomainReacquisition(f)).plan.artifactSha,sha);
+ }
+ const f=fixture();f.state.domainReacquisitions.old={phase:'unresolved'};assert.equal((await planDomainReacquisition(f)).plan,null);
+});
+test('remaining disk reserve/partial claims, transfer/time budget, exact native config and current source fail closed',async()=>{
+ const cases=[{freeBytes:2*GIB},{remainingTransferBytes:100},{remainingMs:300000},{remainingCandidates:0},{configurations:()=>[]},{sourceProof:null},{proveAbsent:async()=>({status:'verified-absent',output:'/wrong',freeBytes:8*GIB})},{proveAbsent:async({owned})=>({status:'verified-absent',output:owned.file,freeBytes:2*GIB})},{pending:new Map([['p',{key:'p',reserve:true,remainingBytes:7*GIB}]])}];
+ for(const update of cases){const f=fixture();assert.equal((await planDomainReacquisition({...f,...update})).plan,null);}
+});
+test('actual dry-run canonical path absence rejects preexisting file, unknown partial, lock and symlink; never downloads',async()=>{
+ const managed=await fs.mkdtemp(path.join(os.tmpdir(),'domain-reacq-'));try{
+  const descriptor={repo:'fixture/a',revision:rev,filename:'model.gguf',sizeBytes:10,sha256:sha},opts={managed,descriptor,maxDownloadBytes:100,maxTransferBytes:100,minDiskBytes:0};
+  const {output}=await downloadHfGguf({...descriptor,destinationRoot:managed,maxDownloadBytes:100,minDiskBytes:0,dryRun:true});
+  opts.owned={file:output};assert.equal((await proveDomainArtifactAbsent(opts)).status,'verified-absent');
+  await fs.mkdir(path.dirname(output),{recursive:true});assert.equal((await proveDomainArtifactAbsent(opts)).status,'verified-absent');
+  for(const file of [output,path.join(path.dirname(output),'.resume-'+sha),path.join(path.dirname(output),'.download.lock')]){await fs.writeFile(file,'untouched');await assert.rejects(proveDomainArtifactAbsent(opts));assert.equal(await fs.readFile(file,'utf8'),'untouched');await fs.unlink(file);}
+  await assert.rejects(proveDomainArtifactAbsent({...opts,owned:{file:path.join(managed,'other')}}));
+  if(process.platform!=='win32'){await fs.rmdir(path.dirname(output));const target=await fs.mkdtemp(path.join(managed,'unrelated-'));await fs.symlink(target,path.dirname(output),'dir');await assert.rejects(proveDomainArtifactAbsent(opts));assert.equal((await fs.readdir(target)).length,0);}
+
+ }finally{await fs.rm(managed,{recursive:true,force:true})}
+});
+
+test('durable exact intent, transfer bounds, independent fingerprint and terminal unresolved record are mandatory',async()=>{
+ const f=fixture(),plan=(await planDomainReacquisition(f)).plan,prepared=prepareReacquisitionIntent({plan,state:f.state,store:f.store,now});
+ const intent={id:'intent',kind:'plan',payload:prepared.payload};
+ assert.throws(()=>reacquisitionTransferContract({plan,entry:prepared.entry,intent:null,now}));
+ const contract=reacquisitionTransferContract({plan,entry:prepared.entry,intent,now});
+ assert.equal(contract.download.resume,false);assert.equal(contract.download.maxTransferBytes,plan.transferBytes);assert.equal(contract.download.minDiskBytes,2*GIB);
+ const download={sourceChecksumVerified:true,reused:false,resumedBytes:0,downloadedBytes:plan.transferBytes,calculatedSha256:plan.artifactSha,output:plan.expectedOutput};
+ const fileProof={sha256:plan.artifactSha,size:plan.transferBytes,regular:true,symlink:false,singleLink:true,path:plan.expectedOutput};
+ const args={plan,entry:contract.entry,download,fileProof,now};
+ assert.equal(validateReacquisitionTransfer(args).phase,'acquired');
+ for(const mutation of [{download:{...download,reused:true}},{download:{...download,resumedBytes:1}},{download:{...download,calculatedSha256:'wrong'}},{fileProof:{...fileProof,singleLink:false}},{fileProof:{...fileProof,symlink:true}},{fileProof:{...fileProof,path:'/other'}},{now:plan.expiresAt}])assert.throws(()=>validateReacquisitionTransfer({...args,...mutation}));
+ const failed=unresolvedReacquisition(contract.entry,'interrupted-transfer',now);f.state.domainReacquisitions[plan.id]=failed;
+ assert.equal((await planDomainReacquisition(f)).plan,null);assert.throws(()=>prepareReacquisitionIntent({plan,state:f.state,store:f.store,now}));
+});

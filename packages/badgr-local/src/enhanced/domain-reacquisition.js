@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+// Source-only admission planner for a future opt-in domain reacquisition lane.
+// No network acquisition, scheduler invocation, cache mutation or publication.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {stableHash} from './store.js';
+import {guardedDomainBaseline} from './domain-backfill.js';
+import {hardwareProfile} from './coverage-resume.js';
+import {validSourceProof} from './coverage-finalization.js';
+import {downloadHfGguf} from './hf-download.js';
+import {acquisitionCheck} from './acquisition-policy.js';
+import {canonicalPathEqual} from './file-identity.js';
+const HEX=/^[a-f0-9]{64}$/,REV=/^[a-f0-9]{40}$/,GIB=2**30,MIB=2**20;
+const eq=(a,b)=>stableHash(a??null)===stableHash(b??null);
+const noDomainHistory=(rows,sha,protocol)=>!rows.some(r=>r.payload?.artifactId==='sha256:'+sha&&(r.payload.level===protocol||r.payload.fixtureProtocol===protocol||r.payload.manifest?.fixtureProtocol===protocol||r.payload.domainBackfill?.fixtureProtocol===protocol));
+const noop=reason=>({status:'deferred',reason,measured:false,runtimeStarted:false,plan:null});
+function descriptor(v){
+ const f=v?.files?.[0];
+ if(v?.source!=='huggingface'||v.gated===true||v.private===true||v.installed===true||v.format!=='gguf'||v.complete!==true||v.files?.length!==1||!REV.test(v.revision??'')||!HEX.test(f?.sha256??'')||!Number.isSafeInteger(v.weightBytes)||v.weightBytes<4||f.sizeBytes!==v.weightBytes||typeof v.repo!=='string'||typeof f.path!=='string')throw Error('Exact public publisher descriptor unavailable');
+ return {repo:v.repo,revision:v.revision,filename:f.path,sizeBytes:f.sizeBytes,sha256:f.sha256};
+}
+function launchConfig(cfg,runtime,p){
+ return {...cfg.launchConfig,contextTokens:p.contextTokens,...(p.fitPolicy==='maximum-capacity'?{gpuLayers:runtime==='llama.cpp-cpu'?0:10000,microbatchSize:cfg.launchConfig.microbatchSize??512,cacheTypeK:cfg.launchConfig.cacheTypeK??'f16',cacheTypeV:cfg.launchConfig.cacheTypeV??'f16'}:{})};
+}
+// Dry-run canonical path calculation only. Prove absence of destination, any
+// partial in that exact artifact directory, download lock and symlink ancestry.
+export async function proveDomainArtifactAbsent({managed,owned,descriptor:d,maxDownloadBytes,minDiskBytes,maxTransferBytes}){
+ const p=await downloadHfGguf({...d,destinationRoot:managed,maxDownloadBytes,maxTransferBytes,minDiskBytes,resume:false,dryRun:true});
+ const root=await fs.realpath(managed),relative=path.relative(root,path.dirname(p.output));
+ if(!canonicalPathEqual(owned.file,p.output)||!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw Error('Prior owned path differs from canonical publisher path');
+ let current=root;const parts=relative.split(path.sep);
+ for(const segment of parts){current=path.join(current,segment);let stat;
+  try{stat=await fs.lstat(current)}catch(e){if(e.code==='ENOENT')return {status:'verified-absent',output:p.output,freeBytes:p.availableBytes};throw e;}
+  if(!stat.isDirectory()||stat.isSymbolicLink()||!canonicalPathEqual(await fs.realpath(current),current))throw Error('Noncanonical artifact directory');
+ }
+ // Reject every file in the artifact directory, not just our expected suffix.
+ // An unfamiliar file could be a prior interrupted transfer or user material.
+ if((await fs.readdir(current)).length)throw Error('Artifact directory not empty; no fresh reacquisition');
+ return {status:'verified-absent',output:p.output,freeBytes:p.availableBytes};
+}
+/** Return at most one reviewed plan, never acquisition authority. A future
+ * executor needs both active private locks, durable intent, fresh independent
+ * preflight, fresh absence/space verification and exact lifecycle settlement. */
+export async function planDomainReacquisition({settings:p,state,store,candidates,scope,hardware,runtime,sourceProof,configurations,managed,freeBytes,pending,remainingTransferBytes,remainingMs,remainingCandidates,retainedChoice=null,now=Date.now(),proveAbsent=proveDomainArtifactAbsent}){
+ if(p.domainBackfillReacquire!==true||p.domainBackfill!==true||p.domainResume!==true||p.domainStudyPolicy!=='all-completed'||p.domainStudy!==true||p.benchmarkMode!=='agent'||p.ssdMode!=='off'||p.allowDownloads!==true||p.localOnly||!HEX.test(scope??'')||!validSourceProof(sourceProof))return noop('explicit-domain-reacquisition-opt-in-required');
+ if(retainedChoice)return noop('retained-domain-work-preferred');
+ if(!Number.isInteger(remainingCandidates)||remainingCandidates<1||!Number.isSafeInteger(remainingTransferBytes)||remainingTransferBytes<4||!Number.isFinite(remainingMs)||remainingMs<60000||remainingMs>12*3600000||!Number.isSafeInteger(freeBytes)||!(pending instanceof Map))return noop('cycle-budget-unavailable');
+ // Unknown or unfinished transfer records block the entire lane; no replay even
+ // after a process crash. Ordinary acquisition must also consult this ledger.
+ const ledger=state.domainReacquisitions??{};
+ if(Object.keys(ledger).length>=1000||Object.values(ledger).some(x=>['reserved','acquiring','acquired','unresolved'].includes(x.phase)))return noop('unresolved-or-bounded-reacquisition-ledger');
+ const attempts=Object.entries(state.attempts??{}),rows=store.list({limit:10000});
+ if(attempts.length>10000||rows.length>=10000||candidates.length>2000)return noop('complete-bounded-history-unavailable');
+ const protocol=p.domainTier==='professional'?'professional-work-v1':'domain-scorecard-v1',width=p.domainTier==='professional'?8:9,plans=[];
+ for(const [key,a] of attempts)try{
+  if(a.status!=='completed'||a.workloadScope!==scope||!HEX.test(a.sha256??'')||a.configuration?.studyKind||!Array.isArray(a.archiveIds)||a.archiveIds.length>100||!noDomainHistory(rows,a.sha256,protocol))continue;
+  const sha=a.sha256,own=state.owned?.[sha];
+  if(!own?.deletedAt||own.sha256!==sha||!Number.isFinite(Date.parse(own.deletedAt))||['intent','uncertain'].includes(own.cacheEviction?.phase)||attempts.some(([_,other])=>other.sha256===sha&&['running','acquiring','failed'].includes(other.status))||Object.values(ledger).some(r=>r.artifactSha===sha&&r.fixtureProtocol===protocol)||Object.values(state.coverageReuse??{}).some(r=>r.artifactSha===sha&&r.backfillProtocol===protocol))continue;
+  if(own.cacheEviction){const e=store.get(own.cacheEviction.completedId),intent=store.get(own.cacheEviction.intentId);if(own.cacheEviction.phase!=='completed'||e?.payload?.status!=='path-absent-verified'||e.payload.artifactId!=='sha256:'+sha||e.payload.intentId!==intent?.id||intent?.payload?.artifactId!=='sha256:'+sha||intent.payload.publisherShaVerified!==true)continue;}
+  const oldDescriptor=descriptor(own.sourceVariant);
+  const life=store.findCompletedAutomation(key);
+  if(!life||!a.archiveIds.includes(life.id))continue;
+  const {execution:m,quick}=guardedDomainBaseline(store,life.id);
+  if(m.artifactSha256!==sha||m.adapter.kind!==runtime||m.budget.context!==p.contextTokens||life.payload.memorySafety.ceilingBytes!==Math.floor(p.maxMemoryGiB*GIB)||!eq(m.hardware,hardwareProfile(hardware,runtime)))continue;
+  const candidate=candidates.find(c=>c.sha256===sha&&!c.installed&&(!c.acquired?.owned&&!c.acquired?.resumeBytes&&!c.acquired?.backoff)&&c.fit?.allowed===true&&c.hostLoading?.allowed===true&&!c.resourceRotation?.active&&c.modelRole?.standaloneEligible!==false&&(c.eligible||['Already tested for this hardware/runtime/benchmark identity','No untested compatible configuration available in bounded research mode'].includes(c.reason)));
+  if(!candidate||!eq(descriptor(candidate.variant),oldDescriptor)||own.size!==oldDescriptor.sizeBytes||candidate.bytes!==oldDescriptor.sizeBytes||candidate.bytes>Math.floor(Math.min(p.maxModelGiB,p.maxDownloadGiB)*GIB)||candidate.bytes>remainingTransferBytes||['gguf-resumable-prefix','gguf-owned-header'].includes(candidate.variant.shape?.metadataSource))continue;
+  const d=oldDescriptor;
+  // The historical config must still be among supported and safe native plans,
+  // rather than blindly using fit evidence for some other launch configuration.
+  const cfg=configurations(candidate).find(c=>c.eligible===true&&c.fit?.allowed===true&&c.fit.policy===p.fitPolicy&&c.fit.maxMemoryBytes===Math.floor(p.maxMemoryGiB*GIB)&&eq(c.launchConfig,a.configuration?.launchConfig)&&eq(launchConfig(c,runtime,p),m.launchConfig));
+  if(!cfg)continue;
+  const disk=acquisitionCheck({candidate,freeBytes,pending,maxPendingDownloads:p.maxPendingDownloads,owned:false,prefixBytes:0});
+  if(!disk.allowed||disk.transferBytes!==d.sizeBytes)continue;
+  const domainMs=Math.min(p.domainMinutes*60000,p.maxJobMinutes?p.maxJobMinutes*60000:Infinity),requiredDomainMs=width*Math.max(30000,m.budget.timeoutMs)+60000;
+  // Conservative planning allowance, not measured link throughput. The future
+  // downloader must still have an independent timeout before the domain job.
+  const transferAllowanceMs=Math.ceil(d.sizeBytes/(2*MIB)*1000)+30000;
+  if(domainMs<requiredDomainMs||remainingMs<requiredDomainMs+transferAllowanceMs)continue;
+  const absence=await proveAbsent({managed,owned:own,descriptor:d,maxDownloadBytes:Math.floor(p.maxDownloadGiB*GIB),maxTransferBytes:remainingTransferBytes,minDiskBytes:disk.diskReserveBytes});
+  if(absence?.status!=='verified-absent'||!canonicalPathEqual(absence.output,own.file)||!Number.isSafeInteger(absence.freeBytes)||absence.freeBytes<d.sizeBytes+disk.diskReserveBytes)continue;
+  const retention=p.retention==='keep-all'||p.retention==='keep-best'&&state.best?.sha256===sha?'retain-under-current-policy':'finalized-domain-success-requires-existing-owned-retention-cleanup';
+  if(!['keep-all','keep-best','delete-after-test'].includes(p.retention))continue;
+  const id=stableHash({protocol:'domain-reacquisition-v1',sha,revision:d.revision,fixtureProtocol:protocol,baseline:life.id,scope,launch:m.launchConfig});
+  const summary=quick.payload.summary;
+  plans.push({schema:1,kind:'domain-reacquisition-plan-v1',id,artifactSha:sha,fixtureProtocol:protocol,descriptor:d,expectedOutput:absence.output,priorOwnedDigest:stableHash(own),baselineKey:key,baselineLifecycleId:life.id,baselineLifecycleDigest:stableHash(life),baselineQuickDigest:stableHash(quick),backfill:{kind:'retained-domain-backfill-v1',baselineLifecycleId:life.id,baselineQuickDigest:stableHash(quick),baselineLifecycleDigest:stableHash(life),revision:d.revision,newRunnerSourceDigest:stableHash(sourceProof),fixtureProtocol:protocol},hardware:m.hardware,scope,launchConfig:m.launchConfig,budget:m.budget,diskReserveBytes:disk.diskReserveBytes,transferBytes:d.sizeBytes,transferAllowanceMs,requiredDomainMs,domainBudgetMs:Math.min(domainMs,remainingMs-transferAllowanceMs),expiresAt:now+remainingMs,retention,priorQuality:Number.isFinite(summary.strictSuccessRate)&&summary.strictSuccessRate>=0&&summary.strictSuccessRate<=1?summary.strictSuccessRate:null,priorThroughput:Number.isFinite(summary.correctTasksPerMinute)&&summary.correctTasksPerMinute>=0?summary.correctTasksPerMinute:null,measured:false,runtimeStarted:false});
+ }catch{/* Malformed or unverifiable history is not an admissible plan. */}
+ plans.sort((a,b)=>(b.priorQuality??-1)-(a.priorQuality??-1)||(b.priorThroughput??-1)-(a.priorThroughput??-1)||a.transferBytes-b.transferBytes||a.id.localeCompare(b.id));
+ return plans.length?{status:'reviewable-plan',reason:'independently-admitted-historical-missing-domain',plan:plans[0],eligiblePlans:plans.length,measured:false,runtimeStarted:false}:noop('no-exact-safe-unmeasured-historical-artifact');
+}
+
+/** Prepare immutable intent + ledger entry, no writes. Future executor must
+ * atomically persist both under verified automation/schedule lock ownership
+ * (archive intent first, fail closed on interruption), then re-plan before I/O.
+ * This contract deliberately provides no downloader/runner invocation. */
+export function prepareReacquisitionIntent({plan,state,store,now=Date.now()}){
+ const sha=plan?.artifactSha,ledger=state.domainReacquisitions??{},old=state.owned?.[sha];
+ if(plan?.kind!=='domain-reacquisition-plan-v1'||!HEX.test(plan.id??'')||!HEX.test(sha??'')||plan.measured!==false||plan.runtimeStarted!==false||plan.descriptor?.sha256!==sha||!Number.isFinite(plan.expiresAt)||plan.expiresAt<=now||!old?.deletedAt||stableHash(old)!==plan.priorOwnedDigest||Object.keys(ledger).length>=1000||ledger[plan.id]||Object.values(ledger).some(x=>['reserved','acquiring','acquired','unresolved'].includes(x.phase)||x.artifactSha===sha&&x.fixtureProtocol===plan.fixtureProtocol))throw Error('Exact unused reacquisition intent unavailable');
+ const prior=store.get(plan.baselineLifecycleId),q=prior?.payload?.reportIds?.map(id=>store.get(id)).find(r=>r?.payload?.level==='quick'&&r.payload.kind==='run'),a=state.attempts?.[plan.baselineKey],rows=store.list({limit:10000});
+ if(!prior||!q||stableHash(prior)!==plan.baselineLifecycleDigest||stableHash(q)!==plan.baselineQuickDigest||a?.status!=='completed'||a.sha256!==sha||!a.archiveIds?.includes(prior.id)||rows.length>=10000||!noDomainHistory(rows,sha,plan.fixtureProtocol)||Object.values(state.coverageReuse??{}).some(r=>r.artifactSha===sha&&r.backfillProtocol===plan.fixtureProtocol))throw Error('Historical proof or missing-domain evidence changed');
+ const payload={kind:'domain-reacquisition-intent-v1',planId:plan.id,artifactId:'sha256:'+sha,descriptor:plan.descriptor,planDigest:stableHash(plan),priorOwnedDigest:plan.priorOwnedDigest,baselineLifecycleId:plan.baselineLifecycleId,fixtureProtocol:plan.fixtureProtocol,expiresAt:plan.expiresAt,measured:false,runtimeStarted:false};
+ const entry={schema:1,phase:'reserved',planId:plan.id,artifactSha:sha,fixtureProtocol:plan.fixtureProtocol,planDigest:payload.planDigest,intentDigest:stableHash(payload),createdAt:now,expiresAt:plan.expiresAt,measured:false,runtimeStarted:false};
+ return {payload,entry};
+}
+/** Exact immutable intent must exist before authorizing an adapter call. The
+ * caller must supply fresh re-planned admission and prove both live locks;
+ * returned data is a bounded adapter contract, not actual authorization. */
+export function reacquisitionTransferContract({plan,entry,intent,now=Date.now()}){
+ const p=intent?.payload;
+ if(entry?.phase!=='reserved'||entry.planId!==plan?.id||entry.planDigest!==stableHash(plan)||intent?.kind!=='plan'||p?.kind!=='domain-reacquisition-intent-v1'||p.planDigest!==entry.planDigest||p.artifactId!=='sha256:'+entry.artifactSha||p.measured!==false||p.runtimeStarted!==false||p.expiresAt!==entry.expiresAt||entry.expiresAt-now<plan.transferAllowanceMs+plan.requiredDomainMs||stableHash(p)!==entry.intentDigest||!eq(p.descriptor,plan.descriptor))throw Error('Durable exact reacquisition intent unavailable');
+ return {entry:{...entry,phase:'acquiring',intentId:intent.id,startedAt:now},download:{...plan.descriptor,maxDownloadBytes:plan.transferBytes,maxTransferBytes:plan.transferBytes,minDiskBytes:plan.diskReserveBytes,timeoutMs:Math.min(plan.transferAllowanceMs,entry.expiresAt-now),resume:false,enabled:true,dryRun:false},expectedOutput:plan.expectedOutput};
+}
+/** Independent fingerprint/canonical file proof from a future owned downloader.
+ * This never reinterprets a reused or resumed prior file as new ownership. */
+export function validateReacquisitionTransfer({plan,entry,download,fileProof,now=Date.now()}){
+ const d=plan?.descriptor;
+ if(entry?.phase!=='acquiring'||entry.planId!==plan?.id||entry.planDigest!==stableHash(plan)||entry.expiresAt<=now||!entry.intentId||download?.sourceChecksumVerified!==true||download.reused!==false||download.resumedBytes!==0||download.downloadedBytes!==d?.sizeBytes||download.calculatedSha256!==d.sha256||!canonicalPathEqual(download.output,plan.expectedOutput)||fileProof?.sha256!==d.sha256||fileProof.size!==d.sizeBytes||fileProof.regular!==true||fileProof.symlink!==false||fileProof.singleLink!==true||!canonicalPathEqual(fileProof.path,plan.expectedOutput))throw Error('Reacquired bytes or ownership not independently verified');
+ return {...entry,phase:'acquired',acquiredAt:now,fileProofDigest:stableHash(fileProof),measured:false,runtimeStarted:false};
+}
+export function unresolvedReacquisition(entry,reason,now=Date.now()){
+ if(!entry||!['reserved','acquiring','acquired'].includes(entry.phase)||typeof reason!=='string'||!reason||reason.length>200)throw Error('Invalid unresolved reacquisition transition');
+ return {...entry,phase:'unresolved',finishedAt:now,reason,measured:false};
+}
