@@ -1,3 +1,4 @@
+import {nextHistoricalCadence,cadencePointer} from './domain-cadence.js';
 import {planDomainReacquisition,proveDomainArtifactAbsent,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition,domainReacquisitionBlocks,verifyNewDomainArtifact} from './domain-reacquisition.js';
 import {rotationEvidence,resourceRotationFor,rankResourceRotation} from './resource-rotation.js';
 import {selectDomainBackfill} from './domain-backfill.js';
@@ -377,7 +378,7 @@ export function getAutomationStatus({home,store,now=Date.now}){
  const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
  const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
   const p=r.payload;
-  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,hostLoadingDeferrals:p.hostLoadingDeferrals??[],hostLoadingSummary:p.hostLoadingSummary??null,adaptiveHostContention:p.adaptiveHostContention??null,cacheEvictionActions:p.cacheEvictionActions??[],domainReacquisition:p.domainReacquisition??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,hostLoadingDeferrals:p.hostLoadingDeferrals??[],hostLoadingSummary:p.hostLoadingSummary??null,adaptiveHostContention:p.adaptiveHostContention??null,cacheEvictionActions:p.cacheEvictionActions??[],domainReacquisition:p.domainReacquisition??null,historicalDomainCadence:p.historicalDomainCadence??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete};
  })??[];
  return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,stagedStudy:stagedQueue(s.stagedStudy),studies:studySummaries(s.attempts),aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
 }
@@ -554,6 +555,87 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     return selectConfiguration({configurations,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,manual:allowManual&&manual,force:allowManual&&force,verifiedResume:c.acquired?.resumeBytes>0,verifiedOwned:c.acquired?.owned===true,now:now()});
    };
    const bestCurrent=()=>research?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
+   const managed=path.join(home,'managed-models');
+   await fsp.mkdir(managed,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e});
+   if((await fsp.lstat(managed)).isSymbolicLink())throw Error('Managed artifact directory cannot be a symlink');
+   let historicalSlotUsed=false,cadencePreselected=false,preselected=null;
+   const retained=sha=>p.retention==='keep-all'||(p.retention==='keep-best'&&bestCurrent()?.sha256===sha)?true:
+    protectsArtifact(queue,sha)&&queue.active?.stage!=='blocked-cleanup'&&!queue.active?.pending&&queue.active.expiresAt>now()?queue.active.expiresAt:false;
+   const reconcileCoverage=()=>{
+    for(const [cohort,r] of Object.entries(s.coverageReuse??{}))if(r.pending){
+     const previous=store.findLatestScheduledAutomation(r.pending);
+     settleCoverageReuse(s,cohort,{now:now(),lifecycle:previous,store,executed:previous?1:undefined});save();
+    }
+   };
+   const coverageAvailable=()=>!Object.values(s.coverageReuse??{}).some(r=>r.status==='unknown-cleanup')&&Object.keys(s.coverageReuse??{}).length<1000&&Math.max(0,p.maxRunMinutes*60000-(now()-started))>=45000&&!deadline.aborted;
+   const chooseRetainedCoverage=async()=>{
+    if(!coverageAvailable())return null;
+    const sourceProof=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});
+    const reuseArgs={settings:p,state:s,store,candidates:previewed.candidates.filter(c=>!c.domainReacquisitionBlocked&&!c.domainReacquisitionOnly),scope:previewed.scope,hardware:previewed.hardware,runtime:previewed.runtime,sourceProof,configurations:configFor,retained,verifyOwned:(c,entry)=>exactOwnedArtifact(c.variant,entry,managed),now:now(),remainingMs:Math.max(0,p.maxRunMinutes*60000-(now()-started))};
+    return await selectCoverageReuse(reuseArgs)??await selectDomainBackfill(reuseArgs);
+   };
+   const prepareHistoricalReacquisition=async(image=null)=>{
+    let choice=null,reacquisition=null;
+     if(!choice&&p.domainBackfillReacquire&&process.platform!=='linux')base.domainReacquisition={status:'deferred',reason:'Independent guarded domain reacquisition currently requires Linux',measured:false};
+     if(!choice&&p.domainBackfillReacquire&&process.platform==='linux'&&!deadline.aborted){
+      let releaseTransfer=null,plan=null,entry=null,transferred=0;
+      try{
+       // Both process-private automation and independent scheduler locks are
+       // held throughout the fresh plan, intent, transfer, and ownership commit.
+       releaseTransfer=acquireLock(path.join(home,'schedule'));
+       const live=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now});
+       if(live.scope!==previewed.scope||live.runtime!==previewed.runtime)throw Error('Current hardware/runtime scope changed before domain acquisition');
+       const currentSource=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});
+       const planResult=await planDomainReacquisition({settings:p,state:{...s,best:bestCurrent()},store,candidates:live.candidates,scope:live.scope,hardware:live.hardware,runtime:live.runtime,sourceProof:currentSource,configurations:c=>c.configurations??[{id:'baseline',launchConfig:baseLaunchConfig(live.runtime,p),eligible:c.fit?.allowed===true,fit:c.fit}],managed,freeBytes:await managedFreeBytes(home,deps),pending:pendingAcquisitions(live.candidates),remainingTransferBytes:Math.max(0,Math.floor(p.maxDownloadGiB*GIB-downloaded)),remainingMs:Math.max(0,p.maxRunMinutes*60000-(now()-started)),remainingCandidates:p.maxCandidates-Math.max(acquisitions,dispatched),now:now()});
+       base.domainReacquisition={status:planResult.status,reason:planResult.reason,measured:false};
+       if(planResult.plan){
+        plan=planResult.plan;
+        const selected=live.candidates.find(c=>c.sha256===plan.artifactSha&&c.variant.revision===plan.descriptor.revision);
+        if(!selected)throw Error('Historical candidate changed');
+        const approved=image??await (deps.sandboxChoice??sandboxChoice)(p);
+        if(!approved)throw Error('No approved sandbox for historical domain work');
+        await (deps.verifySandbox??(async image=>new PodmanSandbox({image}).verify()))(approved);
+        // Archive first: orphan intents block future ordinary/coverage acquisition.
+        const prepared=prepareReacquisitionIntent({plan,state:s,store,now:now()}),intent=envelope('plan',prepared.payload);store.add(intent);domainReacqDispatched=true;
+        entry={...prepared.entry,intentId:intent.id};s.domainReacquisitions??={};s.domainReacquisitions[plan.id]=entry;save();
+        const contract=reacquisitionTransferContract({plan,entry,intent,now:now()});
+        entry=contract.entry;s.domainReacquisitions[plan.id]=entry;save();
+        // Re-prove absence and live free space immediately before transfer. A
+        // sandbox verification or intent write may have consumed time/space.
+        const absence=await proveDomainArtifactAbsent({managed,owned:s.owned[plan.artifactSha],descriptor:plan.descriptor,maxDownloadBytes:contract.download.maxDownloadBytes,maxTransferBytes:contract.download.maxTransferBytes,minDiskBytes:plan.diskReserveBytes});
+        if(absence.status!=='verified-absent'||!canonicalPathEqual(absence.output,plan.expectedOutput)||absence.freeBytes<plan.transferBytes+plan.diskReserveBytes||deadline.aborted||plan.expiresAt-now()<plan.transferAllowanceMs+plan.requiredDomainMs)throw Error('Current transfer absence, disk or deadline changed');
+        acquisitions++;
+        const d=await (deps.download??downloadHfGguf)({...contract.download,destinationRoot:managed,signal:deadline});
+        transferred=d.downloadedBytes??0;downloaded+=transferred;
+        // No reuse or resume; prove new exact canonical single-link ownership.
+        const fileProof=await verifyNewDomainArtifact({managed,plan,download:d,signal:deadline}),file=fileProof.path,fp={sha256:fileProof.sha256,...metadataIdentity(fileProof)};
+        entry=validateReacquisitionTransfer({plan,entry,download:d,fileProof,now:now()});
+        // Preserve old owned descriptor in immutable acquisition archive before replacing it.
+        const old=s.owned[plan.artifactSha];
+        if(stableHash(old)!==plan.priorOwnedDigest)throw Error('Prior ownership changed during reacquisition');
+        const newOwned={file,...fp,createdAt:nowISO(now),sourceVariant:selected.variant,cacheEvictionEligible:p.ownedCachePolicy==='evict-reacquirable',domainReacquisitionId:plan.id};
+        const acquisitionId=add(store,'plan',{kind:'domain-reacquisition-verified',artifactId:'sha256:'+plan.artifactSha,intentId:intent.id,planId:plan.id,priorOwnedDigest:plan.priorOwnedDigest,previousDeletionAt:old.deletedAt,priorRetentionDecisionId:old.retentionDecisionId??null,priorCacheEviction:old.cacheEviction??null,bytes:fp.size,publisherShaVerified:true,measured:false,runtimeStarted:false});
+        s.owned[plan.artifactSha]=newOwned;s.domainReacquisitions[plan.id]={...entry,acquisitionId,retention:plan.retention};save();
+        if(plan.retention!=='retain-under-current-policy')await verifyCacheEvictionArtifact(selected.variant,newOwned,managed,{signal:deadline});
+        const budgetMs=Math.min(plan.domainBudgetMs,plan.expiresAt-now(),Math.max(0,p.maxRunMinutes*60000-(now()-started)));
+        if(budgetMs<plan.requiredDomainMs)throw Error('Insufficient guarded domain time after transfer');
+        reacquisition={plan,selected,approved};
+        choice={cohortId:plan.id,backfill:{...plan.backfill,artifactOrigin:'reacquired-exact-publisher',reacquisitionIntentId:intent.id,reacquisitionIntentDigest:stableHash(intent),reacquisitionVerifiedId:acquisitionId,reacquisitionVerifiedDigest:stableHash(store.get(acquisitionId))},manifest:{budget:plan.budget},artifactSha:plan.artifactSha,baselineKey:plan.baselineKey,candidate:selected,entry:newOwned,known:0,expected:p.domainTier==='professional'?24:27,expires:plan.expiresAt,launchConfig:plan.launchConfig,budgetMs};
+        base.domainReacquisition={status:'artifact-verified',artifactId:'sha256:'+plan.artifactSha,acquisitionId,transferredBytes:transferred,measured:false};
+       }
+      }catch(e){
+       if(!transferred&&Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;transferred=e.downloadedBytes;}
+       if(plan&&entry){
+        const current=s.domainReacquisitions?.[plan.id]??entry;
+        s.domainReacquisitions[plan.id]=unresolvedReacquisition(current,String(e.message).slice(0,200),now());save();
+       }
+       if(entry)failed=true;
+       base.domainReacquisition={status:entry?'unresolved':'deferred',reason:String(e.message).slice(0,200),transferredBytes:transferred,measured:false};choice=null;reacquisition=null;
+      }finally{releaseTransfer?.();}
+     }
+    return {choice,reacquisition};
+   };
+
    const retentionReports=new Map();
    const cleanTerminalOwned=async()=>{
     if(study&&p.retention==='keep-best')return false;
@@ -590,9 +672,37 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     }finally{releaseSchedule();}
     return removed;
    };
+   // Offer one exclusive historical opportunity every third opted-in natural
+   // cycle. Selection is not authorization: the retained/transfer planner
+   // independently verifies current fit, archive, source, disk, time and locks.
+   // If no exact admissible plan exists, run ordinary work as usual.
+   if(!manual&&!study&&p.domainStudy&&p.domainResume&&p.domainBackfill&&!deadline.aborted){
+    const cadence=nextHistoricalCadence({state:s,store,now:now()});
+    if(cadence.allowed){
+     const row=envelope('plan',cadence.payload);store.add(row);s.historicalDomainCadence=cadencePointer(row);save();
+     let decision='ordinary-slot',reason='periodic-ordinary-opportunity';
+     if(cadence.payload.historicalSlot){
+      cadencePreselected=true;
+      try{
+       reconcileCoverage();
+       if(coverageAvailable()){
+        const choice=await chooseRetainedCoverage();
+        if(choice&&choice.budgetMs>=45000&&!deadline.aborted){preselected={choice,reacquisition:null};historicalSlotUsed=true;decision='historical-retained-slot';reason='exact-retained-coverage-admitted';}
+        else if(p.domainBackfillReacquire&&!deadline.aborted){
+         const prepared=await prepareHistoricalReacquisition();
+         if(prepared.choice||domainReacqDispatched){preselected=prepared;historicalSlotUsed=true;decision=prepared.choice?'historical-reacquisition-slot':'historical-unresolved-slot';reason=base.domainReacquisition?.reason??base.domainReacquisition?.status??'historical-transfer-intent';}
+         else{decision='ordinary-fallback';reason=base.domainReacquisition?.reason??'no-exact-historical-plan';}
+        }else{decision='ordinary-fallback';reason='no-exact-retained-plan';}
+       }else{decision='ordinary-fallback';reason='coverage-cleanup-or-time-budget-unavailable';}
+      }catch(e){if(domainReacqDispatched){historicalSlotUsed=true;decision='historical-unresolved-slot';}else decision='ordinary-fallback';reason=String(e.message).slice(0,200);}
+     }
+     const resultId=add(store,'plan',{kind:'historical-domain-cadence-result-v1',cadenceId:row.id,ordinal:cadence.payload.ordinal,historicalSlot:cadence.payload.historicalSlot,decision,reason,artifactId:preselected?.choice?'sha256:'+preselected.choice.artifactSha:null,cohortOrPlanId:preselected?.choice?.cohortId??null,measured:false,runtimeStarted:false});
+     base.historicalDomainCadence={ordinal:cadence.payload.ordinal,historicalSlot:cadence.payload.historicalSlot,decision,reason,archiveId:row.id,decisionId:resultId,artifactId:preselected?.choice?'sha256:'+preselected.choice.artifactSha:null};
+    }else{base.historicalDomainCadence={decision:'ordinary-fallback',reason:cadence.reason};cadencePreselected=true;}
+   }
    // A terminal failure's ordinary cooldown may have expired between cycles.
    // Reclaim eligible owned weights before evaluating the next disk-fit queue.
-   if(await cleanTerminalOwned()){
+   if(!historicalSlotUsed&&await cleanTerminalOwned()){
     previewed=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force});
     base.catalogId=previewed.catalogId;base.suppressedManagedAliases=previewed.suppressedManagedAliases;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;base.adaptiveHostContention=previewed.adaptiveRisk;pendingTransfers=pendingAcquisitions(previewed.candidates);
     // Local catalog entries were captured before the deletion. Do not
@@ -709,7 +819,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     }finally{releaseSchedule();}
     return removed>0;
    };
-   if(await reclaimOwnedCache()){
+   if(!historicalSlotUsed&&await reclaimOwnedCache()){
     previewed=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force});
     base.acquisition=previewed.acquisition;base.cachePressure=previewed.cachePressure;pendingTransfers=pendingAcquisitions(previewed.candidates);
     const deletedPaths=new Set(Object.values(s.owned).filter(x=>x.deletedAt).map(x=>x.file));
@@ -717,7 +827,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
     if(base.cacheReclaimTarget&&(!Number.isSafeInteger(previewed.acquisition.freeBytes)||previewed.acquisition.freeBytes<base.cacheReclaimTarget.goalBytes))for(const c of candidates)if('sha256:'+c.sha256===base.cacheReclaimTarget.artifactId){c.eligible=false;c.reason='Cache reclaim did not verify sufficient conservative disk headroom';}
    }
-   let selected=candidates.filter(c=>c.eligible&&(manual||!c.selection?.backoffActive||research));
+   let selected=historicalSlotUsed?[]:candidates.filter(c=>c.eligible&&(manual||!c.selection?.backoffActive||research));
    // Never ask the adviser to choose ineligible, previously completed or backed-off
    // artifacts. It only reorders already admitted objects and cannot alter config.
    if(p.aiResearch&&!study&&!manual&&selected.length&& !deadline.aborted){
@@ -775,14 +885,11 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    }
    if(!manual)selected=rankResourceRotation(preserveHostLoadOrder(selected));
    base.resourceRotation=candidates.filter(c=>c.resourceRotation).map(c=>({id:c.id,model:c.model,...c.resourceRotation,retryAt:new Date(c.resourceRotation.cooldownUntil).toISOString()}));
-   if(!selected.length){base.reason=manual?candidates[0]?.reason:pendingTransfers.size?'Waiting for an incomplete download: current backoff or guarded disk reserve blocks new work':'No new compatible candidates';}
+   if(!selected.length){base.reason=historicalSlotUsed?'Exclusive historical domain-only cadence opportunity':manual?candidates[0]?.reason:pendingTransfers.size?'Waiting for an incomplete download: current backoff or guarded disk reserve blocks new work':'No new compatible candidates';}
    const needsSandbox=selected.length&&p.benchmarkMode==='agent';
    const image=needsSandbox?await (deps.sandboxChoice??sandboxChoice)(p):null;
    if(needsSandbox&&!image)throw Error('No approved local Python sandbox image found. Install rootless Podman/cgroup v2 and preload a trusted Python image; no images are pulled automatically.');
    if(needsSandbox)await (deps.verifySandbox??(async image=>new PodmanSandbox({image}).verify()))(image);
-   const managed=path.join(home,'managed-models');
-   await fsp.mkdir(managed,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e});
-   if((await fsp.lstat(managed)).isSymbolicLink())throw Error('Managed artifact directory cannot be a symlink');
    for(const c of selected){
     if(deadline.aborted||dispatched>=p.maxCandidates)break;
     if(c.domainReacquisitionOnly||c.domainReacquisitionBlocked||domainReacqBlocked(c.sha256))continue;
@@ -902,78 +1009,14 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     }
     base.results.push(result);
    }
-   // Optional local reuse runs after ordinary admission. Never acquire for coverage
-   // or extend retention. An exact cohort is reverified after guarded model load.
+   // Historical slot reserves the sole domain opportunity before ordinary
+   // admission; normal cycles retain existing post-ordinary reuse behavior.
+   if(preselected?.reacquisition&&deadline.aborted){const id=preselected.reacquisition.plan.id;s.domainReacquisitions[id]=unresolvedReacquisition(s.domainReacquisitions[id],'Cancelled before guarded domain reservation',now());save();base.domainReacquisition={status:'unresolved',reason:'Cancelled before guarded domain reservation',measured:null};failed=true;preselected=null;}
    if(!manual&&!study&&p.domainStudy&&p.domainResume&&!deadline.aborted){
-    // Reconcile interrupted reservations before choosing any new cohort.
-    for(const [cohort,r] of Object.entries(s.coverageReuse??{}))if(r.pending){
-     const previous=store.findLatestScheduledAutomation(r.pending);
-     settleCoverageReuse(s,cohort,{now:now(),lifecycle:previous,store,executed:previous?1:undefined});save();
-    }
-    const remaining=Math.max(0,p.maxRunMinutes*60000-(now()-started));
-    const retained=sha=>p.retention==='keep-all'||(p.retention==='keep-best'&&bestCurrent()?.sha256===sha)?true:
-     protectsArtifact(queue,sha)&&queue.active?.stage!=='blocked-cleanup'&&!queue.active?.pending&&queue.active.expiresAt>now()?queue.active.expiresAt:false;
-    if(remaining>=45000&&!Object.values(s.coverageReuse??{}).some(r=>r.status==='unknown-cleanup')&&Object.keys(s.coverageReuse??{}).length<1000){
-     const sourceProof=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});
-     const reuseArgs={settings:p,state:s,store,candidates:previewed.candidates.filter(c=>!c.domainReacquisitionBlocked&&!c.domainReacquisitionOnly),scope:previewed.scope,hardware:previewed.hardware,runtime:previewed.runtime,sourceProof,configurations:configFor,retained,verifyOwned:(c,entry)=>exactOwnedArtifact(c.variant,entry,managed),now:now(),remainingMs:remaining};
-     let choice=await selectCoverageReuse(reuseArgs)??await selectDomainBackfill(reuseArgs),reacquisition=null;
-     if(!choice&&p.domainBackfillReacquire&&process.platform!=='linux')base.domainReacquisition={status:'deferred',reason:'Independent guarded domain reacquisition currently requires Linux',measured:false};
-     if(!choice&&p.domainBackfillReacquire&&process.platform==='linux'&&!deadline.aborted){
-      let releaseTransfer=null,plan=null,entry=null,transferred=0;
-      try{
-       // Both process-private automation and independent scheduler locks are
-       // held throughout the fresh plan, intent, transfer, and ownership commit.
-       releaseTransfer=acquireLock(path.join(home,'schedule'));
-       const live=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now});
-       if(live.scope!==previewed.scope||live.runtime!==previewed.runtime)throw Error('Current hardware/runtime scope changed before domain acquisition');
-       const currentSource=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});
-       const planResult=await planDomainReacquisition({settings:p,state:{...s,best:bestCurrent()},store,candidates:live.candidates,scope:live.scope,hardware:live.hardware,runtime:live.runtime,sourceProof:currentSource,configurations:c=>c.configurations??[{id:'baseline',launchConfig:baseLaunchConfig(live.runtime,p),eligible:c.fit?.allowed===true,fit:c.fit}],managed,freeBytes:await managedFreeBytes(home,deps),pending:pendingAcquisitions(live.candidates),remainingTransferBytes:Math.max(0,Math.floor(p.maxDownloadGiB*GIB-downloaded)),remainingMs:Math.max(0,p.maxRunMinutes*60000-(now()-started)),remainingCandidates:p.maxCandidates-Math.max(acquisitions,dispatched),now:now()});
-       base.domainReacquisition={status:planResult.status,reason:planResult.reason,measured:false};
-       if(planResult.plan){
-        plan=planResult.plan;
-        const selected=live.candidates.find(c=>c.sha256===plan.artifactSha&&c.variant.revision===plan.descriptor.revision);
-        if(!selected)throw Error('Historical candidate changed');
-        const approved=image??await (deps.sandboxChoice??sandboxChoice)(p);
-        if(!approved)throw Error('No approved sandbox for historical domain work');
-        await (deps.verifySandbox??(async image=>new PodmanSandbox({image}).verify()))(approved);
-        // Archive first: orphan intents block future ordinary/coverage acquisition.
-        const prepared=prepareReacquisitionIntent({plan,state:s,store,now:now()}),intent=envelope('plan',prepared.payload);store.add(intent);domainReacqDispatched=true;
-        entry={...prepared.entry,intentId:intent.id};s.domainReacquisitions??={};s.domainReacquisitions[plan.id]=entry;save();
-        const contract=reacquisitionTransferContract({plan,entry,intent,now:now()});
-        entry=contract.entry;s.domainReacquisitions[plan.id]=entry;save();
-        // Re-prove absence and live free space immediately before transfer. A
-        // sandbox verification or intent write may have consumed time/space.
-        const absence=await proveDomainArtifactAbsent({managed,owned:s.owned[plan.artifactSha],descriptor:plan.descriptor,maxDownloadBytes:contract.download.maxDownloadBytes,maxTransferBytes:contract.download.maxTransferBytes,minDiskBytes:plan.diskReserveBytes});
-        if(absence.status!=='verified-absent'||!canonicalPathEqual(absence.output,plan.expectedOutput)||absence.freeBytes<plan.transferBytes+plan.diskReserveBytes||deadline.aborted||plan.expiresAt-now()<plan.transferAllowanceMs+plan.requiredDomainMs)throw Error('Current transfer absence, disk or deadline changed');
-        acquisitions++;
-        const d=await (deps.download??downloadHfGguf)({...contract.download,destinationRoot:managed,signal:deadline});
-        transferred=d.downloadedBytes??0;downloaded+=transferred;
-        // No reuse or resume; prove new exact canonical single-link ownership.
-        const fileProof=await verifyNewDomainArtifact({managed,plan,download:d,signal:deadline}),file=fileProof.path,fp={sha256:fileProof.sha256,...metadataIdentity(fileProof)};
-        entry=validateReacquisitionTransfer({plan,entry,download:d,fileProof,now:now()});
-        // Preserve old owned descriptor in immutable acquisition archive before replacing it.
-        const old=s.owned[plan.artifactSha];
-        if(stableHash(old)!==plan.priorOwnedDigest)throw Error('Prior ownership changed during reacquisition');
-        const newOwned={file,...fp,createdAt:nowISO(now),sourceVariant:selected.variant,cacheEvictionEligible:p.ownedCachePolicy==='evict-reacquirable',domainReacquisitionId:plan.id};
-        const acquisitionId=add(store,'plan',{kind:'domain-reacquisition-verified',artifactId:'sha256:'+plan.artifactSha,intentId:intent.id,planId:plan.id,priorOwnedDigest:plan.priorOwnedDigest,previousDeletionAt:old.deletedAt,priorRetentionDecisionId:old.retentionDecisionId??null,priorCacheEviction:old.cacheEviction??null,bytes:fp.size,publisherShaVerified:true,measured:false,runtimeStarted:false});
-        s.owned[plan.artifactSha]=newOwned;s.domainReacquisitions[plan.id]={...entry,acquisitionId,retention:plan.retention};save();
-        if(plan.retention!=='retain-under-current-policy')await verifyCacheEvictionArtifact(selected.variant,newOwned,managed,{signal:deadline});
-        const budgetMs=Math.min(plan.domainBudgetMs,plan.expiresAt-now(),Math.max(0,p.maxRunMinutes*60000-(now()-started)));
-        if(budgetMs<plan.requiredDomainMs)throw Error('Insufficient guarded domain time after transfer');
-        reacquisition={plan,selected,approved};
-        choice={cohortId:plan.id,backfill:{...plan.backfill,artifactOrigin:'reacquired-exact-publisher',reacquisitionIntentId:intent.id,reacquisitionIntentDigest:stableHash(intent),reacquisitionVerifiedId:acquisitionId,reacquisitionVerifiedDigest:stableHash(store.get(acquisitionId))},manifest:{budget:plan.budget},artifactSha:plan.artifactSha,baselineKey:plan.baselineKey,candidate:selected,entry:newOwned,known:0,expected:p.domainTier==='professional'?24:27,expires:plan.expiresAt,launchConfig:plan.launchConfig,budgetMs};
-        base.domainReacquisition={status:'artifact-verified',artifactId:'sha256:'+plan.artifactSha,acquisitionId,transferredBytes:transferred,measured:false};
-       }
-      }catch(e){
-       if(!transferred&&Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;transferred=e.downloadedBytes;}
-       if(plan&&entry){
-        const current=s.domainReacquisitions?.[plan.id]??entry;
-        s.domainReacquisitions[plan.id]=unresolvedReacquisition(current,String(e.message).slice(0,200),now());save();
-       }
-       if(entry)failed=true;
-       base.domainReacquisition={status:entry?'unresolved':'deferred',reason:String(e.message).slice(0,200),transferredBytes:transferred,measured:false};choice=null;reacquisition=null;
-      }finally{releaseTransfer?.();}
-     }
+    reconcileCoverage();
+    if(preselected?.choice||!historicalSlotUsed&&coverageAvailable()){
+     let choice=preselected?.choice??await chooseRetainedCoverage(),reacquisition=preselected?.reacquisition??null;
+     if(!choice&&!historicalSlotUsed&&!cadencePreselected){const prepared=await prepareHistoricalReacquisition(image);choice=prepared.choice;reacquisition=prepared.reacquisition;}
      if(reacquisition&&(!choice||choice.budgetMs<45000||deadline.aborted)){
       const id=reacquisition.plan.id;s.domainReacquisitions[id]=unresolvedReacquisition(s.domainReacquisitions[id],'Cancelled before guarded domain reservation',now());save();
       failed=true;base.domainReacquisition={status:'unresolved',reason:'Cancelled before guarded domain reservation',measured:null};choice=null;reacquisition=null;
@@ -1028,7 +1071,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    }
    // Separate one-shot retained-only practical follow-up; never modify ordinary
    // attempts, rank, retention, acquisition or cache state.
-   if(!manual&&!study&&p.practicalFollowup&&!deadline.aborted&&!domainReacqDispatched){
+   if(!manual&&!study&&p.practicalFollowup&&!deadline.aborted&&!domainReacqDispatched&&!historicalSlotUsed){
     const remaining=Math.max(0,p.maxRunMinutes*60000-(now()-started)),budget=Math.min(remaining,p.maxJobMinutes?p.maxJobMinutes*60000:Infinity);
     const retained=sha=>p.retention==='keep-all'||p.retention==='keep-best'&&bestCurrent()?.sha256===sha;
     if(budget>=120000){
@@ -1053,7 +1096,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      }
     }
    }
-   if(staged&&queue.active&&!queue.active.pending&&!deadline.aborted&&!domainReacqDispatched&&!domainReacqBlocked(queue.active.sha256)){
+   if(staged&&queue.active&&!queue.active.pending&&!deadline.aborted&&!domainReacqDispatched&&!historicalSlotUsed&&!domainReacqBlocked(queue.active.sha256)){
     const a=queue.active,remaining=Math.max(0,p.maxRunMinutes*60000-(now()-started));
     const budget=Math.min(remaining,p.stagedStudyMinutes*60000,p.maxJobMinutes?p.maxJobMinutes*60000:Infinity);
     if(budget>=60000){

@@ -889,7 +889,7 @@ test('verified no-child prelaunch deferral rotates retained artifact behind a ne
  const last=await runAutomation({home,store,deps,now,force:true});assert.equal(last.status,'completed',why(last));assert.deepEqual(calls,['a','b','a']);assert.equal(transfers,2);assert.equal(counters().executions,2);
 }));
 
-async function historicalReacquisitionFixture({interrupt=false,cleanup=false,guardFail=false}={}){return exchange(async(home,store)=>{
+async function historicalReacquisitionFixture({interrupt=false,cleanup=false,guardFail=false,starvation=false,ineligible=false,cancel=false}={}){return exchange(async(home,store)=>{
  const {coverageManifest,runCoverageBatch,hardwareProfile}=await import('../../src/enhanced/coverage-resume.js'),{finalizeCoverageBatch}=await import('../../src/enhanced/coverage-finalization.js'),{loadDomainBackfillReservation,verifyDomainBackfillLink}=await import('../../src/enhanced/domain-backfill.js'),{stableHash}=await import('../../src/enhanced/store.js');
  const X='a'.repeat(64),rev='a'.repeat(40),runtime='llama.cpp-cpu',hardware={...hw,source:'detected',release:'fixture',cpu:{...hw.cpu,logicalCores:4},memory:{...hw.memory,unified:false}};
  const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:X,gitBlob:rev}],sourceProof={protocol:'verified-git-closure-v1',commit:rev,files,closureDigest:stableHash(files)};
@@ -898,12 +898,12 @@ async function historicalReacquisitionFixture({interrupt=false,cleanup=false,gua
  const fields=[['general.architecture','llama'],['llama.block_count',4],['llama.embedding_length',256],['llama.attention.head_count',4],['llama.attention.head_count_kv',2],['llama.attention.key_length',64],['llama.attention.value_length',64],['llama.context_length',8192],['llama.vocab_size',256]];
  const bytes=cleanup?Buffer.concat([Buffer.from('GGUF'),u32(3),u64(1),u64(fields.length),...fields.flatMap(([k,v])=>[str(k),u32(typeof v==='string'?8:4),typeof v==='string'?str(v):u32(v)]),Buffer.alloc(1024)]):buffers.a;
  const variant=model('a',bytes);if(cleanup)variant.shape={...variant.shape,vocabSize:256,metadataComplete:true,metadataSource:'gguf-header'};
- let ordinary=0,domain=0,transfers=0,output;
+ let ordinary=0,domain=0,transfers=0,output,variants=[variant];const cancellation=new AbortController();
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',ownedCachePolicy:cleanup?'evict-reacquirable':'retain',maxCandidates:1}});
- const deps={detect:async()=>hardware,discover:async()=>({variants:[variant],errors:[],incomplete:false}),verifyRunnerSource:async()=>sourceProof,sandboxChoice:async()=>'fixture-image',verifySandbox:async()=>sandbox,
+ const deps={detect:async()=>hardware,discover:async()=>({variants,errors:[],incomplete:false}),verifyRunnerSource:async()=>sourceProof,sandboxChoice:async()=>'fixture-image',verifySandbox:async()=>sandbox,
   download:async options=>{
-   transfers++;if(transfers===2&&interrupt)throw Error('fixture interrupted download');
-   const d=await downloadHfGguf({...options,fetchImpl:async()=>new Response(bytes,{headers:{'content-length':String(bytes.length)}})});output=d.output;
+   transfers++;if(transfers===2&&(interrupt||cancel)){if(cancel)cancellation.abort();throw Error('fixture interrupted download');}
+   const body=options.filename==='b.gguf'?buffers.b:bytes;const d=await downloadHfGguf({...options,fetchImpl:async()=>new Response(body,{headers:{'content-length':String(body.length)}})});output=d.output;
    return d;
   },execute:async({config})=>{
    const c=config.candidates[0],artifactId='sha256:'+c.sha256,scheduleRunId='fixture-'+(ordinary+domain+1),reportIds=[],adapter={kind:runtime,model:c.modelName};
@@ -911,6 +911,7 @@ async function historicalReacquisitionFixture({interrupt=false,cleanup=false,gua
    const budget={context:4096,maxTokens:768,timeoutMs:30000,requestTimeoutMs:30000};
    if(!config.coverageOnly){ordinary++;
     reportIds.push(record('agent',{kind:'run',level:'quick',requestedCases:4,completedCases:4,summary:{measured:4,attempted:4,strictSuccessRate:1,correctTasksPerMinute:10,infrastructureFailures:0,disabled:0,cancelled:0,timeouts:0},profileConfig:{runtimeKind:runtime,launchConfig:{...c.backend.config,contextTokens:4096},budget}}));
+    if(c.id==='b')reportIds.push(record('agent',{kind:'run',level:'domain-scorecard-v1',requestedCases:9,completedCases:9,summary:{measured:9,attempted:9}}));
    }else{domain++;assert.equal(config.domainBackfill,true);assert.equal(transfers,2);assert.equal(fs.existsSync(output),true);
     const link=await loadDomainBackfillReservation({home,identity:config.automationIdentity,candidate:c,store,hardware,now:Date.now()});
     const identity=coverageManifest({protocol:'domain-scorecard-v1',artifactSha256:c.sha256,revision:c.revision,instance:X,engine:{executable:X,version:'fixture-v1',libraries:[]},hardware:hardwareProfile(hardware,runtime),launchConfig:c.backend.config,actualConfig:{...c.backend.config,contextTokens:4096},args:['-m','fixture'],sandbox,budget,adapter,runnerHashes:Object.fromEntries(['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js'].map(k=>[k,X])),residency:'cpu',runnerSourceProof:sourceProof});
@@ -919,7 +920,7 @@ async function historicalReacquisitionFixture({interrupt=false,cleanup=false,gua
     const batch=await runCoverageBatch({identity,store,adapter,sandbox,batchCap:9,maxStudyMs:300000,record,suite:async({cases})=>({results:cases.map(item=>({id:item.id,version:item.version,category:item.category,mode:item.mode,seed:item.seed,budget:identity.manifest.budget,model:adapter.model,adapter:adapter.kind,framework:'reference',frameworkVersion:null,fixtureHash:hash(Buffer.from(JSON.stringify(item.fixture))),isolation:item.mode==='agent'?sandbox:null,status:'completed',strictSuccess:true,elapsedSeconds:2}))})});
     reportIds.push(record('plan',{...batch,domainBackfill:link}));
    }
-   const lifecycleId=record('plan',{kind:'scheduled-result',completed:true,failure:null,reportIds,engineEvidence:{version:'fixture-v1'},memorySafety:guard});
+   const lifecycleId=record('plan',{kind:'scheduled-result',completed:true,failure:null,reportIds,engineEvidence:{version:'fixture-v1'},memorySafety:ineligible&&ordinary===1&&!config.coverageOnly?{...guard,sampleTimeoutMs:null}:guard});
    if(config.coverageOnly){const finalized=await finalizeCoverageBatch({store,batchId:reportIds[0],lifecycleId,verifySource:async()=>sourceProof});assert(finalized);record('plan',finalized);}
    return {executed:1,results:[{status:'completed',resultId:lifecycleId}]};
  }};
@@ -927,11 +928,23 @@ async function historicalReacquisitionFixture({interrupt=false,cleanup=false,gua
  const old=JSON.parse(fs.readFileSync(join(home,'automation-state.json'),'utf8')),oldAttempts=stableHash(old.attempts);
  assert.equal(old.owned[hash(bytes)].deletedAt!==undefined,true);
  configureAutomation({home,updates:{retention:cleanup?'delete-after-test':'keep-all',domainStudy:true,domainStudyPolicy:'all-completed',domainResume:true,domainBackfill:true,domainBackfillReacquire:true,domainCases:9,domainMinutes:15}});
- const second=await runAutomation({home,store,deps,force:true});
+ if(starvation||ineligible||cancel)variants=[variant,model('b',buffers.b)];
+ const second=await runAutomation({home,store,deps,force:true,...(cancel?{signal:cancellation.signal}:{})});
  const state=JSON.parse(fs.readFileSync(join(home,'automation-state.json'),'utf8'));
+ if(ineligible){assert.equal(second.historicalDomainCadence.decision,'ordinary-fallback');assert.equal(second.results[0].id,'b');assert.equal(transfers,2);assert.equal(ordinary,2);assert.equal(domain,0);assert.equal(Object.keys(state.domainReacquisitions??{}).length,0);return;}
  assert.equal(stableHash(state.attempts),oldAttempts);assert.equal(transfers,2,JSON.stringify(second.domainReacquisition));assert.equal(ordinary,1);
- if(interrupt||guardFail){assert.equal(second.domainReacquisition.status,'unresolved');assert.equal(domain,guardFail?1:0);if(guardFail)assert.equal(fs.existsSync(output),true);assert.equal(Object.values(state.domainReacquisitions)[0].phase,'unresolved');}
+ if(interrupt||guardFail||cancel){assert.equal(second.domainReacquisition.status,'unresolved');assert.equal(domain,guardFail?1:0);if(guardFail)assert.equal(fs.existsSync(output),true);assert.equal(Object.values(state.domainReacquisitions)[0].phase,'unresolved');}
  else{assert.equal(second.domainReacquisition.status,'completed-domain-only',JSON.stringify(second.domainReacquisition));assert.equal(second.domainReacquisition.domainMeasured,9);assert.equal(domain,1);assert.equal(Object.values(state.domainReacquisitions)[0].phase,'completed');if(cleanup){assert.equal(fs.existsSync(output),false);assert.equal(second.domainReacquisition.retained,false);assert.equal(store.list({kind:'plan',payloadKind:'domain-reacquisition-retention-completed'}).length,1);}else assert.equal(fs.existsSync(output),true);}
+ if(starvation||cancel){
+  assert.equal(second.historicalDomainCadence.ordinal,1);assert.equal(second.historicalDomainCadence.historicalSlot,true);
+  assert.equal(second.historicalDomainCadence.decision,interrupt||cancel?'historical-unresolved-slot':'historical-reacquisition-slot');
+  assert.equal(second.results.length,0);assert.equal(state.attempts[Object.keys(state.attempts)[0]].status,'completed');
+  if(!interrupt&&!cancel){
+   const cadenceCount=store.list({kind:'plan',payloadKind:'historical-domain-cadence-v1'}).length;
+   await runAutomation({home,store,deps,force:true,modelId:'a'});assert.equal(store.list({kind:'plan',payloadKind:'historical-domain-cadence-v1'}).length,cadenceCount);
+   const third=await runAutomation({home,store,deps,force:true});assert.equal(third.historicalDomainCadence.ordinal,2);assert.equal(third.historicalDomainCadence.decision,'ordinary-slot');assert.equal(third.results[0].id,'b');assert.equal(ordinary,2);assert.equal(domain,1);assert.equal(transfers,3);}
+  return;
+ }
  // Even after toggling off, unresolved intent blocks ordinary path and never repeats.
  configureAutomation({home,updates:{domainBackfillReacquire:false}});
  await runAutomation({home,store,deps,force:true});assert.equal(transfers,2);assert.equal(ordinary,1);assert.equal(domain,interrupt?0:1);
@@ -960,3 +973,7 @@ test('fingerprinted local alias with unknown advertised SHA cannot bypass unreso
  assert.equal(counters().executions,0);assert.equal(counters().downloads,0);
  assert.equal(Object.keys(JSON.parse(fs.readFileSync(join(home,'automation-state.json'),'utf8')).attempts).length,0);assert.deepEqual(fs.readFileSync(local),buffers.a);
 }));
+
+test('maxCandidates=1 fair historical slot prevents ordinary discovery starvation and next cycle returns to ordinary', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({starvation:true}));
+test('historical slot with no independently eligible old guard falls back to ordinary candidate', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({ineligible:true}));
+test('cancelled historical transfer intent consumes reserved slot; no second ordinary candidate or duplicate acquisition', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({cancel:true}));
