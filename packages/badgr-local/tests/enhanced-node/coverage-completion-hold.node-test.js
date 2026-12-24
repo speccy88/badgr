@@ -20,6 +20,7 @@ test('one bounded exact hold is retention protection only; zero-quality allowed 
  assert.equal(completionReleaseReason(h,s,{...args,protocol:'professional-work-v1'}),'domain-policy-changed');
  s.coverageReuse[cohortId]={artifactSha:sha,pending:'job'};assert.equal(completionReleaseReason(h,s,{...args,now:h.expires+1}),null);
  s.coverageReuse[cohortId]={artifactSha:sha,status:'unknown-cleanup',terminal:true};assert.equal(completionReleaseReason(h,s,{...args,now:h.expires+1}),null);
+ s.coverageReuse[cohortId]={artifactSha:sha,status:'unknown-terminal',terminal:true};assert.equal(completionReleaseReason(h,s,args),null);
  s.coverageReuse[cohortId]={artifactSha:sha,status:'unmatched',terminal:true};assert.equal(completionReleaseReason(h,s,args),'cohort-unmatched');
  const release=releaseFor();releaseCompletionHold(s,row,release);assert(validatedReleasedCompletion(s,fake([row,release]),row.payload.key));assert(!heldCoverageArtifact(s,sha));assert(!completionKeyUnused(s,sha,scope));
 });
@@ -32,6 +33,7 @@ test('archive-first orphan recovered only once; invalid, duplicate or ambiguous 
  const release=releaseFor('cohort-completed');
  const clean=state(),history=inspectCompletionOrphan(clean,fake([row,release]));assert.equal(history.status,'recoverable');restoreClosedCompletion(clean,history.closed);assert(!completionKeyUnused(clean,sha,scope));assert.equal(clean.coverageCompletion.active,null);
  assert.equal(inspectCompletionOrphan(state(),fake([row,{...release,payload:{...release.payload,holdDigest:'bad'}}])).status,'ambiguous');
+ assert.equal(inspectCompletionOrphan(state(),fake([row,{...release,payload:{...release.payload,reason:'invented-release'}}])).status,'ambiguous');
 });
 
 test('forged used entry cannot hide open hold or authorize released cleanup; exact release orphan recovery',()=>{

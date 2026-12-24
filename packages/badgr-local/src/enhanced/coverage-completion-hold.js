@@ -2,6 +2,7 @@
 // cohort. Never grants runtime/acquisition authority or changes measured data.
 import {stableHash} from './store.js';
 const HEX=/^[a-f0-9]{64}$/,MAX_HOLDS=1000;
+const RELEASE_REASONS=new Set(['cohort-completed','cohort-unmatched','cohort-unfinalized','cohort-expired-or-capped','domain-completion-disabled','execution-scope-changed','domain-policy-changed','runner-source-changed','completion-expired']);
 export const completionEnabled=p=>p.domainStudy===true&&p.domainResume===true&&p.benchmarkMode==='agent'&&p.ssdMode==='off'&&p.retention!=='keep-all';
 const keyFor=(sha,scope)=>stableHash({kind:'coverage-completion-hold-v1',sha,scope});
 export const completionKeyUnused=(state,sha,scope)=>Object.keys(state.coverageCompletion?.used??{}).length<MAX_HOLDS&&!state.coverageCompletion?.used?.[keyFor(sha,scope)];
@@ -20,7 +21,7 @@ function usedMatches(entry,row){
 }
 function validRelease(release,open){
  const r=release?.payload,p=open?.payload;
- return validOpen(open)&&release?.kind==='plan'&&r?.kind==='coverage-completion-release-v1'&&r.schema===1&&r.holdId===open.id&&r.holdDigest===stableHash(open)&&r.cohortId===p.cohortId&&r.artifactId==='sha256:'+p.artifactSha&&typeof r.reason==='string'&&r.reason.length>0&&r.reason.length<=128&&Number.isFinite(r.releasedAt)&&r.releasedAt>=p.openedAt&&r.measured===false&&r.runtimeStarted===false;
+ return validOpen(open)&&release?.kind==='plan'&&r?.kind==='coverage-completion-release-v1'&&r.schema===1&&r.holdId===open.id&&r.holdDigest===stableHash(open)&&r.cohortId===p.cohortId&&r.artifactId==='sha256:'+p.artifactSha&&RELEASE_REASONS.has(r.reason)&&Number.isFinite(r.releasedAt)&&r.releasedAt>=p.openedAt&&r.measured===false&&r.runtimeStarted===false;
 }
 export const coverageCompletionCleanupRisk=(state,h)=>Object.values(state.coverageReuse??{}).some(r=>(r.artifactSha===h.artifactSha||r===state.coverageReuse?.[h.cohortId])&&(r.pending||r.status==='unknown-cleanup'));
 function usedOpen(row){
@@ -40,7 +41,7 @@ export function activateCompletionHold(state,row){
 export function validatedCompletionHold(state,store){
  const h=state.coverageCompletion?.active;if(!h)return null;
  try{const row=store.get(h.archiveId),{archiveId,archiveDigest,...payload}=h,used=state.coverageCompletion.used?.[h.key];
-  return validOpen(row)&&stableHash(row)===archiveDigest&&stableHash(row.payload)===stableHash(payload)&&h.key===keyFor(h.artifactSha,h.scope)&&used?.status==='active'&&usedMatches(used,row)?h:null;
+  return validOpen(row)&&stableHash(row)===archiveDigest&&stableHash(row.payload)===stableHash(payload)&&h.key===keyFor(h.artifactSha,h.scope)&&used?.status==='active'&&usedMatches(used,row)&&stableHash(used)===stableHash(usedOpen(row))?h:null;
  }catch{return null}
 }
 export function validatedReleasedCompletion(state,store,key){
@@ -52,7 +53,7 @@ export function validatedReleasedCompletion(state,store,key){
 export function completionReleaseReason(h,state,{enabled,scope,sourceDigest,now,protocol,studyPolicy}){
  if(!h||coverageCompletionCleanupRisk(state,h))return null;
  const ledger=state.coverageReuse?.[h.cohortId];
- if(ledger?.terminal)return 'cohort-'+ledger.status;
+ if(ledger?.terminal)return RELEASE_REASONS.has('cohort-'+ledger.status)?'cohort-'+ledger.status:null;
  if(!enabled)return 'domain-completion-disabled';
  if(scope!==h.scope)return 'execution-scope-changed';
  if(protocol&&protocol!==h.fixtureProtocol||studyPolicy&&studyPolicy!==h.studyPolicy)return 'domain-policy-changed';
@@ -61,7 +62,8 @@ export function completionReleaseReason(h,state,{enabled,scope,sourceDigest,now,
  return null;
 }
 export function releaseCompletionHold(state,open,release){
- const q=state.coverageCompletion,h=q?.active;if(!h||coverageCompletionCleanupRisk(state,h)||!validOpen(open)||h.archiveId!==open.id||h.archiveDigest!==stableHash(open)||!usedMatches(q.used[h.key],open)||!validRelease(release,open))throw Error('Exact completion release unavailable');
+ const q=state.coverageCompletion,h=q?.active;if(!h||coverageCompletionCleanupRisk(state,h)||!validOpen(open)||h.archiveId!==open.id||h.archiveDigest!==stableHash(open)||h.key!==open.payload.key||!usedMatches(q.used[h.key],open)||stableHash(q.used[h.key])!==stableHash(usedOpen(open))||!validRelease(release,open))throw Error('Exact completion release unavailable');
+ const {archiveId,archiveDigest,...payload}=h;if(stableHash(payload)!==stableHash(open.payload))throw Error('Exact completion release unavailable');
  q.used[h.key]=usedClosed(open,release);q.active=null;
 }
 
