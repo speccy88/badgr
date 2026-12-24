@@ -157,3 +157,42 @@ retain any surviving bytes and block all subsequent benchmark/acquisition/evicti
 Do not manually edit the ledger, retry unlink, infer a deletion or recreate
 missing bytes. An explicit separate reconciliation is required. Reassess real
 disk capacity before reviewing another copy.
+
+### Separately authorized failed ordinary cohort retirement
+
+This is not the historical-domain quarantine operator, not normal retention,
+and not an automatic cache-pressure override. It is deliberately limited to
+one independently acquired, immutable, regular Linux cache artifact with an
+exact, fully exhausted balanced native CUDA configuration roster. Each native
+configuration must have an independently linked failed lifecycle with confirmed
+owned-child cleanup. Pending retries, partial transfers, unknown or incomplete
+cleanup, active/staged/held/best work, other configurations, and independent
+finalized or comparable results are protected. No user files or second copy may
+be selected.
+
+Run a private, locked review with `failed-cohort-retire --config FILE --dry-run`.
+The JSON accepts one exact `sha` and a separate 64-hex `authorizationReceipt`
+that represents the operator's explicit authorization for that copy. Without
+that receipt the command cannot provide a confirmation digest. With it, the
+review binds current clean runner source, native settings/executable identity,
+exact prior ownership, anonymous immutable publisher metadata, full file SHA,
+the complete bounded history and a digest of every linked raw observation.
+A failed lifecycle may contain performance, Quick, or incomplete domain
+observations: these are preserved, not described as nonexistent. A partial
+coverage batch must have all exact linked trial references and a unique
+finalization-unavailable receipt, with no finalized cohort. Direct partial
+domain reports remain incomplete and their measured counts remain visible.
+No guarded measurement or completed cohort is manufactured.
+
+Only the separately authorized exact `confirmDigest` may trigger the one-copy
+operator command. It acquires both automation and schedule locks, independently
+rechecks current plan, source, exact receipt, archive, file identity, publisher
+metadata and hard 2 GiB disk reserve; a new immutable intent precedes any
+unlink. It verifies full SHA again, replays archive evidence at the final
+boundary, unlinks that single private path, syncs its directory and confirms
+actual absence and recovered free bytes. The original attempts, raw reports,
+trial records and all prior history remain untouched. A distinct completion
+and permanent SHA tombstone block that exact artifact from any future ordinary
+or historical acquisition/retry; an interrupted or ambiguous intent blocks
+all automatic work until explicit reconciliation. There is no bulk mode,
+force switch, or automatic retry.
