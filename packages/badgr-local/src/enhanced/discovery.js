@@ -1,3 +1,4 @@
+import {nominalQuantizationBits} from './quality-hints.js';
 /** Metadata-only discovery. No model weights are downloaded or executable code imported.
  * HF Hub API and local cache support; custom providers supply normalized rows.
  */
@@ -105,6 +106,29 @@ export async function fetchRemoteGgufHeader(repo,revision,file,opts={}){
  }
  throw new Error('too many artifact redirects');
 }
+/** Preserve the existing near-capacity slot and total probe budget. When
+ * there is room for a second probe, an agent-quality discovery can review
+ * a different nominal Q4–Q8 variant within the conservative weight target.
+ * The result is only a prefix-metadata choice, never a fit/quality verdict. */
+export function chooseGgufHeaderProbes(variants,{headerTargetBytes,headerCeilingBytes,maxHeaderProbes,qualityAwareHeaders=false}={}){
+ const target=Number.isFinite(headerTargetBytes)&&headerTargetBytes>0?headerTargetBytes:null;
+ const order=target?variants.filter(v=>v.format==='gguf'&&v.complete&&v.files?.length===1&&v.weightBytes<=(headerCeilingBytes??target))
+  .sort((a,b)=>Math.abs(Math.log(a.weightBytes/target))-Math.abs(Math.log(b.weightBytes/target))||String(a.stem).localeCompare(String(b.stem))):variants;
+ const candidates=order.filter(v=>v.format==='gguf'&&v.complete),budget=maxHeaderProbes??candidates.length;
+ const selected=candidates.slice(0,budget);
+ if(!qualityAwareHeaders||!target||selected.length<2)return selected;
+ // Never select a variant beyond the existing conservative target merely
+ // because its file name describes a higher quantization.
+ const standard=v=>Number.isFinite(v.weightBytes)&&v.weightBytes>0&&v.weightBytes<=target&&nominalQuantizationBits(v.quantization)>=4&&nominalQuantizationBits(v.quantization)<=8;
+ if(standard(selected[1]))return selected; // the existing second slot already offers this evidence
+ const alternative=candidates.filter(v=>v!==selected[0]&&standard(v))
+  .sort((a,b)=>Math.abs(Math.log(a.weightBytes/(target*.78)))-Math.abs(Math.log(b.weightBytes/(target*.78)))||nominalQuantizationBits(b.quantization)-nominalQuantizationBits(a.quantization)||String(a.stem).localeCompare(String(b.stem)))[0];
+ if(!alternative||alternative===selected[1])return selected;
+ // Fill a single second slot, never add a request or duplicate a candidate.
+ const out=[selected[0],alternative];
+ for(const v of selected.slice(1))if(!out.includes(v)&&out.length<selected.length)out.push(v);
+ return out;
+}
 export async function discoverHfRepo(repo,opts={}){
  const id=encodedRepo(repo);
  const info=(await getJSON(HUB+'/api/models/'+id+'?blobs=true',opts)).data;
@@ -137,10 +161,7 @@ export async function discoverHfRepo(repo,opts={}){
  const shape=shapeFromHub(info,config);if(config?._metadataSource)shape.metadataSource=config._metadataSource;
  const variants=groupWeightFiles(files,{repo,config:config??info.config,tags:info.tags,treeComplete});
  const enriched=[];let headerProbes=0;
- const headerTarget=Number.isFinite(opts.headerTargetBytes)&&opts.headerTargetBytes>0?opts.headerTargetBytes:null;
- const probeOrder=headerTarget?variants.filter(v=>v.format==='gguf'&&v.complete&&v.files?.length===1&&v.weightBytes<=(opts.headerCeilingBytes??headerTarget))
-    .sort((a,b)=>Math.abs(Math.log(a.weightBytes/headerTarget))-Math.abs(Math.log(b.weightBytes/headerTarget))||String(a.stem).localeCompare(String(b.stem))):variants;
- const probeSet=new Set(probeOrder.filter(v=>v.format==='gguf'&&v.complete).slice(0,opts.maxHeaderProbes??probeOrder.length));
+ const probeSet=new Set(chooseGgufHeaderProbes(variants,opts));
  // GGUF headers, optional and explicitly bounded. Never downloads an entire model.
  for(const v of variants){
   let vshape=shape;
