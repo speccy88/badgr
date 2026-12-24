@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "0ed062517444963217b40b3ed7da4ca5213c5602836a6a921031ab2ffdc250df",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "Mungert/Llama3.3-8B-Instruct-Thinking-Claude-4.5-Opus-High-Reasoning-GGUF",
+    "revision": "eb8383326266abf828039971791ded5dfce2dba7",
+    "artifactSha256": "1420697fc473dc91e6d0f28c249a995462680844187ed2091bd55cf55e20e44a",
+    "architectureFamily": "llama",
+    "architectureKind": "dense",
+    "totalParameters": 8030261312,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/Mungert/Llama3.3-8B-Instruct-Thinking-Claude-4.5-Opus-High-Reasoning-GGUF/revision/eb8383326266abf828039971791ded5dfce2dba7?blobs=true",
+        "sha256": "6148b594dc448dac979047dde76d479ccf4e9777d78a29c7634341ee120643a3",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      },
+      {
+        "kind": "pinned-card",
+        "sourceUrl": "https://huggingface.co/Mungert/Llama3.3-8B-Instruct-Thinking-Claude-4.5-Opus-High-Reasoning-GGUF/raw/eb8383326266abf828039971791ded5dfce2dba7/README.md",
+        "sha256": "23e5767001f1762407e3c4d1663f270de77f7796286615ee3696455ef70bf43c",
+        "fields": [
+          "architectureFamily"
+        ]
+      },
+      {
+        "kind": "pinned-config",
+        "sourceUrl": "https://huggingface.co/DavidAU/Llama3.3-8B-Instruct-Thinking-Heretic-Uncensored-Claude-4.5-Opus-High-Reasoning/raw/b038ff0bfc6e2be7a8988e4a8f0e2ab27fb1e096/config.json",
+        "sha256": "241aa7fc8df4d5eca797289418fc084a10d66a1eff1684c98dd02e2b5e3f7cfb",
+        "fields": [
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}
