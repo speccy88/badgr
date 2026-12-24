@@ -1,0 +1,637 @@
+{
+  "schemaVersion": 1,
+  "models": [
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "LiquidAI/LFM3-1.7B-GGUF",
+      "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+      "artifactSha256": "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4",
+      "architectureFamily": "lfm3",
+      "architectureKind": "hybrid-dense",
+      "totalParameters": 1728801600,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/LiquidAI/LFM3-1.7B-GGUF/revision/cd0c74c575b5c416f3011b5b4c298077f26ca8c2?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope"
+          ]
+        },
+        {
+          "kind": "pinned-card",
+          "sourceUrl": "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/raw/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/README.md",
+          "sha256": "71b4dfe7b015b1bd0df6bf3e637966a670ff41e150f0683bca959d5c8203635e",
+          "fields": [
+            "architectureFamily"
+          ]
+        },
+        {
+          "kind": "pinned-card",
+          "sourceUrl": "https://huggingface.co/LiquidAI/LFM3-1.7B/raw/f72dfe953f534820b0cbbbff63b003fd2d43ced5/README.md",
+          "sha256": "a8b81d3167d5bcdd7370e1c865e88c480b54175e4f039bfefda43cb10293c81f",
+          "fields": [
+            "architectureKind"
+          ]
+        },
+        {
+          "kind": "pinned-config",
+          "sourceUrl": "https://huggingface.co/LiquidAI/LFM3-1.7B/raw/f72dfe953f534820b0cbbbff63b003fd2d43ced5/config.json",
+          "sha256": "8c6ae8b8f6d88c87cfb98cf4b5e34e943d0ee07e24215c4121b3159a46e1399d",
+          "fields": [
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+      "revision": "f74adce6aa16316c625447af059dbebe4983757c",
+      "artifactSha256": "cf5862615f10e7d19131ec8c3223c51ac43b63a66a0607b44db2b6943144d607",
+      "architectureFamily": "qwen2",
+      "architectureKind": "dense",
+      "totalParameters": 3397103616,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/Qwen/Qwen2.5-Coder-3B-Instruct-GGUF/revision/f74adce6aa16316c625447af059dbebe4983757c?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "XHToken/Spark-X2.5-1.7B-GGUF",
+      "revision": "10fda371165001fdf5278b26495dea0257a06457",
+      "artifactSha256": "902bde2522394954ac17821b3e5fd0df02defbc6944f122253f2580acf0503f4",
+      "architectureFamily": "spark2_5",
+      "architectureKind": "unknown",
+      "totalParameters": 1707657216,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/XHToken/Spark-X2.5-1.7B-GGUF/revision/10fda371165001fdf5278b26495dea0257a06457?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope"
+          ]
+        },
+        {
+          "kind": "pinned-card",
+          "sourceUrl": "https://huggingface.co/XHToken/Spark-X2.5-1.7B-GGUF/raw/10fda371165001fdf5278b26495dea0257a06457/README.md",
+          "sha256": "11ed8e0a6bd53a8525692e86cf4ab1410d19692c6dfd837c97ffb5c429e1e037",
+          "fields": [
+            "architectureFamily"
+          ]
+        },
+        {
+          "kind": "pinned-config",
+          "sourceUrl": "https://huggingface.co/XHToken/Spark-X2.5-1.7B/raw/7552f08b85980cb9fe68c29213554293cb79bc07/config.json",
+          "sha256": "16aa5d3619d0d893e7157f2499675430844eb7b383c80ecc1b3e8e8928a75d52",
+          "fields": [
+            "architectureFamily"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "Xylolabs/Mistral-7B-v0.3-GGUF",
+      "revision": "e7584d2aade614045b927e43d58d2f0581e67346",
+      "artifactSha256": "c2603d23e2a5138b4e70b8246b19ba4b4b8c2531abe721ea738387a2effb0c8f",
+      "architectureFamily": "llama",
+      "architectureKind": "dense",
+      "totalParameters": 7248023552,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/Xylolabs/Mistral-7B-v0.3-GGUF/revision/e7584d2aade614045b927e43d58d2f0581e67346?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope"
+          ]
+        },
+        {
+          "kind": "pinned-config",
+          "sourceUrl": "https://huggingface.co/mistralai/Mistral-7B-v0.3/raw/caa1feb0e54d415e2df31207e5f4e273e33509b1/config.json",
+          "sha256": "affafc6478ec0fd07a32f0ca57aa2fc57743f4d17d6730f86a96ac24d1507f99",
+          "fields": [
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "Xylolabs/Qwen2.5-7B-Instruct-1M-GGUF",
+      "revision": "e444b89022d8df5aa7733617ee6a8d2a4b6a394f",
+      "artifactSha256": "6e7a185588ba941353a6d67b924209b2555b044dab86fd6568f590da6ad7733e",
+      "architectureFamily": "qwen2",
+      "architectureKind": "dense",
+      "totalParameters": 7615616512,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/Xylolabs/Qwen2.5-7B-Instruct-1M-GGUF/revision/e444b89022d8df5aa7733617ee6a8d2a4b6a394f?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "Xylolabs/granite-3.0-8b-instruct-GGUF",
+      "revision": "92ce677797c37c3526f451cd81fe1fb1f75725c4",
+      "artifactSha256": "3a6d48665a41c307ca3567fe13b936bf0c98c1ca8e2b928e099c8b9e8f42f2e0",
+      "architectureFamily": "granite",
+      "architectureKind": "dense",
+      "totalParameters": 8170848256,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/Xylolabs/granite-3.0-8b-instruct-GGUF/revision/92ce677797c37c3526f451cd81fe1fb1f75725c4?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        },
+        {
+          "kind": "pinned-card",
+          "sourceUrl": "https://huggingface.co/ibm-granite/granite-3.0-8b-instruct/raw/5af56291a1c6ca9056df597aab0cff53edabddb0/README.md",
+          "sha256": "d5a63aee53b588e952aefd5770b0e21808f59affc96ac99c73891710fa32aed8",
+          "fields": [
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "Xylolabs/granite-3.0-8b-instruct-GGUF",
+      "revision": "92ce677797c37c3526f451cd81fe1fb1f75725c4",
+      "artifactSha256": "40f2e4dab9b2c9b49520caec8f2e0fe3c950f29e7060ec9133fa098bf2dcc4af",
+      "architectureFamily": "granite",
+      "architectureKind": "dense",
+      "totalParameters": 8170848256,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/Xylolabs/granite-3.0-8b-instruct-GGUF/revision/92ce677797c37c3526f451cd81fe1fb1f75725c4?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        },
+        {
+          "kind": "pinned-card",
+          "sourceUrl": "https://huggingface.co/ibm-granite/granite-3.0-8b-instruct/raw/5af56291a1c6ca9056df597aab0cff53edabddb0/README.md",
+          "sha256": "d5a63aee53b588e952aefd5770b0e21808f59affc96ac99c73891710fa32aed8",
+          "fields": [
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "ayushshah/Qwen3-1.7B-Chat-GGUF",
+      "revision": "138ec844206f44257b099437d2d8d3efd7cccda4",
+      "artifactSha256": "e5631ff5a4d31365fc2adc3bef3ce40efaee079de74786fe9d42d5ad06fca50a",
+      "architectureFamily": "qwen3",
+      "architectureKind": "dense",
+      "totalParameters": 1720574976,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/ayushshah/Qwen3-1.7B-Chat-GGUF/revision/138ec844206f44257b099437d2d8d3efd7cccda4?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "bartowski/Yi-1.5-6B-Chat-GGUF",
+      "revision": "d91a0cede594cb9f627e4601b8660b55d09dd3c2",
+      "artifactSha256": "43b0f93774533a012d093111db3da621ce97bf84f8021fe0cd57b7161933fb4b",
+      "architectureFamily": "llama",
+      "architectureKind": "dense",
+      "totalParameters": 6061035520,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/bartowski/Yi-1.5-6B-Chat-GGUF/revision/d91a0cede594cb9f627e4601b8660b55d09dd3c2?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope"
+          ]
+        },
+        {
+          "kind": "pinned-card",
+          "sourceUrl": "https://huggingface.co/bartowski/Yi-1.5-6B-Chat-GGUF/raw/d91a0cede594cb9f627e4601b8660b55d09dd3c2/README.md",
+          "sha256": "2f3792069e812ba9fd78626298955e901fcce8334adb1c870c477522b023b7d6",
+          "fields": [
+            "architectureFamily"
+          ]
+        },
+        {
+          "kind": "pinned-config",
+          "sourceUrl": "https://huggingface.co/01-ai/Yi-1.5-6B-Chat/raw/771924d1c83d67527d665913415d7086f11ea9c0/config.json",
+          "sha256": "74e1d68c56a03b43b752997f600feff7d67a156f6affd2ae491aaac014cd8c17",
+          "fields": [
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "delimitter/synoema-coder-3b-tools-v8",
+      "revision": "a204be75623fb4fe47ea7805da6b5ac9e661ad14",
+      "artifactSha256": "c55992586847cb9fb99c23f0f3b4a7e78e3759df75eb956bbf231fb746ea45ff",
+      "architectureFamily": "qwen2",
+      "architectureKind": "dense",
+      "totalParameters": 3085938688,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/delimitter/synoema-coder-3b-tools-v8/revision/a204be75623fb4fe47ea7805da6b5ac9e661ad14?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "ggufvault/AgentCPM-Explore-GGUF",
+      "revision": "4476c4956f40fb6ebe1aba790ed84e781c78c4f2",
+      "artifactSha256": "0969b9d05ce26731c89c2e25d3d7da4e6394d6e0d8a375315e2926ae26af7f79",
+      "architectureFamily": "qwen3",
+      "architectureKind": "dense",
+      "totalParameters": 4411424256,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/ggufvault/AgentCPM-Explore-GGUF/revision/4476c4956f40fb6ebe1aba790ed84e781c78c4f2?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "hletrd/Qwen3-4B-Instruct-2507-Uncensored-GGUF",
+      "revision": "3bde740306add2d50fbb5df01f699a39cc797e78",
+      "artifactSha256": "8497bed1e0a43c2463e07a79e0d47a3ca89831612af359e457a349cbe95ee6f0",
+      "architectureFamily": "qwen3",
+      "architectureKind": "dense",
+      "totalParameters": 4022468096,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/hletrd/Qwen3-4B-Instruct-2507-Uncensored-GGUF/revision/3bde740306add2d50fbb5df01f699a39cc797e78?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "mradermacher/Chitti-coder-GGUF",
+      "revision": "4a77affee5999d0675d75c57abe37e69b3be4f42",
+      "artifactSha256": "46790cb37debd8adf98c67919cac03fa891b72fca98beea17af9b26fb870f332",
+      "architectureFamily": "qwen2",
+      "architectureKind": "dense",
+      "totalParameters": 7615616512,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/mradermacher/Chitti-coder-GGUF/revision/4a77affee5999d0675d75c57abe37e69b3be4f42?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "saidutta69/Qwen2.5-Coder-1.5B-Instruct-heretic",
+      "revision": "2fab3869800766c88c8c6df8120100604c6c8a32",
+      "artifactSha256": "0913bf4c1c3e4920503bb50afd9c1187715be377a331f8ee692eb1ab035cf605",
+      "architectureFamily": "qwen2",
+      "architectureKind": "dense",
+      "totalParameters": 1543714304,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/saidutta69/Qwen2.5-Coder-1.5B-Instruct-heretic/revision/2fab3869800766c88c8c6df8120100604c6c8a32?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "tobil/qmd-query-expansion-1.7B-gguf",
+      "revision": "7816de0b72572c6c860ca1eddf97ba9e7fb8cc65",
+      "artifactSha256": "d7a288d39ec2d5cc99a19d34f316f142d18a790663c2e1a048ffdc8f4ff86f3e",
+      "architectureFamily": "qwen3",
+      "architectureKind": "dense",
+      "totalParameters": 2031739904,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/tobil/qmd-query-expansion-1.7B-gguf/revision/7816de0b72572c6c860ca1eddf97ba9e7fb8cc65?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "turintech/Nemotron-3.5-Bolt-E4B-Artemis-GGUF",
+      "revision": "05bdadeeeab4678c065cf425ba7368c56f5dd224",
+      "artifactSha256": "a92891d51c8c3c0118abb950f4bc5baa8950b6de0bb363561508dea1d3127851",
+      "architectureFamily": "gemma4",
+      "architectureKind": "unknown",
+      "totalParameters": 7518069290,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "supported",
+      "dflashRole": "target-declared",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/turintech/Nemotron-3.5-Bolt-E4B-Artemis-GGUF/revision/05bdadeeeab4678c065cf425ba7368c56f5dd224?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope"
+          ]
+        },
+        {
+          "kind": "pinned-card",
+          "sourceUrl": "https://huggingface.co/turintech/Nemotron-3.5-Bolt-E4B-Artemis-GGUF/raw/05bdadeeeab4678c065cf425ba7368c56f5dd224/README.md",
+          "sha256": "b1edbffeffddb6ffaba1264e3d7c409db5d3a35f0581ca6d737cc79f7a21fb19",
+          "fields": [
+            "architectureFamily",
+            "dflashCapability",
+            "dflashRole"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "unsloth/Qwen3-0.6B-GGUF",
+      "revision": "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
+      "artifactSha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+      "architectureFamily": "qwen3",
+      "architectureKind": "dense",
+      "totalParameters": 596049920,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/unsloth/Qwen3-0.6B-GGUF/revision/50968a4468ef4233ed78cd7c3de230dd1d61a56b?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope",
+            "architectureKind"
+          ]
+        }
+      ]
+    },
+    {
+      "schemaVersion": 1,
+      "kind": "model-architecture-evidence-v1",
+      "repository": "unsloth/Seed-Coder-8B-Instruct-GGUF",
+      "revision": "d94c768a507fc138c3b792b7a65a4db8938a0f15",
+      "artifactSha256": "aefa304d0c9b0cbc0cdda22ed07e16cf9c5ec07a8b3bce040d85fbc17d77c9fd",
+      "architectureFamily": "llama",
+      "architectureKind": "dense",
+      "totalParameters": 8250462208,
+      "activeParameters": null,
+      "parameterScope": "repository-revision",
+      "expertCount": null,
+      "activeExperts": null,
+      "mtpCapability": "unknown",
+      "dflashCapability": "unknown",
+      "dflashRole": "unknown",
+      "evidence": [
+        {
+          "kind": "pinned-hf-api",
+          "sourceUrl": "https://huggingface.co/api/models/unsloth/Seed-Coder-8B-Instruct-GGUF/revision/d94c768a507fc138c3b792b7a65a4db8938a0f15?blobs=true",
+          "sha256": null,
+          "fields": [
+            "architectureFamily",
+            "totalParameters",
+            "parameterScope"
+          ]
+        },
+        {
+          "kind": "pinned-config",
+          "sourceUrl": "https://huggingface.co/ByteDance-Seed/Seed-Coder-8B-Instruct/raw/1c5af72afa21c22c9272a0b60a3a404195e88fcd/config.json",
+          "sha256": "9a6c5786fc0b0216200e50b6c09a49fab433391fd96969dac38dc0b81c20dc62",
+          "fields": [
+            "architectureKind"
+          ]
+        }
+      ]
+    }
+  ]
+}

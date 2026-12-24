@@ -56,7 +56,7 @@ export function parseGgufBuffer(b,{maxEntries=100000}={}){
     const kv=Object.create(null);let complete=true,warning=null;
     for(let i=0;i<count;i++){
       try{const key=str(),type=u32();
-        const keep=/^general\.|^split\.|^tokenizer\.chat_template$|\.(block_count|embedding_length|context_length|expert_count|expert_used_count|vocab_size|attention\.(head_count(_kv)?|key_length|value_length|sliding_window(_pattern)?|key_length_swa|value_length_swa)|shortconv\.l_cache|input_layer_count|recurrent_layer_count|output_layer_count|num_loops|layer_pattern|recurrent_kv_cache_mode|loop_conditioning\.max_loops|ssm\.(conv_kernel|inner_size|state_size|time_step_rank|group_count|householder_count))$/.test(key);
+        const keep=/^general\.|^split\.|^tokenizer\.chat_template$|\.(block_count|embedding_length|context_length|expert_count|expert_used_count|nextn_predict_layers|vocab_size|attention\.(head_count(_kv)?|key_length|value_length|sliding_window(_pattern)?|key_length_swa|value_length_swa)|shortconv\.l_cache|input_layer_count|recurrent_layer_count|output_layer_count|num_loops|layer_pattern|recurrent_kv_cache_mode|loop_conditioning\.max_loops|ssm\.(conv_kernel|inner_size|state_size|time_step_rank|group_count|householder_count))$/.test(key);
         // Record tokenizer vocabulary cardinality without retaining token strings.
         // A bounded peek is safe: val() still validates/skips the array itself.
         if(key==='tokenizer.ggml.tokens'&&type===9&&p+12<=b.length){

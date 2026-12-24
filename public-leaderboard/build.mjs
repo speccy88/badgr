@@ -4,13 +4,15 @@ import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {validateContribution,MAX_FILE_BYTES,SCHEMA_VERSION} from './schema.mjs';
 import {loadDateMetadata} from './dates.mjs';
+import {loadArchitectureMetadata,loadArchivedArchitectureMetadata} from './architecture-metadata.mjs';
 import {validateGeneralObservation} from './general-intelligence-schema.mjs';
 const HERE=path.dirname(fileURLToPath(import.meta.url));
 export async function loadContributions(directory=path.join(HERE,'contributions')){
  const rows=[],entries=await fs.readdir(directory,{withFileTypes:true});
- if(entries.length>10001)throw Error('Contribution count exceeds bounded registry');
+ if(entries.filter(e=>e.name!=='.architecture').length>10001)throw Error('Contribution count exceeds bounded registry');
  for(const e of entries.sort((a,b)=>a.name.localeCompare(b.name))){
   if(e.name==='.gitkeep'&&e.isFile())continue;
+  if(e.name==='.architecture'&&e.isDirectory()&&!e.isSymbolicLink())continue;
   if(!e.isFile()||e.isSymbolicLink()||!(/^[a-f0-9]{64}\.json$/.test(e.name)))throw Error('Unexpected contribution file: only digest-named JSON summaries are allowed');
   const file=path.join(directory,e.name),st=await fs.lstat(file);
   if(!st.isFile()||st.isSymbolicLink()||st.size>MAX_FILE_BYTES)throw Error('Contribution exceeds regular-file size limit');
@@ -28,9 +30,10 @@ export async function loadGeneralObservations(directory=path.join(HERE,'general-
  let root;try{root=await fs.lstat(directory)}catch(e){if(e.code==='ENOENT')return [];throw e;}
  if(!root.isDirectory()||root.isSymbolicLink())throw Error('General registry must be a regular directory');
  const rows=[],seen=new Set(),entries=await fs.readdir(directory,{withFileTypes:true});
- if(entries.length>10001)throw Error('General observation count exceeds bounded registry');
+ if(entries.filter(e=>e.name!=='.architecture').length>10001)throw Error('General observation count exceeds bounded registry');
  for(const e of entries.sort((a,b)=>a.name.localeCompare(b.name))){
   if(e.name==='.gitkeep'&&e.isFile())continue;
+  if(e.name==='.architecture'&&e.isDirectory()&&!e.isSymbolicLink())continue;
   if(!e.isFile()||e.isSymbolicLink()||!(/^[a-f0-9]{64}\.json$/.test(e.name)))throw Error('Unexpected General observation file: only digest-named JSON summaries are allowed');
   const file=path.join(directory,e.name),st=await fs.lstat(file);
   if(!st.isFile()||st.isSymbolicLink()||st.size>MAX_FILE_BYTES)throw Error('General observation exceeds regular-file size limit');
@@ -42,15 +45,17 @@ export async function loadGeneralObservations(directory=path.join(HERE,'general-
  }
  return rows;
 }
-export async function buildSite({contributionDirectory=path.join(HERE,'contributions'),outDirectory=path.join(HERE,'dist'),dateMetadataFile=path.join(path.dirname(contributionDirectory),'dates.json'),generalDirectory=path.join(path.dirname(contributionDirectory),'general-contributions')}={}){
+export async function buildSite({contributionDirectory=path.join(HERE,'contributions'),outDirectory=path.join(HERE,'dist'),dateMetadataFile=path.join(path.dirname(contributionDirectory),'dates.json'),generalDirectory=path.join(path.dirname(contributionDirectory),'general-contributions'),architectureMetadataFile=path.join(path.dirname(contributionDirectory),'architecture.json')}={}){
  const contributions=await loadContributions(contributionDirectory);
  const dates=await loadDateMetadata(dateMetadataFile,contributions);
  const generalObservations=await loadGeneralObservations(generalDirectory);
+ const reviewedArchitecture=await loadArchitectureMetadata(architectureMetadataFile,contributions,generalObservations);
+ const architecture=await loadArchivedArchitectureMetadata(reviewedArchitecture,[{directory:contributionDirectory,observations:contributions,idField:'contributionId'},{directory:generalDirectory,observations:generalObservations,idField:'cohortDigest'}]);
  const names=['index.html','style.css','app.js','results.json','.nojekyll'];
  await fs.mkdir(outDirectory,{recursive:true});
  for(const e of await fs.readdir(outDirectory,{withFileTypes:true}))if(!names.includes(e.name)||!e.isFile()||e.isSymbolicLink())throw Error('Output directory contains unexpected files; use a fresh build directory');
  for(const name of names.slice(0,3))await fs.copyFile(path.join(HERE,'site',name),path.join(outDirectory,name));
- await fs.writeFile(path.join(outDirectory,'results.json'),JSON.stringify({schemaVersion:SCHEMA_VERSION,contributions,dates,generalObservations})+'\n');
+ await fs.writeFile(path.join(outDirectory,'results.json'),JSON.stringify({schemaVersion:SCHEMA_VERSION,contributions,dates,generalObservations,architecture})+'\n');
  await fs.writeFile(path.join(outDirectory,'.nojekyll'),'');
  return {contributions:contributions.length,results:contributions.reduce((sum,c)=>sum+c.results.length,0)};
 }

@@ -4,6 +4,7 @@ import {stableHash} from './store.js';
 import {fromGguf} from './gguf.js';
 import {comparePinnedShape} from './resumable-header.js';
 import {nominalQuantizationBits} from './quality-hints.js';
+import {validateModelArchitectureEvidence} from './architecture-evidence.js';
 const MIB=2**20, LIMIT=128*MIB, MAX_ENTRIES=512, MAX_CACHE_BYTES=2*MIB, TTL=30*86400000, ERROR_RETRY=3600000;
 const PREFIXES=[4,8,16,32,64].map(x=>x*MIB),hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const safeRepo=v=>typeof v==='string'&&/^[\w.-]+\/[\w.-]+$/.test(v)&&!v.includes('..')&&v.length<=180;
@@ -16,6 +17,7 @@ function boundedShape(s){return s&&typeof s==='object'&&!Array.isArray(s)&&s.met
 function validateEntry(e,now){return e&&validDesc(e.descriptor)&&e.key===key(e.descriptor)&&Number.isSafeInteger(e.at)&&e.at>=0&&e.at<=now&&now-e.at<TTL&&PREFIXES.includes(e.prefixBytes)&&e.prefixBytes<e.descriptor.bytes&&['complete','truncated','error','conflict'].includes(e.status)&&typeof e.reason==='string'&&e.reason.length<=100&&(e.status==='complete'?boundedShape(e.shape)&&e.shapeDigest===stableHash(e.shape):e.shape===null&&e.shapeDigest===null);}
 function readCache(previous,now){if(previous==null)return {entries:new Map(),invalid:false};try{if(previous.schema!==1||!Array.isArray(previous.entries)||previous.entries.length>MAX_ENTRIES||Buffer.byteLength(JSON.stringify(previous.entries))>MAX_CACHE_BYTES||new Set(previous.entries.map(e=>e.key)).size!==previous.entries.length)return {entries:new Map(),invalid:true};const entries=new Map();for(const e of previous.entries){if(e?.at<=now&&now-e.at>=TTL)continue;if(!validateEntry(e,now))return {entries:new Map(),invalid:true};entries.set(e.key,e);}return {entries,invalid:false};}catch{return {entries:new Map(),invalid:true};}}
 const errReason=e=>/publisher metadata differs/.test(e?.message??'')?'publisher-mismatch':/Range request|truncated GGUF range|response exceeds bound/.test(e?.message??'')?'range-invalid':/redirect/.test(e?.message??'')?'redirect-invalid':/timeout|abort|deadline/i.test((e?.name??'')+' '+(e?.message??''))?'deadline-or-cancel':'probe-error';
+function matchingArchitecture(v,e,digest=null){const d=pinnedHeaderDescriptor(v);return d&&validateModelArchitectureEvidence(e)&&e.repository===d.repo&&e.revision===d.revision&&e.artifactSha256===d.sha256&&(digest===null||digest===stableHash(e))?e:null;}
 function applyShape(v,s){const conflicts=comparePinnedShape(v.shape??{},s);if(conflicts.length)return {...v,headerProbe:{status:'conflict',reason:'pinned-shape-conflict',conflicts}};return {...v,shape:{...s,...(Number.isSafeInteger(v.shape?.totalParameters)&&v.shape.totalParameters>0?{totalParameters:v.shape.totalParameters}:{})},headerProbe:{status:'complete',reason:'exact-immutable-prefix'}};}
 function candidateOrder(rows,target){
  const dist=v=>Math.abs(Math.log(v.descriptor.bytes/target));const standard=v=>nominalQuantizationBits(v.variant.quantization)>=4&&nominalQuantizationBits(v.variant.quantization)<=8;
@@ -36,7 +38,7 @@ export async function enrichRotatingHeaders(variants,{previous=null,previousVari
   const v=variants[i],d=pinnedHeaderDescriptor(v);if(!d||d.bytes>ceiling)continue;
   const k=key(d);if(seen.has(k))continue;seen.add(k);counts.eligible++;
   const prior=entries.get(k);
-  if(prior?.status==='complete'){out[i]=applyShape(v,prior.shape);if(out[i].headerProbe.status==='complete')counts.cacheComplete++;else counts.conflict++;continue;}
+  if(prior?.status==='complete'){out[i]=applyShape(v,prior.shape);if(out[i].headerProbe.status==='complete'){counts.cacheComplete++;const e=hex(prior.modelArchitectureEvidenceDigest)?matchingArchitecture(v,prior.modelArchitectureEvidence,prior.modelArchitectureEvidenceDigest):null;if(e)out[i]={...out[i],modelArchitectureEvidence:e};}else counts.conflict++;continue;}
   if(excluded.has(d.sha256)){counts.skippedMeasured++;continue;}
   if(prior?.status==='conflict'){out[i]={...v,headerProbe:{status:'conflict',reason:prior.reason}};counts.conflict++;continue;}
   if(prior?.status==='error'&&now-prior.at<ERROR_RETRY)continue;
@@ -55,13 +57,13 @@ export async function enrichRotatingHeaders(variants,{previous=null,previousVari
   for(const r of carries.slice(0,32)){const variant={...r.variant,metadataCarry:true,headerProbe:{status:'pending',reason:'previous-exact-header-incomplete'}};const index=out.length;out.push(variant);queue.push({...r,variant,index});counts.carried++;}
  }
  let spent=0;
- async function run(r){if(signal?.aborted||r.next>budgetBytes-spent)return false;spent+=r.next;requested.push({key:r.key,prefixBytes:r.next});let status='error',reason='probe-error',shape=null;
+ async function run(r){if(signal?.aborted||r.next>budgetBytes-spent)return false;spent+=r.next;requested.push({key:r.key,prefixBytes:r.next});let status='error',reason='probe-error',shape=null,modelArchitectureEvidence=null;
   try{const header=await probe(r.variant,r.next);if(signal?.aborted)throw signal.reason;if(header?.bytesRead!==r.next)throw Error('Strict metadata prefix length mismatch');
-   if(header.complete===true){shape=fromGguf(header);if(!boundedShape(shape))throw Error('Invalid complete metadata shape');const update=applyShape(r.variant,shape);if(update.headerProbe.status==='conflict'){status='conflict';reason='pinned-shape-conflict';shape=null;out[r.index]=update;}else{status='complete';reason='exact-immutable-prefix';out[r.index]=update;}}
+   if(header.complete===true){shape=fromGguf(header);if(!boundedShape(shape))throw Error('Invalid complete metadata shape');const update=applyShape(r.variant,shape);if(update.headerProbe.status==='conflict'){status='conflict';reason='pinned-shape-conflict';shape=null;out[r.index]=update;}else{status='complete';reason='exact-immutable-prefix';modelArchitectureEvidence=matchingArchitecture(r.variant,header.modelArchitectureEvidence);out[r.index]=modelArchitectureEvidence?{...update,modelArchitectureEvidence}:update;}}
    else if(header.complete===false&&header.warning==='GGUF metadata outside bounded header'){status='truncated';reason='bounded-header-truncated';}
    else reason='metadata-invalid';
   }catch(e){shape=null;status='error';reason=errReason(e);if(reason==='publisher-mismatch'){status='conflict';out[r.index]={...r.variant,headerProbe:{status:'conflict',reason}};}}
-  entries.set(r.key,{key:r.key,descriptor:r.descriptor,at:now,prefixBytes:r.next,status,reason,shape,shapeDigest:shape?stableHash(shape):null});counts[status]++;reasonCounts[reason]=(reasonCounts[reason]??0)+1;return true;
+  entries.set(r.key,{key:r.key,descriptor:r.descriptor,at:now,prefixBytes:r.next,status,reason,shape,shapeDigest:shape?stableHash(shape):null,...(modelArchitectureEvidence?{modelArchitectureEvidence,modelArchitectureEvidenceDigest:stableHash(modelArchitectureEvidence)}:{})});counts[status]++;reasonCounts[reason]=(reasonCounts[reason]??0)+1;return true;
  }
  // Reserve up to half the cycle for one oldest proven truncation. A 64 MiB
  // prefix never consumes the entire cycle, and new variants always get a turn.

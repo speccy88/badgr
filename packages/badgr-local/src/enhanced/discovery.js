@@ -1,5 +1,7 @@
 import {nominalQuantizationBits} from './quality-hints.js';
 import {enrichRotatingHeaders,pinnedHeaderDescriptor} from './header-rotation.js';
+import {deriveModelArchitectureEvidence} from './architecture-evidence.js';
+import {createHash} from 'node:crypto';
 /** Metadata-only discovery. No model weights are downloaded or executable code imported.
  * HF Hub API and local cache support; custom providers supply normalized rows.
  */
@@ -107,7 +109,7 @@ export async function fetchRemoteGgufHeader(repo,revision,file,opts={}){
   const reader=r.body?.getReader();if(!reader)throw new Error('stream unavailable');let n=0,buf=[];
   try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>limit)throw new Error('GGUF header response exceeds bound');buf.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});}
   if(n!==Number(range[1])+1)throw new Error('truncated GGUF range');
-  stop.throwIfAborted();return parseGgufBuffer(Buffer.concat(buf));
+  stop.throwIfAborted();const bytes=Buffer.concat(buf),parsedHeader=parseGgufBuffer(bytes);return strict?{...parsedHeader,prefixSha256:createHash('sha256').update(bytes).digest('hex')}:parsedHeader;
  }
  throw new Error('too many artifact redirects');
 }
@@ -125,7 +127,7 @@ export async function fetchPinnedGgufHeader(v,{fetchImpl=fetch,signal,timeoutMs=
  const rows=Array.isArray(info?.siblings)?info.siblings.filter(x=>(x.path??x.rfilename)===d.filename):[];
  const f=rows.length===1?normalizeFile(rows[0]):null;
  if(info?.sha!==d.revision||info?.id!==d.repo||info?.private!==false||info?.gated!==false||!f||typeof f.sha256!=='string'||f.sha256.toLowerCase()!==d.sha256||f.sizeBytes!==d.bytes||rows[0].lfs?.size!==undefined&&rows[0].lfs.size!==d.bytes)throw Error('Immutable publisher metadata differs from catalog');
- deadline.throwIfAborted();const header=await fetchRemoteGgufHeader(d.repo,d.revision,d.filename,opts);deadline.throwIfAborted();if(performance.now()>expires)throw new Error('Metadata deadline exceeded',{cause:{name:'TimeoutError'}});return header;
+ deadline.throwIfAborted();const header=await fetchRemoteGgufHeader(d.repo,d.revision,d.filename,opts);deadline.throwIfAborted();if(performance.now()>expires)throw new Error('Metadata deadline exceeded',{cause:{name:'TimeoutError'}});let modelArchitectureEvidence=null;try{if(header.complete===true)modelArchitectureEvidence=deriveModelArchitectureEvidence(v,{info,header,headerSha256:header.prefixSha256});}catch{/* Optional display metadata never changes the verified header/fit. */}return modelArchitectureEvidence?{...header,modelArchitectureEvidence}:header;
 }
 /** Preserve the existing near-capacity slot and total probe budget. When
  * there is room for a second probe, an agent-quality discovery can review

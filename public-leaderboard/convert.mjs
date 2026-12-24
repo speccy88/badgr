@@ -6,6 +6,7 @@ import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
 import {verifyPrivateCoverageArchive} from './coverage-audit.mjs';
 import {canonicalRecordedAt,validateDateMetadata} from './dates.mjs';
+import {architectureMetadataFromArchive} from '../packages/badgr-local/src/enhanced/architecture-evidence.js';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {SCHEMA_VERSION,stableHash,contributionDigest,protocolDigest,normalizeDevice,normalizeRuntimeVersion,validateContribution,validateDomainScorecard} from './schema.mjs';
 const HASH=/^sha256:([a-f0-9]{64})$/i;
@@ -283,6 +284,7 @@ export function main(args=process.argv.slice(2)){
  const row=summarizeGuardedArchive(records,conversion);
  fs.mkdirSync(values.output,{recursive:true,mode:0o700});
  const root=fs.realpathSync(values.output),target=path.join(root,row.contributionId+'.json');
+ const architecture=architectureMetadataFromArchive(records,row);
  let dateTarget=null,metadata=null;
  if(values['dates-output']){
   fs.mkdirSync(values['dates-output'],{recursive:true,mode:0o700});
@@ -293,6 +295,7 @@ export function main(args=process.argv.slice(2)){
  // Exclusive writes make duplicate contributions reviewable, not overwrite existing work.
  fs.writeFileSync(target,JSON.stringify(row,null,2)+'\n',{flag:'wx',mode:0o600});
  if(dateTarget)fs.writeFileSync(dateTarget,JSON.stringify(metadata,null,2)+'\n',{flag:'wx',mode:0o600});
+ if(architecture)try{const architectureRoot=path.join(root,'.architecture');fs.mkdirSync(architectureRoot,{recursive:true,mode:0o700});const st=fs.lstatSync(architectureRoot);assert(st.isDirectory()&&!st.isSymbolicLink()&&fs.realpathSync(architectureRoot)===architectureRoot,'Architecture review output must be a canonical subdirectory');const architectureTarget=path.join(architectureRoot,row.contributionId+'.architecture.json');fs.writeFileSync(architectureTarget,JSON.stringify(architecture,null,2)+'\n',{flag:'wx',mode:0o600});}catch{console.error('Optional architecture metadata sidecar not written; existing contribution preserved.');}
  console.log('Review generated contribution '+row.contributionId+'.json before copying to contributions/. Nothing published.');
  return target;
 }

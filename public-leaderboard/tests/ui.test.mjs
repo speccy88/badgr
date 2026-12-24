@@ -19,13 +19,13 @@ class E {
  get selectedOptions(){return this.children.filter(x=>x.value===this.value)}
  dispatch(name){this.events[name]?.()}
 }
-async function ui(row,dates={schemaVersion:1,releases:[],tests:[]},view='grouped',generalObservations=[]){
- const ids=['count-hardware','count-models','count-results','count-submissions','date-coverage','coverage-hidden','show-coverage-only','hardware-cards','all-hardware','hardware','model','backend','version','quantization','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty','rating-agentic-rows','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-agentic-note','rating-general-rows','rating-general-profile','rating-general-sort','rating-general-direction','rating-general-note'];
- const options=['hardware','model','backend','version','quantization','context','suite','workload','protocol','sort','direction','secondary','view','columns','domain','domain-protocol','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-general-profile','rating-general-sort','rating-general-direction'];
+async function ui(row,dates={schemaVersion:1,releases:[],tests:[]},view='grouped',generalObservations=[],architecture={schemaVersion:1,models:[]}){
+ const ids=['count-hardware','count-models','count-results','count-submissions','date-coverage','coverage-hidden','show-coverage-only','hardware-cards','all-hardware','hardware','model','backend','version','quantization','architecture','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty','rating-agentic-rows','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-agentic-note','rating-general-rows','rating-general-profile','rating-general-sort','rating-general-direction','rating-general-note'];
+ const options=['hardware','model','backend','version','quantization','architecture','context','suite','workload','protocol','sort','direction','secondary','view','columns','domain','domain-protocol','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-general-profile','rating-general-sort','rating-general-direction'];
  const map=Object.fromEntries(ids.map(id=>[id,new E(options.includes(id)?'select':'div')]));
  map.sort.append(...['hardware','model','peak','limit','speed','quality','useful'].map(x=>new E('option',x,x)));map.sort.value='hardware';
  const source=await fs.readFile(new URL('../site/app.js',import.meta.url),'utf8');
- const ctx={document:{getElementById:id=>map[id],createElement:tag=>new E(tag)},Option:function(label,value){return new E('option',label,value)},fetch:async()=>({ok:true,json:async()=>({schemaVersion:1,contributions:Array.isArray(row)?row:[row],dates,generalObservations})})};
+ const ctx={document:{getElementById:id=>map[id],createElement:tag=>new E(tag)},Option:function(label,value){return new E('option',label,value)},fetch:async()=>({ok:true,json:async()=>({schemaVersion:1,contributions:Array.isArray(row)?row:[row],dates,generalObservations,architecture})})};
  vm.runInNewContext(source,ctx,{filename:'app.js'});
  // Fetch chain is asynchronous; wait through the real Node event loop once.
  await new Promise(r=>setImmediate(r));if(view!=='decision'){map.view.value=view;map.view.dispatch('input')}return map;
@@ -273,4 +273,20 @@ test('exact public model card and pinned revision links cover all historical row
  check(m['rating-agentic-rows'].children[0].children[0],a.model);check(m['rating-general-rows'].children[0].children[0],g.model);
  m['domain-matrix-panel'].open=true;m['domain-matrix-panel'].dispatch('toggle');assert.ok(m['matrix-results'].children.length>0);for(const row of m['matrix-results'].children){assert.equal(anchors(row).filter(x=>x.textContent.includes('Model card')).length,1);}
  const bad=structuredClone(contributions[0]);bad.model.repository='bad/../external';const unsafe=await ui(bad);assert.equal(anchors(cell(unsafe,0,'model')).length,0);
+});
+
+test('exact architecture evidence is compact, filterable and separates declared model capability from requested/effective runtime settings',async()=>{
+ const {loadContributions}=await import('../build.mjs');
+ const {loadDateMetadata}=await import('../dates.mjs');
+ const {loadArchitectureMetadata}=await import('../architecture-metadata.mjs');
+ const c=await loadContributions(),dates=await loadDateMetadata(new URL('../dates.json',import.meta.url),c),traits=await loadArchitectureMetadata(new URL('../architecture.json',import.meta.url),c);
+ assert.equal(traits.models.length,18);
+ const m=await ui(c,dates,'observations',[],traits);assert.equal(m.results.children.length,c.reduce((n,x)=>n+x.results.length,0));
+ assert.ok(m['architecture'].children.some(x=>x.textContent==='Dense'));assert.ok(m['architecture'].children.some(x=>x.textContent.includes('Hybrid')));
+ assert.ok(m.results.children.some(row=>text(row).includes('DFlash capability: Declared supported (target)')));
+ assert.ok(m.results.children.every(row=>text(row).includes('Flash Attention effective: Unknown')&&text(row).includes('MTP used: Unknown · DFlash used: Unknown')));
+ assert.ok(m.results.children.some(row=>text(row).includes('FA requested: On')));assert.ok(m.results.children.some(row=>text(row).includes('FA requested: Default')));
+ change(m,'architecture','hybrid-dense');assert.ok(m.results.children.length>0);assert.ok(m.results.children.every(row=>text(row).includes('Architecture: Hybrid · dense')&&text(row).includes('(repo)')));
+ change(m,'architecture','unknown');assert.ok(m.results.children.length>0);assert.ok(m.results.children.every(row=>text(row).includes('Architecture: Unknown')));
+ const wrong=structuredClone(c[0]);wrong.model.artifactSha256='e'.repeat(64);const unmatched=await ui(wrong,undefined,'decision',[],traits);assert.match(text(cell(unmatched,0,'model')),/Architecture: Unknown/);
 });
