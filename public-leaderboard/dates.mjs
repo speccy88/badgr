@@ -28,7 +28,7 @@ export function validateDateMetadata(data,contributions){
  for(const d of data.tests){
   require(exact(d,['contributionId','protocolSha256','recordedAt','evidence'])&&typeof d.contributionId==='string'&&SHA.test(d.contributionId)&&typeof d.protocolSha256==='string'&&SHA.test(d.protocolSha256)&&canonicalRecordedAt(d.recordedAt)===d.recordedAt,'test timestamp');
   const key=observationDateKey(d.contributionId,d.protocolSha256),match=observations.get(key);require(match&&!tests.has(key),'unknown or duplicate observation');
-  require(d.evidence===(match.r.protocol.suite==='coverage-resume-v1'?'guarded-coverage-batch-record-at':'guarded-run-record-at'),'timestamp provenance');
+  require(d.evidence===(['coverage-resume-v1','agentic-rating-v1'].includes(match.r.protocol.suite)?'guarded-coverage-batch-record-at':'guarded-run-record-at'),'timestamp provenance');
   const release=releases.get(modelDateKey(match.c.model));require(!release||release.releaseDate<=d.recordedAt.slice(0,10),'test precedes release');
   tests.add(key);
  }

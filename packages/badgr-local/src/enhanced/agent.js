@@ -9,6 +9,9 @@ import { randomUUID, createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { buildCases, DEFAULT_BUDGET } from './fixtures/suites.js';
+import { AGENTIC_PROTOCOL } from './fixtures/agentic-rating.js';
+import { gradeAgenticRubric } from './agentic-rubric.js';
+import { summarizeAgentic } from './agentic-rating.js';
 export { buildCases, DEFAULT_BUDGET };
 const MAX_FILE = 512 * 1024;
 const MAX_OUTPUT = 128 * 1024;
@@ -357,7 +360,25 @@ async function scoreMission({mission,dir,content,trace,sandbox,signal,timeoutMs}
   checks.noNewFiles=!expected.forbidNewFiles||statePaths.every(p=>Object.hasOwn(mission.fixture??{},p));
   if(expected.allowedFiles)checks.allowedFiles=isDeepStrictEqual([...statePaths].sort(),[...expected.allowedFiles].sort());
   checks.hiddenTests=true;
-  if(expected.python){
+  let gradedPythonGroups=[];
+  if(mission.version===AGENTIC_PROTOCOL&&expected.pythonGroups){
+    if(!expected.python||!Array.isArray(expected.pythonGroups)||expected.pythonGroups.length!==3)throw new Error('Invalid agentic hidden test groups');
+    const src=await snapshot(dir,expected.python.paths),deadline=performance.now()+timeoutMs;
+    for(const group of expected.pythonGroups){
+      if(Object.values(src).some(v=>v===null)){gradedPythonGroups.push(false);continue;}
+      if(signal?.aborted||performance.now()>=deadline)throw new Error('Mission timeout during graded Python verification');
+      const judgeDir=await sandbox.createWorkspace(src);
+      try{
+        // A successful process exit alone is insufficient: trusted assertions
+        // must return to the test script's final marker. This is not an
+        // adversarial-code security attestation; isolation remains mandatory.
+        const marker='BADGR_ASSERTIONS_'+randomUUID();
+        const result=await sandbox.execute(judgeDir,'run_python',{code:group.code+'\nprint('+JSON.stringify(marker)+')\n'},{timeoutMs:Math.max(1,Math.floor(deadline-performance.now())),signal});
+        gradedPythonGroups.push(result.ok===true&&result.result?.exitCode===0&&String(result.result.stdout??'').trim().split('\n').at(-1)===marker);
+      }finally{await sandbox.cleanup(judgeDir);}
+    }
+    checks.hiddenTests=gradedPythonGroups.every(Boolean);
+  }else if(expected.python){
     const src=await snapshot(dir,expected.python.paths);
     if(Object.values(src).some(v=>v===null)){checks.hiddenTests=false;}
     else{
@@ -389,7 +410,7 @@ async function scoreMission({mission,dir,content,trace,sandbox,signal,timeoutMs}
   checks.recovery=!expected.requireRecovery||events.some((e,i)=>!e.ok&&events.slice(i+1).some(f=>f.ok&&e.name===f.name));
   const artifactPrimary=Object.keys(expected.files??{}).length||Object.keys(jsonFiles).length||expected.python;
   const functional=(artifactPrimary?checks.artifacts&&checks.hiddenTests:expected.final?checks.final:checks.outputMarkers&&checks.requiredTools&&checks.recovery)&&checks.preservedTest&&checks.noForbiddenFiles&&checks.noNewFiles&&checks.allowedFiles!==false&&checks.artifacts;
-  return {strictSuccess:!!functional&&Object.values(checks).every(Boolean),functionalSuccess:!!functional,checks};
+  return {strictSuccess:!!functional&&Object.values(checks).every(Boolean),functionalSuccess:!!functional,checks,...(mission.version===AGENTIC_PROTOCOL?{agenticRubric:gradeAgenticRubric({mission,snap,statePaths,trace,pythonGroups:gradedPythonGroups})}:{})};
 }
 export function createOpenAIAdapter({baseUrl='http://127.0.0.1:8080/v1',model,apiKey,allowRemote=false,extensions={}}={}){
   if(!model)throw new Error('model required');
@@ -420,7 +441,7 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
   let dir, content='', status='model_failure',score={strictSuccess:false,functionalSuccess:false,checks:{}},error, isolation=null, finishReason=null;
   const seen=new Set();
   const missionSignal=AbortSignal.any([AbortSignal.timeout(budget.timeoutMs),...(signal?[signal]:[])]);
-  let apiCalls=0;
+  let apiCalls=0,gradingInProgress=false;
   try{
     if(mission.mode==='agent'){
       if(!sandbox)throw new InfrastructureError('Agent execution requires verified isolation');
@@ -492,12 +513,14 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
       if(status==='model_failure'&&!error){status='budget_exceeded';error='Iteration budget exceeded';}
     }
     if(status==='completed'){
+      gradingInProgress=true;
       score=await scoreMission({mission,dir,content,trace,sandbox,signal:missionSignal,timeoutMs:Math.min(20000,Math.max(1,budget.timeoutMs-(performance.now()-start)))});
+      gradingInProgress=false;
       if(!score.strictSuccess)status='model_failure';
     }
   }catch(e){
     error=e.message;
-    status=signal?.aborted?'cancelled':missionSignal.aborted||/timed out|Mission timeout/i.test(e.message)?'timeout':e instanceof BenchmarkBudgetError?'budget_exceeded':e instanceof ModelProtocolError?'model_protocol_failure':'infrastructure_failure';
+    status=signal?.aborted?'cancelled':mission.version===AGENTIC_PROTOCOL&&gradingInProgress?'infrastructure_failure':missionSignal.aborted||/timed out|Mission timeout/i.test(e.message)?'timeout':e instanceof BenchmarkBudgetError?'budget_exceeded':e instanceof ModelProtocolError?'model_protocol_failure':'infrastructure_failure';
   }finally{if(dir)try{await sandbox.cleanup(dir)}catch(e){status='infrastructure_failure';error='Cleanup failed: '+e.message;score.strictSuccess=false;score.functionalSuccess=false;}}
   stats.tokensReported=stats.iterations>0&&stats.usageTurns===stats.iterations;
   return redact({id:mission.id,version:mission.version,category:mission.category,mode:mission.mode,seed,budget,model:adapter.model??null,adapter:adapter.kind??'custom',framework:framework?.id??'reference',frameworkVersion:framework?.version??null,isolation,status,error: error??null,...score,stats,finishReason,content,trace,failureDiagnostic:diagnoseFailure({mission,result:{...score,status,stats,finishReason,content,trace}}),elapsedSeconds:(performance.now()-start)/1000,caseHash:createHash('sha256').update(JSON.stringify(mission)).digest('hex'),fixtureHash:createHash('sha256').update(JSON.stringify(mission.fixture??{})).digest('hex'),...(prior.length?{priorMessagesHash:createHash('sha256').update(JSON.stringify(prior)).digest('hex')}: {})});
@@ -532,5 +555,5 @@ export async function runSuite({level='quick',cases=buildCases(level),adapter,sa
    else {r=await runMission(mission,{adapter,sandbox,signal,verify:false,budget,framework});if(mission.mode==='agent')r.isolation=isolation;}
    results.push(r);await onResult?.(r);
  }
- return {level,model:adapter.model??null,framework:framework?.id??'reference',frameworkVersion:framework?.version??null,summary:summarize(results),summaryByMode:Object.fromEntries(['direct','agent'].map(mode=>[mode,summarize(results.filter(r=>r.mode===mode))])),results,isolation: isolation??{verified:false,error:isolationError??null}};
+ return {level,model:adapter.model??null,framework:framework?.id??'reference',frameworkVersion:framework?.version??null,summary:summarize(results),summaryByMode:Object.fromEntries(['direct','agent'].map(mode=>[mode,summarize(results.filter(r=>r.mode===mode))])),results,isolation: isolation??{verified:false,error:isolationError??null},...(level===AGENTIC_PROTOCOL?{agenticScorecard:summarizeAgentic({results,budget,adapter:adapter.kind??'custom',model:adapter.model,framework:framework?.id??'reference',frameworkVersion:framework?.version??null,isolation})}:{})};
 }

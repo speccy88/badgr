@@ -22,3 +22,7 @@ table{min-width:2350px}th{white-space:normal;min-width:105px}th:nth-child(-n+4){
 .coverage-option input{display:inline;width:auto;margin:0 6px 0 0;vertical-align:middle}.coverage-option{align-self:center}
 
 .partial-evidence{color:var(--sub);font-weight:650}.coverage-option input{accent-color:var(--accent)}
+
+.rating-section + .rating-section{margin-top:24px;padding-top:20px;border-top:1px solid var(--line,#444)}
+.rating-section h3{margin:0 0 6px}
+.rating-section .sort-toolbar{margin:10px 0}
