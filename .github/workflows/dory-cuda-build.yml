@@ -1,0 +1,38 @@
+name: Experimental Dory CUDA engine build
+on:
+  push:
+    branches: ['research/dory-cuda-build-20261224']
+    paths:
+      - '.github/workflows/dory-cuda-build.yml'
+      - 'scripts/research/build-dory-cuda.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dory-cuda-build-experiment
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'speccy88/badgr' && github.ref == 'refs/heads/research/dory-cuda-build-20261224'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build exact public engine and verify archive
+        timeout-minutes: 100
+        shell: bash
+        run: |
+          env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$RUNNER_TEMP/dory-home" RUNNER_TEMP="$RUNNER_TEMP" \
+            bash scripts/research/build-dory-cuda.sh
+      - name: Upload open engine archive only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dory-cuda-sm75-ivybridge-c7a2009
+          path: |
+            ${{ runner.temp }}/dory-artifact/dory-engine.tar.gz
+            ${{ runner.temp }}/dory-artifact/dory-engine.tar.gz.sha256
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
