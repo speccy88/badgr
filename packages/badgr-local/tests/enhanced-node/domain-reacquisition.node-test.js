@@ -214,11 +214,131 @@ test('one immutable phase proof for 2000 candidates; fresh action boundary sees 
  f.store.list=(o={})=>{if(o.kind)intents++;else full++;return prior(o);};
  const phase=domainReacquisitionFilter(f.state,f.store);
  const candidates=Array.from({length:2000},(_,i)=>({sha:i===1?q.entry.artifactSha:i===2?sha:'unowned-'+i,owned:i===1||i===2}));
- assert.deepEqual(candidates.filter(c=>c.owned&&!phase(c.sha)).map(c=>c.sha),[sha]);assert.deepEqual({full,intents},{full:1,intents:1});
+ assert.deepEqual(candidates.filter(c=>c.owned&&!phase(c.sha)).map(c=>c.sha),[sha]);assert.deepEqual({full,intents},{full:1,intents:3});
  // A mutation between planning and real action must be re-proved, not
  // inherited from a cached filter. The old snapshot is never authority.
  f.rows.push({id:'late',kind:'plan',payload:{kind:'domain-reacquisition-intent-v1',artifactId:'sha256:'+sha,planId:'orphan'}});
- assert.equal(phase(sha),false);assert.equal(domainReacquisitionFilter(f.state,f.store)(sha),true);assert.deepEqual({full,intents},{full:2,intents:2});
+ assert.equal(phase(sha),false);assert.equal(domainReacquisitionFilter(f.state,f.store)(sha),true);assert.deepEqual({full,intents},{full:2,intents:6});
  f.rows.push({id:'malformed',kind:'plan',payload:{kind:'domain-reacquisition-intent-v1',artifactId:'invalid',planId:'bad'}});
  const unknown=domainReacquisitionFilter(f.state,f.store);assert.equal(unknown('unrelated'),true);
 });
+
+
+import {reviewDomainRetirement,verifyPinnedPublicPublisher,retirementBestProof} from '../../src/enhanced/domain-retire-quarantine.js';
+const RECEIPT='f'.repeat(64);
+function publicMetadata(d,change={}){return new Response(JSON.stringify({id:d.repo,sha:d.revision,private:false,gated:false,siblings:[{rfilename:d.filename,size:d.sizeBytes,lfs:{size:d.sizeBytes,sha256:d.sha256}}],...change}),{headers:{'content-type':'application/json'}});}
+test('pinned public publisher retirement proof requires exact anonymous revision and LFS SHA',async()=>{
+ const d={repo:'fixture/model',revision:rev,filename:'model.gguf',sha256:sha,sizeBytes:100};
+ const p=await verifyPinnedPublicPublisher(d,{fetchImpl:async(url,o)=>{assert.equal(url,'https://huggingface.co/api/models/fixture/model/revision/'+rev+'?blobs=true');assert.equal(o.redirect,'error');assert(!o.headers.authorization);return publicMetadata(d);}});
+ assert.equal(p.sha256,sha);
+ for(const change of [{gated:true},{private:true},{sha:'c'.repeat(40)},{siblings:[]},{siblings:[{rfilename:d.filename,size:100,lfs:{size:100,sha256:'c'.repeat(64)}}]}])await assert.rejects(verifyPinnedPublicPublisher(d,{fetchImpl:async()=>publicMetadata(d,change)}));
+});
+async function retirementFixture(fn){
+ const home=await fs.mkdtemp(path.join(os.tmpdir(),'domain-retirement-'));try{
+  const managed=path.join(home,'managed-models');await fs.mkdir(managed,{mode:0o700});await fs.mkdir(path.join(home,'schedule'),{mode:0o700});
+  const bytes=Buffer.alloc(2*1024*1024,42),hash=createHash('sha256').update(bytes).digest('hex'),descriptor={repo:'fixture/retirement',revision:rev,filename:'model.gguf',sizeBytes:bytes.length,sha256:hash};
+  const {output}=await downloadHfGguf({...descriptor,destinationRoot:managed,maxDownloadBytes:bytes.length,minDiskBytes:0,dryRun:true});
+  await fs.mkdir(path.dirname(output),{recursive:true,mode:0o700});await fs.writeFile(output,bytes,{mode:0o600});
+  const proof=await verifyNewDomainArtifact({managed,plan:{expectedOutput:output,transferBytes:bytes.length,artifactSha:hash},download:{output}});
+  const own={file:output,sha256:hash,...metadataIdentity(proof),cacheEvictionEligible:true,sourceVariant:{source:'huggingface',repo:descriptor.repo,revision:rev,format:'gguf',complete:true,weightBytes:bytes.length,files:[{path:descriptor.filename,sha256:hash,sizeBytes:bytes.length}]}};
+  const f=fixture(),q=quarantineFixture(f,hash,own,stableHash(proof));
+  f.state.attempts['baseline-c'].sha256=hash;f.b.life.payload.artifactId='sha256:'+hash;f.b.quick.payload.artifactId='sha256:'+hash;f.b.quick.payload.summary.strictSuccessRate=.25;
+  const evidence=quarantineEvidence({...f,...q}),row={id:'quarantine-record',kind:'plan',payload:evidence};f.rows.push(row);
+  f.state.domainReacquisitions[q.planId]={...q.entry,phase:'quarantined-retained',quarantineId:row.id,quarantinedAt:now};
+  const stateFile=path.join(home,'automation-state.json');f.state.schema=1;atomicPrivateJson(stateFile,f.state);
+  const other=path.join(home,'user-owned.txt');await fs.writeFile(other,'untouched');
+  const args={home,store:f.store,planId:q.planId,quarantineId:row.id,authorizationReceipt:RECEIPT,fetchImpl:async()=>publicMetadata(descriptor)};
+  await fn({f,q,args,row,stateFile,output,other,bytes,hash,descriptor});
+ }finally{await fs.rm(home,{recursive:true,force:true})}
+}
+test('explicit per-copy authorized retirement preserves immutable quarantine and permanent SHA block; actual path absent only on confirmed apply',{skip:process.platform!=='linux'},()=>retirementFixture(async({f,args,row,stateFile,output,other,bytes,hash})=>{
+ const before=await fs.readFile(stateFile),originalQ=stableHash(row);
+ const noAuth=await reviewDomainRetirement({...args,authorizationReceipt:null});assert.equal(noAuth.status,'authorization-required');assert.equal(noAuth.digest,null);
+ await assert.rejects(reviewDomainRetirement({...args,authorizationReceipt:null,confirmDigest:RECEIPT}),/authorization receipt/);
+ await assert.rejects(reviewDomainRetirement({...args,planId:[args.planId,args.planId]}));
+ await assert.rejects(reviewDomainRetirement({...args,planId:[args.planId]}));
+ await assert.rejects(reviewDomainRetirement({...args,authorizationReceipt:[RECEIPT]}));
+ const r=await reviewDomainRetirement(args);assert.equal(r.status,'reviewable-quarantine-retirement');assert.deepEqual(await fs.readFile(stateFile),before);
+ await assert.rejects(reviewDomainRetirement({...args,confirmDigest:'0'.repeat(64)}),/confirmation digest changed/);
+ const lock=acquireLock(path.join(args.home,'schedule'));try{await assert.rejects(reviewDomainRetirement({...args,confirmDigest:r.digest}),/lock exists/);}finally{lock();}
+ const unrelated=path.join(path.dirname(output),'pending');await fs.writeFile(unrelated,'other');await assert.rejects(reviewDomainRetirement({...args,confirmDigest:r.digest}),/Pending transfer/);await fs.unlink(unrelated);
+ assert.deepEqual(await fs.readFile(output),bytes);
+ const done=await reviewDomainRetirement({...args,confirmDigest:r.digest});assert.equal(done.status,'quarantined-retired');
+ await assert.rejects(fs.lstat(output),/ENOENT/);assert.equal(await fs.readFile(other,'utf8'),'untouched');
+ assert.equal(stableHash(row),originalQ);assert.equal(row.payload.allowDeletion,false);
+ const state=JSON.parse(await fs.readFile(stateFile)),b=domainReacquisitionBlocks(state,f.store);assert.equal(b.globalUnsettled,false);assert(b.blocked.has(hash));
+ assert.equal(state.owned[hash].deletedAt,state.domainReacquisitions[args.planId].retiredAt);
+ // Another confirmation cannot repeat an unlink, even after retirement.
+ await assert.rejects(reviewDomainRetirement({...args,confirmDigest:r.digest}),/settled retained quarantine/);
+ // A duplicate completion remains ambiguous even with otherwise valid links.
+ const completed=f.rows.find(x=>x.id===done.completionId);f.rows.push({...completed,id:'duplicate-completion'});
+ assert(domainReacquisitionBlocks(state,f.store).globalUnsettled);f.rows.pop();
+ // Missing or altered retirement completion fails closed globally.
+ f.rows.find(x=>x.id===done.completionId).payload.intentDigest='0'.repeat(64);
+ assert(domainReacquisitionBlocks(state,f.store).globalUnsettled);
+}));
+test('late orphan intent after retirement publication prevents unlink; no automatic retry, permanent SHA block',{skip:process.platform!=='linux'},()=>retirementFixture(async({f,args,stateFile,output,other,bytes,hash})=>{
+ const r=await reviewDomainRetirement(args),add=f.store.add;
+ f.store.add=x=>{add(x);if(x.payload.kind==='domain-quarantine-retirement-intent-v1')add({id:'late-orphan',kind:'plan',payload:{kind:'domain-reacquisition-intent-v1',artifactId:'sha256:'+'e'.repeat(64),planId:'orphan'}});};
+ await assert.rejects(reviewDomainRetirement({...args,confirmDigest:r.digest}),/intent unresolved/);
+ assert.deepEqual(await fs.readFile(output),bytes);assert.equal(await fs.readFile(other,'utf8'),'untouched');
+ const state=JSON.parse(await fs.readFile(stateFile));assert.equal(state.domainReacquisitions[args.planId].phase,'quarantine-retirement-intent');const b=domainReacquisitionBlocks(state,f.store);assert(b.globalUnsettled);assert(b.blocked.has(hash));
+ await assert.rejects(reviewDomainRetirement({...args,confirmDigest:r.digest}),/settled retained quarantine/);
+}));
+test('retirement refuses tied/best/advanced/unknown ownership and cancellation after intent',{skip:process.platform!=='linux'},()=>retirementFixture(async({f,args,stateFile,output,bytes,hash})=>{
+ assert(retirementBestProof(f.state,f.store,hash).length);
+ f.b.quick.payload.summary.strictSuccessRate=.5;assert.throws(()=>retirementBestProof(f.state,f.store,hash),/best model|tied/);f.b.quick.payload.summary.strictSuccessRate=.25;
+ const original=JSON.parse(await fs.readFile(stateFile));
+ for(const change of [s=>s.best={sha256:hash},s=>s.owned[hash].cacheEvictionEligible=false,s=>s.practicalFollowups={other:{status:'unknown-cleanup'}},s=>s.attempts['baseline-c'].heldout={comparable:true}]){
+  const next=structuredClone(original);change(next);atomicPrivateJson(stateFile,next);await assert.rejects(reviewDomainRetirement(args));assert.deepEqual(await fs.readFile(output),bytes);
+ }
+ atomicPrivateJson(stateFile,original);const r=await reviewDomainRetirement(args),cancel=new AbortController(),add=f.store.add;
+ f.store.add=x=>{add(x);if(x.payload.kind==='domain-quarantine-retirement-intent-v1')cancel.abort();};
+ await assert.rejects(reviewDomainRetirement({...args,confirmDigest:r.digest,signal:cancel.signal}),/intent unresolved/);assert.deepEqual(await fs.readFile(output),bytes);
+ const state=JSON.parse(await fs.readFile(stateFile));assert(domainReacquisitionBlocks(state,f.store).globalUnsettled);
+}));
+
+test('orphan retirement intent before ledger publication blocks even valid retained quarantine',()=>{
+ const f=fixture(),q=quarantineFixture(f),e=quarantineEvidence({...f,...q}),row={id:'quarantine',kind:'plan',payload:e};f.rows.push(row);
+ f.state.domainReacquisitions[q.planId]={...q.entry,phase:'quarantined-retained',quarantineId:row.id,quarantinedAt:now};
+ assert.equal(domainReacquisitionBlocks(f.state,f.store).globalUnsettled,false);
+ f.rows.push({id:'orphan-retirement',kind:'plan',payload:{kind:'domain-quarantine-retirement-intent-v1',planId:q.planId,artifactId:'sha256:'+q.entry.artifactSha}});
+ const b=domainReacquisitionBlocks(f.state,f.store);assert(b.globalUnsettled);assert(b.retirementUnsettled);assert(b.blocked.has(q.entry.artifactSha));assert(domainReacquisitionFilter(f.state,f.store)('unrelated'));
+});
+
+test('independent advanced archive protects target despite unchanged ordinary attempts',{skip:process.platform!=='linux'},()=>retirementFixture(async({f,args,output,bytes,hash})=>{
+ const before=stableHash(f.state.attempts);
+ for(const payload of [
+  {kind:'coverage-batch',artifactId:'sha256:'+hash,manifest:{artifactSha256:hash}},
+  {kind:'run',level:'practical-heldout-v2',artifactId:'sha256:'+hash,summary:{measured:6}},
+  {kind:'trial',level:'professional-work-v1',artifactId:'sha256:'+hash},
+  {kind:'scheduled-study',artifactId:'sha256:'+hash},
+ ]){f.rows.push({id:'independent',kind:'plan',payload});await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);f.rows.pop();}
+ assert.equal(stableHash(f.state.attempts),before);assert.deepEqual(await fs.readFile(output),bytes);
+}));
+test('orphan arriving during final async directory checks fails synchronous replay before unlink',{skip:process.platform!=='linux'},()=>retirementFixture(async({f,args,stateFile,output,bytes})=>{
+ const r=await reviewDomainRetirement(args),add=f.store.add,list=f.store.list;let published=false,queued=false;
+ f.store.add=x=>{add(x);if(x.payload.kind==='domain-quarantine-retirement-intent-v1')published=true;};
+ f.store.list=o=>{const rows=list(o);if(published&&!queued){queued=true;queueMicrotask(()=>add({id:'late-final-orphan',kind:'plan',payload:{kind:'domain-reacquisition-intent-v1',artifactId:'sha256:'+'e'.repeat(64),planId:'orphan-final'}}));}return rows;};
+ await assert.rejects(reviewDomainRetirement({...args,confirmDigest:r.digest}),/intent unresolved/);assert(queued);assert.deepEqual(await fs.readFile(output),bytes);
+ const state=JSON.parse(await fs.readFile(stateFile));assert(domainReacquisitionBlocks(state,f.store).retirementUnsettled);
+}));
+
+import {summarizeDomainScorecard} from '../../src/enhanced/domain-scorecard.js';
+import {buildCases} from '../../src/enhanced/fixtures/suites.js';
+test('only independently guarded ordinary Quick legacy-partial projection is exempt from advanced protection',{skip:process.platform!=='linux'},()=>retirementFixture(async({f,args,output,bytes})=>{
+ const p=f.b.quick.payload,cases=buildCases('quick',42),card=summarizeDomainScorecard({scope:'legacy-partial',cases,results:[],budget:p.profileConfig.budget});
+ p.profileConfig.seed=42;p.caseIds=cases.map(c=>c.id);p.domainScorecard=card;
+ assert.equal((await reviewDomainRetirement(args)).status,'reviewable-quarantine-retirement'); // valid absent measured
+ p.measured=false;assert.equal((await reviewDomainRetirement(args)).status,'reviewable-quarantine-retirement');delete p.measured;
+ for(const bad of [{...card,scope:'dedicated'},{...card,scope:'unknown'},{...card,protocol:'other'},{...card,complete:true},{...card,cohortId:'unexpected'},{...card,rows:card.rows.map((r,i)=>i? r:{...r,trialRefs:[]})},{...card,rows:card.rows.map((r,i)=>i?r:{...r,observedFingerprint:{manifest:{}}})}]){
+  p.domainScorecard=bad;await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);
+ }
+ p.domainScorecard=card;
+ for(const [field,value] of [['measured',true],['cohortId','unexpected'],['manifest',{}],['trialRefs',[]],['fixtureProtocol','domain-scorecard-v1'],['scope','dedicated']]){
+  p[field]=value;await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);delete p[field];
+ }
+ p.profileConfig.extra={nested:{manifest:{}}};await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);delete p.profileConfig.extra;
+ f.b.life.payload.memorySafety.cleanup.confirmed=false;
+ await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);assert.deepEqual(await fs.readFile(output),bytes);
+}));

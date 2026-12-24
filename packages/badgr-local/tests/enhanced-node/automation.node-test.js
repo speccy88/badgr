@@ -1147,3 +1147,11 @@ test('existing low-disk descriptor does not bypass new headroom check after actu
  const r=await runAutomation({home,store,deps});assert(output);assert.equal(fs.existsSync(output),true);assert.equal(counters().executions,0);assert.match(r.results[0].reason,/Insufficient current disk headroom/);assert(r.results[0].catalogDescriptorId);
  const state=JSON.parse(fs.readFileSync(join(home,'automation-state.json')));assert(state.owned[hash(buffers.a)]);assert.equal(Object.values(state.attempts).some(a=>a.status==='running'||a.status==='completed'),false);
 }));
+
+test('orphan quarantine retirement blocks the whole automation cycle before discovery, acquisition or runtime',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true}});
+ store.add(envelope('plan',{kind:'domain-quarantine-retirement-intent-v1',planId:'a'.repeat(64),artifactId:'sha256:'+hash(buffers.a)}));
+ const deps={detect:async()=>{throw Error('must not detect')},discover:async()=>{throw Error('must not discover')},download:async()=>{throw Error('must not download')},execute:async()=>{throw Error('must not execute')}};
+ const result=await runAutomation({home,store,deps,force:true});assert.equal(result.status,'blocked');assert.match(result.reason,/retirement is unresolved/);
+ assert.equal(store.list({kind:'plan',payloadKind:'automation-cycle'}).length,0);
+}));

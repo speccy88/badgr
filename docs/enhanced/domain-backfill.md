@@ -111,3 +111,43 @@ retention intent/unlink and cache-eviction unlink independently rechecks the
 current ledger/archive. Retention refreshes its snapshot after mutation.
 Interrupted or malformed evidence still blocks; archived scores, storage
 reserve and retention rules are unchanged.
+
+### Separately authorized retirement of one already-settled quarantine
+
+A retained quarantine's original `allowDeletion:false` remains immutable and
+does not authorize ordinary eviction. The optional operator-only retirement
+review can release a solely Badgr-owned unusable cache copy **only after a new,
+explicit user authorization naming that exact copy**. Do not manufacture an
+authorization receipt: an operator must bind a digest of the separately
+verified authorization to the specific plan/quarantine and use it in the
+private JSON configuration. No scheduled/automatic code calls this command.
+
+```sh
+badgr enhance domain-retire-quarantine --home PRIVATE_HOME --config review.json --dry-run
+```
+
+The private `review.json` contains one exact `planId`, `quarantineId` and
+`authorizationReceipt` (64-hex digest). Without the receipt, review cannot
+produce an executable confirmation digest. With the receipt, the command
+independently checks the original immutable quarantine and healthy no-score
+lifecycle, no active or unresolved work, no best or tied/advanced result,
+strictly stronger archived comparable benchmarks, absence of independent advanced
+reports or finalized cohorts, current anonymous pinned
+public publisher metadata (this proves current public immutable metadata, not
+a guaranteed future download), and complete original SHA/ownership under both
+private locks. It does not download weights. The output digest binds the exact
+copy, reviewed evidence and authorization. Add that exact `confirmDigest` to
+the configuration for a separate explicit apply; never pass a list of files.
+
+Apply revalidates the same evidence, current metadata and the 2 GiB reserve.
+It archives a new narrowly scoped retirement intent before unlink, atomically
+blocks further historical work, re-verifies the exact private file, unlinks
+only that path, syncs the directory and proves actual absence and observed free
+space. A distinct completion and atomic retired ledger preserve the original
+quarantine, all archived scores and the permanent exact-SHA exclusion. No
+future automatic retry, reacquisition or ordinary deletion authority is granted.
+If intent or completion is absent, duplicated, interrupted or ambiguous,
+retain any surviving bytes and block all subsequent benchmark/acquisition/eviction work until explicit review.
+Do not manually edit the ledger, retry unlink, infer a deletion or recreate
+missing bytes. An explicit separate reconciliation is required. Reassess real
+disk capacity before reviewing another copy.
