@@ -6,14 +6,16 @@ import {execFileSync} from 'node:child_process';
 import {stableHash,contributionDigest,validateContribution} from '../schema.mjs';
 import {finalizeCoverageBatch} from '../../packages/badgr-local/src/enhanced/coverage-finalization.js';
 import {coverageManifest,runCoverageBatch} from '../../packages/badgr-local/src/enhanced/coverage-resume.js';
+import {buildCases} from '../../packages/badgr-local/src/enhanced/fixtures/suites.js';
+import {summarizeTrials} from '../../packages/badgr-local/src/enhanced/tune.js';
 import {verifyPrivateCoverageArchive} from '../coverage-audit.mjs';
 import {summarizeGuardedArchive} from '../convert.mjs';
 const sha='a'.repeat(64),rev='b'.repeat(40),raw=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex'),files=['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js'];
-async function archive({finalized=false,batchCount=3,backfill=false,reacquired=false}={}){
+async function archive({finalized=false,batchCount=3,backfill=false,reacquired=false,companion=false}={}){
  const git=args=>execFileSync('git',args,{maxBuffer:16*2**20});const commit=git(['rev-parse','HEAD']).toString().trim();
  const entries=finalized?git(['ls-tree','-r','-z',commit,'--','packages/badgr-local/src','packages/shared','packages/badgr-local/package.json','package.json','package-lock.json']).toString().split('\0').filter(Boolean).map(x=>{const q=x.match(/^100[67][45][45] blob ([a-f0-9]{40})\t(.+)$/s);return {path:q[2],gitBlob:q[1],sha256:createHash('sha256').update(git(['cat-file','blob',q[1]])).digest('hex')}}).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0):[];
  const proof=finalized?{protocol:'verified-git-closure-v1',commit,files:entries,closureDigest:stableHash(entries)}:null;
- const hw={platform:'linux',architecture:'x64',release:'fixture',memory:{totalBytes:8*2**30,unified:false},cpu:{model:'Intel Core i7',logicalCores:4,physicalCores:null,instructionSets:[]},gpus:[],runtimes:{'llama.cpp-cpu':{version:'1234'}}},adapter={kind:'llama.cpp-cpu',model:'fixture'},sandbox={verified:true,adapter:'rootless-podman',imageId:'sha256:'+sha,memoryMiB:256,cpus:1,maxPids:64};
+ const hw={...(companion?{source:'detected'}:{}),platform:'linux',architecture:'x64',release:'fixture',memory:{totalBytes:8*2**30,unified:false},cpu:{model:'Intel Core i7',logicalCores:4,physicalCores:null,instructionSets:[]},gpus:[],runtimes:{'llama.cpp-cpu':{version:'1234'}}},adapter={kind:'llama.cpp-cpu',model:'fixture'},sandbox={verified:true,adapter:'rootless-podman',imageId:'sha256:'+sha,memoryMiB:256,cpus:1,maxPids:64};
  const identity=coverageManifest({protocol:'domain-scorecard-v1',artifactSha256:sha,revision:rev,instance:sha,engine:{executable:sha,version:'1234',libraries:[]},hardware:{platform:hw.platform,release:hw.release,architecture:hw.architecture,cpu:hw.cpu,memory:hw.memory,gpus:hw.gpus,runtimeVersion:hw.runtimes['llama.cpp-cpu'].version},launchConfig:{contextTokens:4096},actualConfig:{contextTokens:4096},args:['-m','/private/model.gguf'],sandbox,budget:{context:4096,maxTokens:768},adapter,runnerHashes:Object.fromEntries(files.map(f=>[f,createHash('sha256').update(fs.readFileSync(new URL('../../packages/badgr-local/src/enhanced/'+f,import.meta.url))).digest('hex')])),residency:'cpu-reported',runnerSourceProof:proof});
  const records=[],store={listCoverageBatches:()=>records.filter(r=>r.payload.kind==='coverage-batch'),listCoverageFinalizations:()=>records.filter(r=>r.payload.kind==='coverage-finalization'),findCoverageLifecycle:id=>records.find(r=>r.payload.kind==='scheduled-result'&&r.payload.scheduleRunId===id),get:id=>records.find(r=>r.id===id)};
  let link=null;
@@ -26,9 +28,20 @@ async function archive({finalized=false,batchCount=3,backfill=false,reacquired=f
 
  }
  let final;for(let i=0;i<batchCount;i++){
-  const record=(kind,payload)=>{const id='r-'+String(records.length).padStart(4,'0');records.push({schema:1,id,kind,at:new Date(1700000000000+records.length*1000).toISOString(),payload:{...payload,scheduled:true,scheduleRunId:'batch-'+i,artifactId:'sha256:'+sha,hardware:hw}});return id};
+  const record=(kind,payload)=>{const id='r-'+String(records.length).padStart(4,'0');records.push({schema:1,id,kind,at:new Date(1700000000000+records.length*1000).toISOString(),payload:{...payload,scheduled:true,scheduleRunId:'batch-'+i,artifactId:'sha256:'+sha,hardware:hw,...(companion?{automationIdentity:'auto-'+i}:{})}});return id};
   const b=await runCoverageBatch({identity,store,adapter,sandbox,batchCap:9,maxStudyMs:900000,record,suite:async({cases})=>({results:cases.map(c=>({id:c.id,version:c.version,category:c.category,mode:c.mode,seed:c.seed,budget:identity.manifest.budget,model:adapter.model,adapter:adapter.kind,framework:'reference',frameworkVersion:null,fixtureHash:raw(c.fixture),isolation:c.mode==='agent'?sandbox:null,status:'completed',strictSuccess:true,functionalSuccess:true,elapsedSeconds:2}))})});
-  const batchId=record('plan',{...b,...(link&&i===0?{domainBackfill:link}:{})}),peak=(i+1)*2**30;final=record('plan',{kind:'scheduled-result',completed:true,failure:null,reportIds:[batchId],engineEvidence:{version:'1234'},memorySafety:{kind:'llama.cpp-cpu',breach:null,cleanup:{confirmed:true},killRequested:false,swapoutDelta:0,residency:'cpu-reported',devicePeakBytes:peak,peakRssBytes:peak,ceilingBytes:8*2**30,hostReserveBytes:2**30,minHostAvailableBytes:4*2**30-i*2**29,processSamples:4,sampleIntervalMs:200}});
+  const batchId=record('plan',{...b,...(link&&i===0?{domainBackfill:link}:{})}),peak=(i+1)*2**30;
+  const baselineIds=[];
+  if(companion&&i===0){
+   const profileConfig={runtimeKind:adapter.kind,launchConfig:identity.manifest.launchConfig,budget:{context:4096,maxTokens:256,timeoutMs:60000,requestTimeoutMs:30000},seed:42};
+   const trials=['short-math','strict-json','bilingual'].map((caseId,j)=>({caseId,repetition:0,seed:42+j,warmup:false,status:'ok',elapsedMs:300,usage:{outputTokens:32},metrics:{generationTokensPerSecond:40+j,promptTokensPerSecond:500,ttftMs:100,endToEndOutputTokensPerSecond:30}}));
+   for(const trial of trials)record('performance',{kind:'trial',runId:'perf-fixture',trial});
+   baselineIds.push(record('performance',{kind:'run',runId:'perf-fixture',profileConfig,benchmarkVersion:'runtime-smoke-v1',settings:{temperature:.2,top_p:.95,maxTokens:128,timeoutMs:30000,repetitions:1,warmups:0,seed:42},warmupResults:[],trials,summary:summarizeTrials(trials)}));
+   const cases=buildCases('quick',42),qTrials=cases.map((c,j)=>({id:c.id,version:c.version,seed:c.seed,caseHash:raw(c),fixtureHash:raw(c.fixture??{}),strictSuccess:j===0,functionalSuccess:j===0,status:j===0?'completed':'model_failure',elapsedSeconds:2,trace:[{private:'PRIVATE TRACE'}],content:'PRIVATE PROMPT'}));
+   for(const trial of qTrials)record('agent',{kind:'trial',runId:'quick-fixture',trial});
+   baselineIds.push(record('agent',{kind:'run',runId:'quick-fixture',level:'quick',framework:'reference',frameworkVersion:null,profileConfig,requestedCases:cases.length,completedCases:cases.length,caseIds:cases.map(c=>c.id),summary:{attempted:cases.length,measured:cases.length,infrastructureFailures:0,disabled:0,cancelled:0,strictSuccesses:1,functionalSuccesses:1,elapsedSeconds:8}}));
+  }
+  final=record('plan',{kind:'scheduled-result',completed:true,failure:null,reportIds:[...baselineIds,batchId],engineEvidence:{version:'1234'},memorySafety:{kind:'llama.cpp-cpu',breach:null,cleanup:{confirmed:true},killRequested:false,swapoutDelta:0,residency:'cpu-reported',devicePeakBytes:peak,peakRssBytes:peak,ceilingBytes:8*2**30,hostReserveBytes:2**30,minHostAvailableBytes:4*2**30-i*2**29,processSamples:4,sampleIntervalMs:200}});
   if(finalized){const finalization=await finalizeCoverageBatch({store,batchId,lifecycleId:final,verifySource:async()=>proof});assert.ok(finalization);record('plan',finalization)}
  }
  return {records,runId:final,revision:rev,artifactSha256:sha,badgrCommit:commit};
@@ -44,3 +57,35 @@ test('forged finalization digest, stale commit and missing finalization fail clo
 test('guarded backfill publishes only independent domain observations; forged or missing historical link fails closed',async()=>{const {records,...o}=await archive({finalized:true,batchCount:1,backfill:true});const options={...o,modelRepo:'fixture/model',quantization:'Q4_K_M'},out=summarizeGuardedArchive(records,options);assert.equal(out.results.length,1);assert.equal(out.results[0].coverageScorecard.measured,9);assert.equal(out.results[0].coverageScorecard.scorecard.rows.every(r=>r.measured===1),true);assert.equal(out.results[0].comparable,false);const bad=structuredClone(records);bad.find(r=>r.id==='historical-quick').payload.profileConfig.launchConfig.contextTokens=8192;assert.throws(()=>summarizeGuardedArchive(bad,options));});
 
 test('reacquired independent domain-only contribution verifies publisher intent and acquisition archive, never copies old scores',async()=>{const {records,...o}=await archive({finalized:true,batchCount:1,backfill:true,reacquired:true}),options={...o,modelRepo:'fixture/model',quantization:'Q4_K_M'};const out=summarizeGuardedArchive(records,options);assert.equal(out.results.length,1);assert.equal(out.results[0].coverageScorecard.measured,9);assert.equal(out.results[0].comparable,false);for(const mutate of [r=>r.splice(r.findIndex(v=>v.id==='acquisition-verified'),1),r=>r.find(v=>v.id==='acquisition-intent').payload.descriptor.revision='c'.repeat(40),r=>{r.find(v=>v.id==='acquisition-intent').payload.descriptor.sizeBytes=456;r.find(v=>v.id==='acquisition-verified').payload.bytes=456;}]){const bad=structuredClone(records);mutate(bad);assert.throws(()=>summarizeGuardedArchive(bad,options));}});
+
+
+test('explicit coverage companion preserves original coverage ID, exports one exact runtime smoke and Quick observation without pooling',async()=>{
+ const {records,...o}=await archive({finalized:true,batchCount:1,companion:true}),opts={...o,modelRepo:'fixture/model',quantization:'Q4_K_M'},before=stableHash(records);
+ const coverage=summarizeGuardedArchive(records,opts),companion=summarizeGuardedArchive(records,{...opts,mode:'coverage-companion'});
+ assert.equal(stableHash(records),before);assert.equal(coverage.contributionId,summarizeGuardedArchive(records,opts).contributionId);
+ assert.notEqual(companion.contributionId,coverage.contributionId);assert.equal(companion.contributionId,summarizeGuardedArchive(records,{...opts,mode:'coverage-companion'}).contributionId);
+ assert.equal(coverage.results.length,1);assert.equal(coverage.results[0].coverageScorecard.measured,9);assert.equal(coverage.results[0].comparable,false);
+ assert.equal(companion.provenance.evidence,'completed-guarded-lifecycle');assert.equal(companion.results.length,2);
+ const perf=companion.results.find(r=>r.kind==='performance'),quick=companion.results.find(r=>r.kind==='agent');
+ assert.equal(perf.protocol.suite,'runtime-smoke');assert.equal(perf.comparable,false);assert.equal(perf.metrics.generationTokensPerSecond,41);
+ assert.equal(quick.protocol.suite,'quick');assert.equal(quick.comparable,true);assert.equal(quick.metrics.measured,4);assert.equal(quick.metrics.strictSuccesses,1);assert(!quick.coverageScorecard);
+ const json=JSON.stringify(companion);for(const secret of ['PRIVATE TRACE','PRIVATE PROMPT','cohortId','runnerSourceProof','perf-fixture','quick-fixture'])assert(!json.includes(secret));
+});
+test('companion fails closed on absent/forged same-lifecycle trials, duplicate reports, nonfinalized or domain-only archive',async()=>{
+ const {records,...o}=await archive({finalized:true,batchCount:1,companion:true}),opts={...o,modelRepo:'fixture/model',quantization:'Q4_K_M',mode:'coverage-companion'};
+ const prior=structuredClone(records);
+ for(const mutate of [
+  r=>r.splice(r.findIndex(x=>x.kind==='performance'&&x.payload.kind==='trial'),1),
+  r=>r.find(x=>x.kind==='performance'&&x.payload.kind==='trial').payload.trial.metrics.generationTokensPerSecond=9000,
+  r=>r.find(x=>x.kind==='performance'&&x.payload.kind==='run').payload.summary.generationTokensPerSecond.median=9000,
+  r=>r.find(x=>x.kind==='agent'&&x.payload.level==='quick'&&x.payload.kind==='run').payload.summary.strictSuccesses=4,
+  r=>r.find(x=>x.kind==='agent'&&x.payload.kind==='trial').payload.trial.fixtureHash='f'.repeat(64),
+  r=>r.find(x=>x.kind==='agent'&&x.payload.kind==='trial').payload.automationIdentity='unrelated',
+  r=>r.find(x=>x.kind==='performance'&&x.payload.kind==='run').payload.profileConfig.launchConfig.contextTokens=8192,
+  r=>r.find(x=>x.kind==='performance'&&x.payload.kind==='run').payload.hardware={...r.find(x=>x.kind==='performance'&&x.payload.kind==='run').payload.hardware,cpu:{model:'Intel Core other',logicalCores:4}},
+  r=>r.find(x=>x.payload.kind==='scheduled-result').payload.reportIds.push(r.find(x=>x.payload.kind==='scheduled-result').payload.reportIds[0]),
+  r=>r.splice(r.findIndex(x=>x.payload.kind==='coverage-finalization'),1),
+  r=>r.find(x=>x.payload.kind==='scheduled-result').payload.memorySafety.cleanup.confirmed=false
+ ]){const copy=structuredClone(prior);mutate(copy);assert.throws(()=>summarizeGuardedArchive(copy,opts));}
+ const domainOnly=await archive({finalized:true,batchCount:1});assert.throws(()=>summarizeGuardedArchive(domainOnly.records,{...opts,...domainOnly,mode:'coverage-companion'}),/requires one exact linked performance run and Quick run|Companion lifecycle identity unavailable/);
+});

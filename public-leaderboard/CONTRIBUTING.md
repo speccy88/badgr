@@ -288,3 +288,31 @@ The matrix renders at most 250 filtered rows at a time and reports its full coun
 The explorer's minimum strict-quality filter includes all observed agent-suite
 aggregates, including dedicated and cumulative scorecards, but never unmeasured
 zero-denominator results.
+
+### Complementary baseline observations from a finalized coverage lifecycle
+
+A completed guarded lifecycle can contain both its original performance/Quick
+runs and a separately finalized domain coverage batch. The default converter
+continues to emit the same canonical **coverage-only** contribution as before.
+To export the distinct, complementary baseline observation, repeat the exact
+command with `--mode coverage-companion` and a private review directory. Do not
+remove coverage records or edit the lifecycle's linked report IDs.
+
+This opt-in mode first replays the untouched, finalized coverage chain and
+exact archived source closure using the trusted checkout (the runner source
+must still match the benchmark's real commit). It then requires one linked
+performance run and one Quick run on that same exact lifecycle, verifies full
+hardware/runtime and configuration identity, checks unique immutable trial
+links and reconstructs the published performance medians and Quick case
+outcomes. A coverage-only or historical backfill lifecycle cannot recycle old
+baseline scores. A failed, unfinalized, mismatched or incomplete baseline
+fails closed. Native smoke remains informational; Quick retains the ordinary
+matched-protocol status.
+
+The result is one ordinary schema-v1 guarded-lifecycle contribution containing
+only performance and Quick, with its own deterministic digest. Coverage is
+not copied, merged or counted twice. Repeated exports of the same intact
+lifecycle produce the same digest, not a new observation. Keep the existing
+coverage contribution unchanged and review the separate companion summary;
+do not add another copy of an identical ordinary contribution. No source
+private record IDs, trial content, paths or prompts enter public output.

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {parseArgs} from 'node:util';
 import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
 import {verifyPrivateCoverageArchive} from './coverage-audit.mjs';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {SCHEMA_VERSION,stableHash,contributionDigest,protocolDigest,normalizeDevice,normalizeRuntimeVersion,validateContribution,validateDomainScorecard} from './schema.mjs';
@@ -133,17 +134,27 @@ function agentResult(p,records,guard,commit,runtime){
  if(Object.hasOwn(p,'domainScorecard'))out.domainScorecard=verifiedDomainScorecard(p,records,guard).card;return out;
 }
 /** Accepts a private enhanced export. Only allowlisted fields flow to output. */
-export function summarizeGuardedArchive(records,{runId,modelRepo,revision,quantization,badgrCommit}){
+export function summarizeGuardedArchive(records,{runId,modelRepo,revision,quantization,badgrCommit,mode='default'}){
+ assert(['default','coverage-companion'].includes(mode),'Unknown contribution export mode');
  assert(Array.isArray(records)&&records.length<=100000,'Invalid private archive records');
  const seen=new Set();
  for(const record of records){assert(record?.schema===1&&typeof record.id==='string'&&!seen.has(record.id),'Invalid or duplicate private record ID');seen.add(record.id);}
  const byId=new Map(records.map(r=>[r.id,r]));
  const guardRow=byId.get(runId),guard=guardRow?.payload;
  assert(guardRow?.kind==='plan'&&guard?.kind==='scheduled-result'&&guard.scheduled===true&&guard.completed===true&&Array.isArray(guard.reportIds)&&guard.reportIds.length>0&&guard.reportIds.length<=4096,'Select a completed guarded scheduled-result record');
- if(guard.reportIds.some(id=>byId.get(id)?.payload?.kind==='coverage-batch'))return summarizeFinalizedCoverage(records,{runId,modelRepo,revision,quantization,badgrCommit});
+ const coverageLinked=guard.reportIds.filter(id=>byId.get(id)?.payload?.kind==='coverage-batch');
+ if(mode==='default'&&coverageLinked.length)return summarizeFinalizedCoverage(records,{runId,modelRepo,revision,quantization,badgrCommit});
+ if(mode==='coverage-companion'){
+  assert(coverageLinked.length===1,'Companion requires exactly one linked finalized coverage batch');
+  // Prove the untouched source/lifecycle/cohort first. Never hide the batch
+  // or edit archived reportIds to force the ordinary converter branch.
+  summarizeFinalizedCoverage(records,{runId,modelRepo,revision,quantization,badgrCommit});
+ }
+
  const artifactSha=HASH.exec(guard.artifactId??'')?.[1]?.toLowerCase();
  assert(artifactSha&&typeof guard.scheduleRunId==='string','Verified artifact identity missing');
- const rows=guard.reportIds.map(id=>byId.get(id)).filter(r=>['performance','agent'].includes(r?.kind)&&r.payload?.kind==='run');
+ let rows=guard.reportIds.map(id=>byId.get(id)).filter(r=>['performance','agent'].includes(r?.kind)&&r.payload?.kind==='run');
+ if(mode==='coverage-companion')rows=verifiedCompanionRows(records,byId,guard,byId.get(coverageLinked[0]).payload.manifest,rows);
  assert(rows.length>0,'Linked benchmark summaries missing');
  assert(!rows.some(r=>r.payload.level==='practical-heldout-v2'||Object.hasOwn(r.payload,'practicalScorecard')),'Practical holdout v2 lifecycle is private pending public-protocol review');
  assert(rows.every(r=>r.payload.scheduled===true&&r.payload.scheduleRunId===guard.scheduleRunId&&r.payload.artifactId===guard.artifactId&&r.payload.profileConfig),'Linked benchmark identity mismatch');
@@ -153,9 +164,44 @@ export function summarizeGuardedArchive(records,{runId,modelRepo,revision,quanti
  assert(rows.every(r=>(['domain-scorecard-v1','professional-work-v1'].includes(r.payload.level)?stableHash(physical(r.payload.profileConfig))===stableHash(physical(profile))&&stableHash(r.payload.profileConfig.budget)===stableHash({...profile.budget,maxTokens:Math.max(profile.budget.maxTokens,768)}):stableHash(r.payload.profileConfig)===stableHash(profile))&&stableHash(matchedHardware(r.payload.hardware,runtime.backend))===stableHash(matchedHardware(h,runtime.backend))),'Mixed hardware or launch profiles in lifecycle');
  const hardware=matchedHardware(h,runtime.backend),memory=guardedMemory(guard,runtime);
  const results=rows.map(r=>r.kind==='performance'?performanceResult(r.payload,badgrCommit,runtime):agentResult(r.payload,records,guard,badgrCommit,runtime)).filter(Boolean);
+ if(mode==='coverage-companion')assert(results.length===2&&results.some(r=>r.kind==='performance')&&results.some(r=>r.kind==='agent'&&r.protocol.suite==='quick'),'Companion requires both observed runtime and Quick metrics');
  const contribution={schemaVersion:SCHEMA_VERSION,contributionId:null,provenance:{badgrCommit,evidence:'completed-guarded-lifecycle',artifactCheck:'sha256-verified-by-workflow',modelMetadata:'operator-declared-public-revision'},
   hardware,model:{repository:modelRepo,revision:revision.toLowerCase(),quantization:quantization.toUpperCase(),artifactSha256:artifactSha},runtime,memory,results};
  contribution.contributionId=contributionDigest(contribution);return validateContribution(contribution);
+}
+function verifiedCompanionRows(records,byId,guard,manifest,rows){
+ assert(new Set(guard.reportIds).size===guard.reportIds.length&&guard.reportIds.every(id=>byId.has(id)),'Companion lifecycle has missing or duplicate report links');
+ assert(typeof guard.automationIdentity==='string'&&guard.automationIdentity.length>0&&typeof guard.scheduleRunId==='string'&&guard.scheduleRunId.length>0,'Companion lifecycle identity unavailable');
+ const perf=rows.filter(r=>r.kind==='performance'),quick=rows.filter(r=>r.kind==='agent'&&r.payload.level==='quick');
+ assert(perf.length===1&&quick.length===1,'Companion requires one exact linked performance run and Quick run');
+ const selected=rows.filter(r=>r.id===perf[0].id||r.id===quick[0].id);
+ const {hardwareProfile}=require('../packages/badgr-local/src/enhanced/coverage-resume.js');
+ const {summarizeTrials}=require('../packages/badgr-local/src/enhanced/tune.js');
+ const sameLink=p=>p.scheduled===true&&p.scheduleRunId===guard.scheduleRunId&&p.automationIdentity===guard.automationIdentity&&p.artifactId===guard.artifactId;
+ const sameHardware=p=>stableHash(hardwareProfile(p.hardware,manifest.adapter.kind))===stableHash(manifest.hardware);
+ assert(selected.every(r=>sameLink(r.payload)&&sameHardware(r.payload)&&r.payload.profileConfig?.runtimeKind===manifest.adapter.kind&&stableHash(r.payload.profileConfig.launchConfig)===stableHash(manifest.launchConfig)),'Companion runtime/Quick identity differs from finalized coverage manifest');
+ const p=perf[0].payload,q=quick[0].payload;
+ assert(typeof p.runId==='string'&&p.runId.length>0&&typeof q.runId==='string'&&q.runId.length>0&&p.runId!==q.runId,'Companion run identity unavailable');
+ assert(Array.isArray(p.trials)&&Array.isArray(p.warmupResults)&&p.trials.length>0&&p.trials.length+p.warmupResults.length<=31000,'Companion performance trials missing or excessive');
+ const native=[...p.trials,...p.warmupResults],linked=records.filter(r=>r.kind==='performance'&&r.payload?.kind==='trial'&&r.payload.runId===p.runId);
+ assert(linked.length===native.length&&linked.every(r=>sameLink(r.payload)&&sameHardware(r.payload)),'Companion performance trial archive has missing/mismatched links');
+ const identity=t=>stableHash([t.caseId,t.repetition,t.seed,t.warmup]);
+ const hashes=new Map(linked.map(r=>[identity(r.payload.trial??{}),stableHash(r.payload.trial??{})]));
+ assert(hashes.size===native.length&&new Set(native.map(identity)).size===native.length&&native.every(t=>hashes.get(identity(t))===stableHash(t)),'Companion performance trial archive differs from embedded observations');
+ // Recompute only trusted published numeric fields and counters. Never infer
+ // generation timing from total wall time or turn a smoke run into full inference.
+ const observed=summarizeTrials(p.trials),summary=p.summary;
+ for(const k of ['trials','completed','infrastructureFailures'])assert(observed[k]===summary?.[k],'Companion performance counts differ from linked trials');
+ for(const k of ['generationTokensPerSecond','promptTokensPerSecond','ttftMs','endToEndOutputTokensPerSecond'])assert(observed[k]?.median===summary?.[k]?.median,'Companion performance metrics differ from linked trials');
+ const qTrials=records.filter(r=>r.kind==='agent'&&r.payload?.kind==='trial'&&r.payload.runId===q.runId);
+ assert(qTrials.length===q.requestedCases&&qTrials.every(r=>sameLink(r.payload)&&sameHardware(r.payload)),'Companion Quick trial archive has missing/mismatched links');
+ const {buildCases}=require('../packages/badgr-local/src/enhanced/fixtures/suites.js');
+ const expected=buildCases('quick',q.profileConfig.seed),byCase=new Map(qTrials.map(r=>[r.payload.trial?.id,r.payload.trial])),rawHash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+ assert(q.requestedCases===expected.length&&q.caseIds?.length===expected.length&&byCase.size===expected.length&&expected.every((c,i)=>{
+  const t=byCase.get(c.id);
+  return q.caseIds[i]===c.id&&t?.version===c.version&&t.seed===c.seed&&t.caseHash===rawHash(c)&&t.fixtureHash===rawHash(c.fixture??{});
+ }),'Companion Quick cases differ from trusted exact fixtures');
+ return selected;
 }
 function summarizeFinalizedCoverage(records,{runId,modelRepo,revision,quantization,badgrCommit}){
  const guard=records.find(r=>r.id===runId)?.payload,batch=records.find(r=>guard.reportIds.includes(r.id)&&r.payload?.kind==='coverage-batch')?.payload,m=batch?.manifest;
@@ -175,9 +221,9 @@ function readPrivate(file){
  return parsed.records;
 }
 export function main(args=process.argv.slice(2)){
- const {values}=parseArgs({args,options:Object.fromEntries(['input','run-id','model-repo','revision','quantization','badgr-commit','output'].map(key=>[key,{type:'string'}])),strict:true});
+ const {values}=parseArgs({args,options:Object.fromEntries(['input','run-id','model-repo','revision','quantization','badgr-commit','output','mode'].map(key=>[key,{type:'string'}])),strict:true});
  for(const key of ['input','run-id','model-repo','revision','quantization','badgr-commit','output'])assert(values[key],'Missing required option --'+key);
- const row=summarizeGuardedArchive(readPrivate(values.input),{runId:values['run-id'],modelRepo:values['model-repo'],revision:values.revision,quantization:values.quantization,badgrCommit:values['badgr-commit']});
+ const row=summarizeGuardedArchive(readPrivate(values.input),{runId:values['run-id'],modelRepo:values['model-repo'],revision:values.revision,quantization:values.quantization,badgrCommit:values['badgr-commit'],mode:values.mode??'default'});
  fs.mkdirSync(values.output,{recursive:true,mode:0o700});
  const root=fs.realpathSync(values.output),target=path.join(root,row.contributionId+'.json');
  // Exclusive writes make duplicate contributions reviewable, not overwrite existing work.
