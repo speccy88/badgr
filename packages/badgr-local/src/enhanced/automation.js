@@ -953,7 +953,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         const budgetMs=Math.min(plan.domainBudgetMs,plan.expiresAt-now(),Math.max(0,p.maxRunMinutes*60000-(now()-started)));
         if(budgetMs<plan.requiredDomainMs)throw Error('Insufficient guarded domain time after transfer');
         reacquisition={plan,selected,approved};
-        choice={cohortId:plan.id,backfill:{...plan.backfill,artifactOrigin:'reacquired-exact-publisher',reacquisitionIntentId:intent.id,reacquisitionVerifiedId:acquisitionId},manifest:{budget:plan.budget},artifactSha:plan.artifactSha,baselineKey:plan.baselineKey,candidate:selected,entry:newOwned,known:0,expected:p.domainTier==='professional'?24:27,expires:plan.expiresAt,launchConfig:plan.launchConfig,budgetMs};
+        choice={cohortId:plan.id,backfill:{...plan.backfill,artifactOrigin:'reacquired-exact-publisher',reacquisitionIntentId:intent.id,reacquisitionIntentDigest:stableHash(intent),reacquisitionVerifiedId:acquisitionId,reacquisitionVerifiedDigest:stableHash(store.get(acquisitionId))},manifest:{budget:plan.budget},artifactSha:plan.artifactSha,baselineKey:plan.baselineKey,candidate:selected,entry:newOwned,known:0,expected:p.domainTier==='professional'?24:27,expires:plan.expiresAt,launchConfig:plan.launchConfig,budgetMs};
         base.domainReacquisition={status:'artifact-verified',artifactId:'sha256:'+plan.artifactSha,acquisitionId,transferredBytes:transferred,measured:false};
        }
       }catch(e){

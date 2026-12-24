@@ -942,3 +942,10 @@ test('interrupted historic reacquisition blocks all future same-artifact acquisi
 test('finalized domain-only reacquisition honors authorized exact retention unlink and never repeats', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({cleanup:true}));
 
 test('unresolved guard after historical transfer retains exact bytes and blocks future ordinary use', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({guardFail:true}));
+
+test('historical reacquisition preference defaults off and cannot enable without explicit domain and download policy',()=>exchange(async(home,store)=>{
+ assert.equal(getAutomationStatus({home,store}).settings.domainBackfillReacquire,false);
+ assert.throws(()=>configureAutomation({home,updates:{domainBackfillReacquire:true}}),/requires explicit retained backfill/);
+ const p=configureAutomation({home,updates:{domainStudy:true,domainStudyPolicy:'all-completed',domainResume:true,domainBackfill:true,domainBackfillReacquire:true,allowDownloads:true}});
+ assert.equal(p.domainBackfillReacquire,true);assert.throws(()=>configureAutomation({home,updates:{allowDownloads:false}}),/requires explicit retained backfill/);
+}));
