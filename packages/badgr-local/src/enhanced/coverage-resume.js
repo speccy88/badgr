@@ -123,6 +123,7 @@ export function coverageManifest({protocol,artifactSha256,revision,instance,engi
 }
 export async function collectCoverageIdentity({protocol,candidate,hardware,launchConfig,load,backend,sandbox,budget,adapter,home,signal,hashEngine=engineHash,verifySource=verifyRunnerSource}){
  if(candidate.backend.optimization)throw Error('Coverage resume with mutable SSD optimization is unsupported');
+ if(adapter?.kind!==candidate.backend.kind)throw Error('Coverage native adapter identity mismatch');
  if(!REV.test(candidate.revision??''))throw Error('Immutable publisher revision unavailable');
  if(signal?.aborted)throw Error('Coverage identity cancelled');
  const stop=AbortSignal.any([AbortSignal.timeout(ENGINE_HASH_LIMITS.deadlineMs),...(signal?[signal]:[])]);

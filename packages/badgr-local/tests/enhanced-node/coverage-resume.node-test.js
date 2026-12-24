@@ -92,3 +92,8 @@ test('earlier runtime library reassessed at end of the complete hash sequence',a
   await assert.doesNotReject(verifyHashProofs([await lockedHash(a,{returnProof:true}),second]));
  }finally{await fs.rm(dir,{recursive:true,force:true});}
 });
+import {collectCoverageIdentity} from '../../src/enhanced/coverage-resume.js';
+test('coverage collector fails before file hashing if adapter transport label differs from exact native runtime',async()=>{
+ const candidate={revision:REV,backend:{kind:'llama.cpp-cuda'}};
+ await assert.rejects(collectCoverageIdentity({candidate,adapter:{kind:'llama.cpp'},hashEngine:()=>{throw Error('must not hash')}}),/native adapter identity mismatch/);
+});

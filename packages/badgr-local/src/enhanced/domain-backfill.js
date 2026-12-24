@@ -35,7 +35,11 @@ export function verifyDomainBackfillLink(store,link,manifest){
   if(link.finalizationDigest!==stableHash(finalization)||link.baselineLifecycleDigest!==stableHash(life)||!equal(physical(execution),physical(manifest)))throw Error('Backfill physical provenance mismatch');
  }else{
   const {execution:m,life,quick}=guardedDomainBaseline(store,link.baselineLifecycleId);
-  if(link.baselineLifecycleDigest!==stableHash(life)||link.baselineQuickDigest!==stableHash(quick)||m.artifactSha256!==manifest.artifactSha256||!equal(m.hardware,manifest.hardware)||!equal(m.launchConfig,manifest.launchConfig)||m.engine.version!==manifest.engine.version||m.adapter.kind!==manifest.adapter.kind)throw Error('Backfill historical configuration mismatch');
+  const checks=[['baseline-lifecycle',link.baselineLifecycleDigest===stableHash(life)],['baseline-quick',link.baselineQuickDigest===stableHash(quick)],['artifact-sha256',m.artifactSha256===manifest.artifactSha256],['hardware',equal(m.hardware,manifest.hardware)],['launch-config',equal(m.launchConfig,manifest.launchConfig)],['engine-version',m.engine.version===manifest.engine.version],['adapter-kind',m.adapter.kind===manifest.adapter.kind]];
+  const mismatches=checks.filter(([,ok])=>!ok).map(([field])=>field);
+  // The enclosing no-score lifecycle records these fixed categorical labels.
+  // Do not expose raw runtime args, private paths, hardware dumps or secrets.
+  if(mismatches.length)throw Error('Backfill historical configuration mismatch: '+mismatches.join(', '));
  }
  return true;
 }

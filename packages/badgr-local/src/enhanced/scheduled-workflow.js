@@ -29,7 +29,7 @@ import {standaloneModelRole} from './compatibility.js';
 import {hostLoadingAdmission} from './host-loading-admission.js';
 import {verifyAdaptiveContentionRisk} from './host-load-ranking.js';
 import {fitReserves,evaluateFitPolicy} from './fit-policy.js';
-import {createBackend,BackendError} from './runtime.js';
+import {createBackend,BackendError,ManagedServerBackend} from './runtime.js';
 import {createMemoryWatchdog,sampleMemoryTelemetry,timedTelemetryProbe,DEFAULT_MAX_MEMORY_BYTES} from './memory-watchdog.js';
 import {benchmarkBackend} from './tune.js';
 import {runSuite,buildCases,summarize,PodmanSandbox,redact,ModelProtocolError,InfrastructureError} from './agent.js';
@@ -237,8 +237,18 @@ function eligible(report,level,count,s){
  const x=report?.summary;
  return Boolean(x&&report.results?.length===count&&x.measured===count&&x.disabled===0&&x.infrastructureFailures===0&&x.cancelled===0&&x.timeouts===0&&Number.isFinite(x.strictSuccessRate)&&x.strictSuccessRate>=s.minQuickSuccess&&Number.isFinite(x.correctTasksPerMinute)&&x.correctTasksPerMinute>=s.minQuickCorrectPerMinute);
 }
-function backendAdapter(backend){
- return {kind:backend.kind,model:backend.model,async complete({messages,tools,seed,budget,signal}){
+// The managed factory uses generic llama.cpp for its HTTP transport while
+// retaining the actual native acceleration on the backend. The evaluation
+// identity must describe that verified native runtime, not the transport.
+export function verifiedManagedAdapterKind(backend,load,expected){
+ if(!(backend instanceof ManagedServerBackend))return backend.kind; // injected protocol fixtures retain their own identity
+ if(backend.kind!=='llama.cpp'||!['cpu','cuda','metal'].includes(backend.acceleration)||load?.managed!==true||backend.residency!==load.residency)throw Error('Managed native adapter identity unverified');
+ const kind='llama.cpp-'+backend.acceleration;
+ if(kind!==expected||kind==='llama.cpp-cuda'&&(backend.strictGpu!==true||load.strictGpu!==true||load.residency!=='gpu-reported-full'))throw Error('Managed native adapter acceleration or residency mismatch');
+ return kind;
+}
+function backendAdapter(backend,load,expected){
+ return {kind:verifiedManagedAdapterKind(backend,load,expected),model:backend.model,async complete({messages,tools,seed,budget,signal}){
   let r;try{r=await backend.generate({messages,tools:tools.length?tools:undefined,maxTokens:budget.maxTokens,timeoutMs:budget.requestTimeoutMs,seed,temperature:budget.temperature,top_p:budget.topP,top_k:budget.topK,thinking:budget.thinking,signal})}
   catch(e){if(e instanceof BackendError&&['protocol_error','inference_error'].includes(e.code))throw new ModelProtocolError(e.message);throw new InfrastructureError(e.message)}
   return {message:{role:'assistant',content:r.text??'',tool_calls:r.toolCalls??[]},usage:{prompt_tokens:r.usage?.promptTokens,completion_tokens:r.usage?.outputTokens},finishReason:r.finishReason,requestSettings:{temperature:budget.temperature,topP:budget.topP,topK:budget.topK,thinking:budget.thinking,maxTokens:budget.maxTokens,seed},metrics:r.metrics}
@@ -363,7 +373,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(c.backend.optimization&&!load.optimization)throw Error('Opted-in SSD optimization did not provide runtime evidence');
    if(!await watchdog.verifyLoaded(load)){failure=watchdog.reason()??'Memory or residency safety check failed';return {completed:false}}
 
-   const adapter=backendAdapter(backend);
+   const adapter=backendAdapter(backend,load,c.backend.kind);
    const budget={context:s.contextTokens,maxTokens:s.maxTokens,timeoutMs:s.taskTimeoutMs,requestTimeoutMs:s.requestTimeoutMs,...(config.benchmark?.sampling? s.sampling:{})};
    const profileConfig={runtimeKind:c.backend.kind,launchConfig,budget,seed:s.seed,...(s.study?{study:s.study,sampling:s.sampling}:{}),maxMemoryBytes:s.maxMemoryBytes,strictGpu:c.backend.kind==='llama.cpp-cuda',...(c.backend.engineProfile?{engineProfile:c.backend.engineProfile}:{}),...(c.backend.optimization?{optimization:c.backend.optimization}: {})};
    if(config.practicalFollowup){

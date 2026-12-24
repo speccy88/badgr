@@ -43,3 +43,10 @@ test('nested launch gate requires current process lock, durable exact reservatio
  const m={...guardedDomainBaseline(f.store,'l').execution,revision:rev,runnerSourceProof:sourceProof,fixtureProtocol:'domain-scorecard-v1'};
  assert.throws(()=>verifyDomainBackfillLink(f.store,c.backfill,{...m,runnerSourceProof:{...sourceProof,commit:'c'.repeat(40)}}));
  }finally{await fs.rm(home,{recursive:true,force:true})}});
+
+test('historical verification retains exact native kind/config/engine equality and labels mismatches without values',async()=>{
+ const f=fixture(),c=await selectDomainBackfill(f),m={...guardedDomainBaseline(f.store,'l').execution,revision:rev,runnerSourceProof:sourceProof,fixtureProtocol:'domain-scorecard-v1'};
+ assert(verifyDomainBackfillLink(f.store,c.backfill,m));
+ assert.throws(()=>verifyDomainBackfillLink(f.store,c.backfill,{...m,adapter:{kind:'llama.cpp'}}),/mismatch: adapter-kind$/);
+ assert.throws(()=>verifyDomainBackfillLink(f.store,c.backfill,{...m,launchConfig:{...m.launchConfig,contextTokens:2048},engine:{version:'private-value'}}),/mismatch: launch-config, engine-version$/);
+});

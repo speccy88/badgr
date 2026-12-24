@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {openStore} from '../../src/enhanced/store.js';
 import {createBackend} from '../../src/enhanced/runtime.js';
-import {runScheduledWorkflow} from '../../src/enhanced/scheduled-workflow.js';
+import {runScheduledWorkflow,verifiedManagedAdapterKind} from '../../src/enhanced/scheduled-workflow.js';
 const binary=fileURLToPath(new URL('./fixture-server.mjs',import.meta.url));
 const content=Buffer.from('GGUF synthetic protocol fixture; no real model');
 const sha256=createHash('sha256').update(content).digest('hex');
@@ -50,6 +50,7 @@ test('owned private process + actual runtime protocol + actual evaluator + SQLit
   const all=f.store.list({limit:100});
   assert.equal(all.filter(x=>x.kind==='performance'&&x.payload.kind==='trial').length,3);
   assert.equal(all.filter(x=>x.kind==='agent'&&x.payload.kind==='trial').length,4);
+  assert.ok(all.filter(x=>x.kind==='agent'&&x.payload.kind==='trial').every(x=>x.payload.trial.adapter==='llama.cpp-cpu'));
   assert.equal(all.filter(x=>x.kind==='agent'&&x.payload.kind==='run').length,1);
   assert.equal(all.find(x=>x.payload.kind==='scheduled-promotion').payload.promotion,'quick-screening-threshold-not-met');
   assert.ok(all.every(x=>x.payload.artifactId==='sha256:'+sha256));
@@ -371,5 +372,22 @@ test('all-completed dedicated domain policy measures weak quick results before o
  if(policy==='all-completed'&&!condition){assert.equal(card.payload.domainScorecard.rows.filter(r=>r.measured===1).length,9);assert.equal(card.payload.requestedCases,9);}else assert.equal(card,undefined);
  if(condition){const decision=f.store.list({kind:'plan'}).find(r=>r.payload.domainStudyPolicy==='all-completed'&&r.payload.domainPromotion);assert.equal(decision.payload.domainPromotion,({budget:'insufficient-balanced-time-budget',resume:'exact-coverage-unavailable',unsafe:'quick-unsafe-or-incomplete'})[condition]);}
  }finally{await clean(f)}
+ }
+});
+
+test('real managed factory transport remains generic while verified native adapter identity matches physical runtime',()=>{
+ const options={modelPath:'/fixture/not-loaded.gguf',model:'fixture'};
+ for(const acceleration of ['cpu','metal',...(process.platform==='win32'?[]:['cuda'])]){
+  const kind='llama.cpp-'+acceleration,backend=createBackend({...options,kind,strictGpu:acceleration==='cuda'});
+  assert.equal(backend.kind,'llama.cpp');assert.equal(backend.acceleration,acceleration);assert.equal(backend.child,null);
+  // No GPU is loaded. Supply the exact synthetic post-watchdog load evidence.
+  const residency=acceleration==='cpu'?'cpu-configured-weights-reported':'gpu-reported-full';
+  backend.residency=residency;
+  const load={managed:true,strictGpu:acceleration==='cuda',residency};
+  assert.equal(verifiedManagedAdapterKind(backend,load,kind),kind);
+  assert.throws(()=>verifiedManagedAdapterKind(backend,load,kind==='llama.cpp-cpu'?'llama.cpp-metal':'llama.cpp-cpu'),/mismatch/);
+  assert.throws(()=>verifiedManagedAdapterKind(backend,{...load,managed:false},kind),/unverified/);
+  assert.throws(()=>verifiedManagedAdapterKind(backend,{...load,residency:'unknown'},kind),/unverified/);
+  if(acceleration==='cuda')assert.throws(()=>verifiedManagedAdapterKind(backend,{...load,strictGpu:false},kind),/mismatch/);
  }
 });

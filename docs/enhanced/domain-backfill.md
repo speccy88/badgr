@@ -77,3 +77,13 @@ unrelated, independently admitted historical acquisitions are unblocked; if
 proof is missing, ambiguous or changed, normal global blocking continues.
 Never manually edit archive/state records or use this action for guard failures,
 incomplete downloads, unknown cleanup, or a different failure reason.
+
+Native managed llama.cpp backends internally use a generic HTTP transport
+label. Coverage/Quick proof identity now derives the explicit CPU, CUDA or
+Metal runtime from the managed backend's actual acceleration setting, after
+the owned load and watchdog checks, and compares it exactly with the requested
+native runtime. CUDA still requires strict full-residency proof; a generic
+transport label is not interchangeable with a native runtime. Historical
+configuration proof comparisons remain exact. Future mismatches record only
+the fixed differing field names, not raw launch arguments or private paths.
+Old no-score failures are not relabelled, replayed or turned into measurements.
