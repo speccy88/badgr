@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "b8a2dd783c9c171a765d99697cca5e05556e40e1d1991b44d515966f767263e1",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "shafire/OpenZero-Gemma4-E2B-Agentic-GGUF",
+    "revision": "342a00cc1175d97cf2f7b3589c569db272b6992a",
+    "artifactSha256": "9a7e717d13208526782c5fa5074bbcd7f445c6ac720e88d0e0e3ae6d87ebdeef",
+    "architectureFamily": "gemma4",
+    "architectureKind": "dense",
+    "totalParameters": 4628569635,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/shafire/OpenZero-Gemma4-E2B-Agentic-GGUF/revision/342a00cc1175d97cf2f7b3589c569db272b6992a?blobs=true",
+        "sha256": "5c1c36309e07ff1f1524bb876533d72c942a2cc24d0b105c99b924c889a4dba1",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      },
+      {
+        "kind": "pinned-card",
+        "sourceUrl": "https://huggingface.co/shafire/OpenZero-Gemma4-E2B-Agentic-GGUF/raw/342a00cc1175d97cf2f7b3589c569db272b6992a/README.md",
+        "sha256": "96a9a4791de34e26103e7d7554e4ddad78f11d6ee61bad470b2651d3c0599736",
+        "fields": [
+          "architectureFamily"
+        ]
+      },
+      {
+        "kind": "pinned-config",
+        "sourceUrl": "https://huggingface.co/google/gemma-4-E2B-it/raw/3e22461f65e89153144f8adb70e3b8c2cc9845a7/config.json",
+        "sha256": "1b28f3d2c3100f6c594754b81107428bd7b822a7f48272ca681dae9d2ec38330",
+        "fields": [
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}

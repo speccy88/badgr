@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "e20810594d4ccd4e9fab124f01c5bbd9a64578b259d136c9272da0b6d7e55dba",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "bartowski/Yi-1.5-9B-Chat-GGUF",
+    "revision": "818987823fe7567eb636bd17c49e9a17567e25d8",
+    "artifactSha256": "30851d1741232818b601a9df3a604ebc208132c4b0f2cdaa6313799df6656697",
+    "architectureFamily": "llama",
+    "architectureKind": "dense",
+    "totalParameters": 8829407232,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/bartowski/Yi-1.5-9B-Chat-GGUF/revision/818987823fe7567eb636bd17c49e9a17567e25d8?blobs=true",
+        "sha256": "afdf06d3d14cfbc287d71fac946742d40dea288fced0be15d42593b701b55872",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      },
+      {
+        "kind": "pinned-card",
+        "sourceUrl": "https://huggingface.co/bartowski/Yi-1.5-9B-Chat-GGUF/raw/818987823fe7567eb636bd17c49e9a17567e25d8/README.md",
+        "sha256": "04b86a980b0b88321942584846807c35a4c60301c83772d00cff4cbe91f93325",
+        "fields": [
+          "architectureFamily"
+        ]
+      },
+      {
+        "kind": "pinned-config",
+        "sourceUrl": "https://huggingface.co/01-ai/Yi-1.5-9B-Chat/raw/1a0fc698cf883c4f5c325f026ca79f0ebd9955a5/config.json",
+        "sha256": "a96597f583645c70ebda338eb3e3681c582eccc85b2a3e4b98eb031bce6e100d",
+        "fields": [
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}

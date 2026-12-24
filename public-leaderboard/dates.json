@@ -88,6 +88,22 @@
       "releaseDate": "2024-09-25",
       "sourceUrl": "https://ai.meta.com/blog/llama-3-2-connect-2024-vision-edge-mobile-devices/",
       "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "bartowski/Yi-1.5-9B-Chat-GGUF",
+      "revision": "818987823fe7567eb636bd17c49e9a17567e25d8",
+      "model": "01-ai/Yi-1.5-9B-Chat",
+      "releaseDate": "2024-05-13",
+      "sourceUrl": "https://github.com/01-ai/Yi-1.5",
+      "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "MaziyarPanahi/Phi-3.5-mini-instruct-GGUF",
+      "revision": "53fbed70b1fbf95c833c095523825cce68ebc063",
+      "model": "microsoft/Phi-3.5-mini-instruct",
+      "releaseDate": "2024-08-22",
+      "sourceUrl": "https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/discover-the-new-multi-lingual-high-quality-phi-3-5-slms/4225280",
+      "evidence": "publisher-release-announcement"
     }
   ],
   "tests": [
@@ -647,6 +663,42 @@
       "contributionId": "68946126d4fe4262eb9757eb3949d53eee34960d1fc7925784265e8858d48217",
       "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
       "recordedAt": "2026-12-24T20:48:25.348Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "e20810594d4ccd4e9fab124f01c5bbd9a64578b259d136c9272da0b6d7e55dba",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T21:05:58.065Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "9ca8af026e7e66140839ec8c7208b41e7a9c93232f4a8ca3e132464725f34b53",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T21:10:05.166Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "1b30c16e7293f573f8fca561c355e05a5093ffe136855f3fd387bbf1dbe18267",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T21:57:05.185Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "b8a2dd783c9c171a765d99697cca5e05556e40e1d1991b44d515966f767263e1",
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "recordedAt": "2026-12-24T21:36:29.225Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "34c4dd1fcc0b5c582a33efebda544397d4a6f3a4756d0b49153ac3d48f5a40d4",
+      "protocolSha256": "29d1d349b342233a58afa15fef4076e6cf78b2db0386b03462a963c32888a26e",
+      "recordedAt": "2026-12-24T21:36:14.855Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "34c4dd1fcc0b5c582a33efebda544397d4a6f3a4756d0b49153ac3d48f5a40d4",
+      "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
+      "recordedAt": "2026-12-24T21:36:17.718Z",
       "evidence": "guarded-run-record-at"
     }
   ]

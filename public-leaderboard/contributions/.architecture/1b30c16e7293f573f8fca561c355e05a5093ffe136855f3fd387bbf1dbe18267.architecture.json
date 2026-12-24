@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "1b30c16e7293f573f8fca561c355e05a5093ffe136855f3fd387bbf1dbe18267",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "MaziyarPanahi/Phi-3.5-mini-instruct-GGUF",
+    "revision": "53fbed70b1fbf95c833c095523825cce68ebc063",
+    "artifactSha256": "ca811eca561367d74ca62ca6854e203b3e72b848e352a9be6d8e59343194bd2e",
+    "architectureFamily": "phi3",
+    "architectureKind": "dense",
+    "totalParameters": 3821079648,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/MaziyarPanahi/Phi-3.5-mini-instruct-GGUF/revision/53fbed70b1fbf95c833c095523825cce68ebc063?blobs=true",
+        "sha256": "349a1fc2a536b3b6eda26de8e25acb8334114563ea8386c652042c5a334c3631",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      },
+      {
+        "kind": "pinned-card",
+        "sourceUrl": "https://huggingface.co/MaziyarPanahi/Phi-3.5-mini-instruct-GGUF/raw/53fbed70b1fbf95c833c095523825cce68ebc063/README.md",
+        "sha256": "257fe3a49e93d8c978e16ac4d5c36abf686f614a53ad78098788d674c5962b64",
+        "fields": [
+          "architectureFamily"
+        ]
+      },
+      {
+        "kind": "pinned-config",
+        "sourceUrl": "https://huggingface.co/microsoft/Phi-3.5-mini-instruct/raw/2fe192450127e6a83f7441aef6e3ca586c338b77/config.json",
+        "sha256": "224de4f6a15b9d2a89695ec04b7f7ab2dd93a008a506979925e5a88cb5804974",
+        "fields": [
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}
