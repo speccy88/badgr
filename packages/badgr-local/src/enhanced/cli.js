@@ -14,6 +14,7 @@ const HELP=`Usage: badgr enhance <command> [options]
   automation-run [--force] [--model ID] [--dry-run]  Run only new eligible models
   automation-summary            Machine-readable cycle archive and best result
   domain-quarantine --config FILE [--dry-run]  Review a sealed no-score retained acquisition; confirmation digest required to apply
+  failed-cohort-retire --config FILE [--dry-run]  Explicit one-copy failed cohort retirement; separate receipt + digest
   domain-retire-quarantine --config FILE [--dry-run]  Explicit per-copy retirement; separate authorization receipt + reviewed digest required
   automation-watch              Foreground cadence loop; Ctrl+C to stop
   tui                           Interactive terminal benchmark menu
@@ -131,6 +132,11 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   const persist=(kind,data,meta={})=>{const record=envelope(kind,safePayload({...data,...meta}));store.add(record);print(record);return record;};
   const profile=async()=>{const {detectHardware}=await import('./hardware.js');return detectHardware({diskPath:dir});};
   switch(command){
+  case 'failed-cohort-retire':{
+   if(!o.config||Object.keys(c).some(k=>!['sha','authorizationReceipt','confirmDigest'].includes(k)))throw Error('Exact one-artifact failed-cohort retirement review configuration required');
+   const {reviewFailedCohortRetirement}=await import('./failed-cohort-retirement.js');
+   print(await reviewFailedCohortRetirement({home:dir,store,sha:c.sha,authorizationReceipt:c.authorizationReceipt??null,confirmDigest:o['dry-run']?null:c.confirmDigest??null,signal:abort.signal}));break;
+  }
   case 'domain-retire-quarantine':{
    if(!o.config||Object.keys(c).some(k=>!['planId','quarantineId','authorizationReceipt','confirmDigest'].includes(k)))throw Error('Exact one-artifact retirement review configuration required');
    const {reviewDomainRetirement}=await import('./domain-retire-quarantine.js');

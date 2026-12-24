@@ -30,7 +30,7 @@ export function failedCohortProof({state,store,preview,sha,scopeFor,now=Date.now
  const terminal=assessTerminalResearchGroup({configurations:cfgs,planVerified:true,baseScope:scope,artifactSha:sha,settings:{...settings,retention:'delete-after-test'},hardware:h,runtime,attempts:state.attempts,store,now,allowTerminalFailures:true,ownedDescriptor:own.sourceVariant});
  requireProof(terminal.terminal===true&&terminal.guardedCompleted===0&&terminal.reason==='all-supported-configurations-terminal-no-score'&&terminal.configurations.length===cfgs.length&&terminal.configurations.every(x=>x.status==='terminal-failure'),'Cohort has pending/unknown/guarded or nonterminal configurations');
  const entries=Object.entries(state.attempts??{}).filter(([,a])=>a.sha256===sha);
- requireProof(entries.length<=100&&entries.length===cfgs.length+terminal.supersededTransfers.length,'Unexpected separate configuration, pending or historical attempt');
+ requireProof(entries.length<=100&&terminal.supersededTransfers.length===0&&entries.length===cfgs.length,'Unexpected separate configuration, pending or historical attempt');
  const lives=new Map(),attemptProofs=[];
  for(const cfg of cfgs){
   const configScope=configurationScope(scope,{binary:settings.binary,version:h.runtimes[runtime].version,fitPolicy:settings.fitPolicy,configuration:cfg}),key=researchArtifactKey(configScope,sha),a=state.attempts[key];
