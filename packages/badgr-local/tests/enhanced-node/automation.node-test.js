@@ -5,6 +5,7 @@ import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,dirname} from 'node:path';
 import {downloadHfGguf} from '../../src/enhanced/hf-download.js';
+import {canonicalPathEqual} from '../../src/enhanced/file-identity.js';
 import {createHash} from 'node:crypto';
 import {openStore,envelope} from '../../src/enhanced/store.js';
 import {configureAutomation,getAutomationStatus,previewAutomation,runAutomation,watchAutomation} from '../../src/enhanced/automation.js';
@@ -1321,14 +1322,14 @@ test('orphan pre-existing dual receipt blocks ordinary acquisition without trans
 test('late orphan during actual immediate owned-file identity check vetoes unlink under both locks',t=>exchange(async(home,store)=>{
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test'}});
  const {deps}=fixtureDeps(store,[model('a',buffers.a)]),execute=deps.execute,output=join(home,'managed-models','a.gguf');
- let armed=false,inserted=false;const native=fs.promises.lstat;
+ let armed=false,inserted=false,canonicalOutput;const native=fs.promises.lstat;
  const mock=t.mock.method(fs.promises,'lstat',async(file,...options)=>{
   const value=await native(file,...options);
-  if(armed&&!inserted&&file===output&&fs.existsSync(join(home,'schedule','run.lock'))){
+  if(armed&&!inserted&&canonicalPathEqual(file,canonicalOutput)&&fs.existsSync(join(home,'schedule','run.lock'))){
    inserted=true;assert(fs.existsSync(join(home,'run.lock')));store.add(envelope('plan',{kind:'dual-rating-reservation-proof-v1',dispatchId:'d'.repeat(64)}));
   }
   return value;
  });
- deps.execute=async o=>{const ret=await execute(o);armed=true;return ret;};
+ deps.execute=async o=>{const ret=await execute(o);canonicalOutput=fs.realpathSync(output);armed=true;return ret;};
  try{await runAutomation({home,store,deps});assert(inserted);assert.deepEqual(fs.readFileSync(output),buffers.a);}finally{mock.mock.restore();}
 }));

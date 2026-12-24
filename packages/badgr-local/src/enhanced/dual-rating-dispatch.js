@@ -29,6 +29,7 @@ async function ownedPrivateDir(dir){const real=await fs.realpath(dir),st=await f
 function ownLock(lock){return lock?.pid===process.pid&&lock.host===os.hostname()&&typeof lock.token==='string'&&/^[a-f0-9-]{36}$/.test(lock.token);}
 export function validateDualWorkflow(config,candidates,s){
  if(config.dualRating===undefined)return null;
+ req(process.platform==='linux'&&process.arch==='x64'&&typeof process.getuid==='function','Dual native reference requires private Linux x64 CUDA home');
  const d=config.dualRating,c=candidates[0];
  req(exact(d,['schema','obligation','dispatchId'])&&d.schema===1&&hex(d.obligation)&&hex(d.dispatchId)&&candidates.length===1&&config.automationIdentity===d.dispatchId&&config.profile?.id==='dual-'+d.dispatchId,'Exact exclusive dual reservation required');
  const mode=config.benchmarkMode;req(['agent','general-intelligence'].includes(mode)&&c.backend.kind===runtime&&path.isAbsolute(c.backend.binary)&&!c.backend.optimization&&eq(c.backend.config,agenticLaunchConfig())&&!config.allowDownloads&&!config.coverageOnly&&!config.coverageExpectedCohort&&!config.domainBackfill&&!config.practicalFollowup&&!config.captureQuickBaselineProof&&!s.study&&!s.domainStudy&&!s.promote&&!s.aiJudge&&!config.allowBattery,'Dual native lane cannot use ordinary, historical, SSD, downloaded or mixed workload');
