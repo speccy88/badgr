@@ -157,6 +157,14 @@ export function domainReacquisitionBlocks(state,store){
  return {blocked,unknown:false,globalUnsettled};
 }
 
+// For read-only filtering within a single candidate-planning phase, prove
+// the archive once. Never carry this snapshot into a mutating action; callers
+// must call again at each real transfer, benchmark or deletion boundary.
+export function domainReacquisitionFilter(state,store){
+ const current=domainReacquisitionBlocks(state,store);
+ return sha=>current.unknown||current.blocked.has(sha);
+}
+
 export async function verifyNewDomainArtifact({managed,plan,download,signal}){
  if(process.platform!=='linux'||!constants.O_NOFOLLOW||!canonicalPathEqual(download.output,plan.expectedOutput))throw Error('Native exact reacquisition file verification unavailable');
  const root=await fs.realpath(managed),rel=path.relative(root,path.dirname(plan.expectedOutput));

@@ -101,3 +101,13 @@ failed manifest was not retained, so no exact mismatched field is asserted.
 No other source digest or generic configuration error qualifies. The same
 private full-SHA review, confirmation digest, no active or uncertain runtime,
 append-only record, retained artifact/no retry/no deletion constraints apply.
+
+Historical ownership proof is intentionally expensive and fail-closed. Catalog
+and cache-victim filtering now computes one immutable read-only proof per
+planning phase, after cheap ownership checks for individual rows, instead of
+rereading the entire private archive for every catalog entry. This snapshot is
+not action authority. Every actual ordinary acquisition, fingerprinted alias,
+retention intent/unlink and cache-eviction unlink independently rechecks the
+current ledger/archive. Retention refreshes its snapshot after mutation.
+Interrupted or malformed evidence still blocks; archived scores, storage
+reserve and retention rules are unchanged.

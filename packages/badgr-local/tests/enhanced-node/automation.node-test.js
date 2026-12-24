@@ -431,7 +431,7 @@ test('rotated remote catalog incomplete GGUF shape recovers from exact partial h
  const next=await runAutomation({home,store,deps,now,force:true});assert.equal(next.status,'completed');assert.equal(next.results[0].id,'a');assert.equal(next.results[0].configuration.id,'batch-256-128');assert.equal(next.results[0].ownedHeader.publisherShaVerified,true);assert.equal(counters().executions,2);assert.equal(requests,2);assert.equal(next.retentionActions[0].status,'deleted');assert.equal(getAutomationStatus({home,store}).ownedArtifacts,0);
 }));
 
-async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-after-test'}={}){
+async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-after-test',lateHistoricalIntent=false}={}){
  return exchange(async(home,store)=>{
   configureAutomation({home,updates:{enabled:true,allowDownloads:true,researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:2,intervalHours:.01,retention}});
   const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]),execute=deps.execute;
@@ -451,8 +451,13 @@ async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-aft
   const pending=await runAutomation({home,store,deps,now,force:true});assert.ok(fs.existsSync(output));assert.equal(runs,2);
   if(retention==='delete-after-test')assert.equal(pending.retentionActions[0].reason,'pending-retry-or-deferral');
   t.value+=3600000;
+  let lateInserted=false;
+  if(lateHistoricalIntent){
+   const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind==='owned-retention-decision'&&!lateInserted){lateInserted=true;add(envelope('plan',{kind:'domain-reacquisition-intent-v1',planId:'orphan',artifactId:'sha256:'+hash(buffers.a)}));}return ok;};
+  }
   const done=await runAutomation({home,store,deps,now,force:true});
   assert.equal(runs,2);assert.equal(requests,1);
+  if(lateHistoricalIntent){assert(lateInserted);assert.ok(fs.existsSync(output));assert.equal(done.retentionActions[0].reason,'historical-domain-intent-unresolved');return;}
   if(cleanupConfirmed&&retention==='delete-after-test'){
    assert.equal(fs.existsSync(output),false);assert.equal(done.retentionActions[0].status,'deleted');assert.equal(done.retentionActions[0].guardedCompleted,1);
    assert.deepEqual(done.retentionActions[0].configurations.map(c=>c.status),['guarded-completed','terminal-failure']);
@@ -467,6 +472,7 @@ async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-aft
  });
 }
 test('terminal final configuration failure releases exact guarded-success owned model only after normal cooldown',()=>terminalGroupFixture());
+test('fresh historical block after retention intent prevents unlink despite earlier safe phase snapshot',()=>terminalGroupFixture({lateHistoricalIntent:true}));
 test('terminal failure with unconfirmed child cleanup never releases owned model',()=>terminalGroupFixture({cleanupConfirmed:false}));
 test('keep-best retains its selected owned model even when configuration group terminal',()=>terminalGroupFixture({retention:'keep-best'}));
 
@@ -689,7 +695,7 @@ test('CLI selects practical v2 with a balanced cap and keeps ordinary v1 unchang
  assert.equal(await enhancedCli(['automation-config','--home',home,'--promotion-protocol','badgr.synthetic.v1','--promotion-cases','8'],io),0,err);assert.equal(output.promotionProtocol,'badgr.synthetic.v1');
 }));
 
-test('opt-in cache pressure only evicts future marked draft after digest+intent and actual path absence; retained default and interrupted state fail closed', {skip:process.platform==='win32'},()=>exchange(async(home,store)=>{
+async function cachePressureFixture({lateHistoricalIntent=false}={}){return exchange(async(home,store)=>{
  const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b},u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b};
  const str=x=>{const b=Buffer.from(x);return Buffer.concat([u64(b.length),b]);};
  const fields=[['general.architecture','eagle3'],['eagle3.block_count',4],['eagle3.embedding_length',256],['eagle3.attention.head_count',4],['eagle3.attention.head_count_kv',2],['eagle3.attention.key_length',64],['eagle3.attention.value_length',64],['eagle3.context_length',8192],['eagle3.vocab_size',256]];
@@ -732,7 +738,12 @@ test('opt-in cache pressure only evicts future marked draft after digest+intent 
  // Test fixture only: reset interrupted intent as a separate, fresh verified
  // case. Production never clears it automatically.
  state=JSON.parse(fs.readFileSync(stateFile));delete state.owned[sha].cacheEviction;writeFileSync(stateFile,JSON.stringify(state));
+ let lateInserted=false;
+ if(lateHistoricalIntent){
+  const add=store.add;store.add=row=>{const ok=add(row);if(row.payload.kind==='owned-cache-eviction-intent'&&!lateInserted){lateInserted=true;add(envelope('plan',{kind:'domain-reacquisition-intent-v1',planId:'orphan',artifactId:'sha256:'+sha}));}return ok;};
+ }
  const completed=await runAutomation({home,store,deps,force:true});
+ if(lateHistoricalIntent){assert(lateInserted);assert.ok(fs.existsSync(plan.output));assert.equal(counters().downloads,0);assert.equal(completed.cacheEvictionActions[0].status,'retained-or-uncertain');return;}
  assert.equal(fs.existsSync(plan.output),false,JSON.stringify(completed.cacheEvictionActions));
  assert.equal(completed.cacheEvictionActions[0].status,'deleted');
  const ev=completed.cacheEvictionActions[0],intent=store.get(ev.intentId),disposition=store.get(ev.completedId);
@@ -741,7 +752,9 @@ test('opt-in cache pressure only evicts future marked draft after digest+intent 
  assert.equal(counters().downloads,1);assert.equal(counters().executions,1);
  state=JSON.parse(fs.readFileSync(stateFile));assert.equal(state.owned[sha].cacheEviction.phase,'completed');assert.equal(state.owned[hash(buffers.b)].cacheEvictionEligible,true);
  assert.equal(Object.values(state.attempts).some(x=>x.sha256===sha&&x.status==='completed'),false);
-}));
+});}
+test('opt-in cache pressure only evicts future marked draft after digest+intent and actual path absence; retained default and interrupted state fail closed',{skip:process.platform==='win32'},()=>cachePressureFixture());
+test('new historical intent after cache eviction intent prevents unlink despite safe phase snapshot',{skip:process.platform==='win32'},()=>cachePressureFixture({lateHistoricalIntent:true}));
 
 test('static-cap cache eviction re-admits exact immutable descriptor only after material policy change and independent cycles', {skip:process.platform==='win32'},()=>exchange(async(home,store)=>{
  const u32=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b},u64=n=>{const b=Buffer.alloc(8);b.writeBigUInt64LE(BigInt(n));return b};
@@ -979,3 +992,24 @@ test('historical slot with no independently eligible old guard falls back to ord
 test('cancelled historical transfer intent consumes reserved slot; no second ordinary candidate or duplicate acquisition', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({cancel:true}));
 
 test('balanced complete ordinary history cannot delete freshly reacquired unresolved guard-failed bytes under delete-after-test now or after opt-out',{skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({balanced:true,cleanup:true,guardFail:true}));
+
+test('disk-pressure catalog scan proves historical archive only per phase, not per irrelevant candidate',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-all',ownedCachePolicy:'evict-reacquirable'}});
+ const variants=Array.from({length:2000},(_,i)=>model('fixture-'+i,Buffer.from('GGUF synthetic candidate '+i)));
+ const {deps,counters}=fixtureDeps(store,variants);deps.diskFree=async()=>2*2**30;
+ let intentReads=0;const prior=store.list;store.list=(o={})=>{if(o.payloadKind==='domain-reacquisition-intent-v1')intentReads++;return prior(o);};
+ const cycle=await runAutomation({home,store,deps,force:true});
+ assert.equal(counters().downloads,0);assert.equal(counters().executions,0);
+ assert(cycle.cacheEvictionActions?.some(a=>a.status==='no-reclaim'),why(cycle));
+ assert(intentReads<=8,'unexpected per-candidate history scans: '+intentReads);
+}));
+
+test('historical intent created after discovery and sandbox verification blocks ordinary transfer before attempt mutation',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-all'}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);
+ deps.verifySandbox=async()=>{store.add(envelope('plan',{kind:'domain-reacquisition-intent-v1',planId:'orphan',artifactId:'sha256:'+hash(buffers.a)}));};
+ const cycle=await runAutomation({home,store,deps,force:true});
+ assert.equal(counters().downloads,0);assert.equal(counters().executions,0);
+ assert.match(cycle.results[0].reason,/Historical domain ownership unresolved before acquisition/);
+ const state=JSON.parse(fs.readFileSync(join(home,'automation-state.json')));assert.equal(Object.keys(state.attempts).length,0);
+}));
