@@ -10,6 +10,7 @@ import {finalizeCoverageBatch} from './coverage-finalization.js';
 import {collectCoverageIdentity,collectQuickExecutionProof,runCoverageBatch,recoverCoverage,COVERAGE_PROTOCOL} from './coverage-resume.js';
 import {runProfessionalStudy,selectProfessionalCases,PROFESSIONAL_PROTOCOL} from './professional-work.js';
 import {runDomainStudy,summarizeDomainScorecard,selectDomainCases,DOMAIN_PROTOCOL} from './domain-scorecard.js';
+import {AGENTIC_PROTOCOL} from './agentic-rating.js';
 import {exactStat,metadataIdentity,sameMetadata,normalWindowsPath} from './file-identity.js';
 import {waitForStableResources} from './resource-stabilization.js';
 import {buildOpenEndedCases,generateSyntheticAnswer,judgeSyntheticAnswer} from './ai-eval.js';
@@ -87,7 +88,8 @@ function settings(config){
  if(!['badgr.synthetic.v1',PRACTICAL_PROTOCOL].includes(promotionProtocol))throw Error('Unknown promotion protocol');
  if(promotionProtocol===PRACTICAL_PROTOCOL&&![6,12].includes(p.maxStandardCases??12))throw Error('Practical holdout requires 6 or 12 cases');
  const domainStudyPolicy=d.policy??'promoted';if(!['promoted','all-completed'].includes(domainStudyPolicy))throw Error('Invalid domain study policy');
- const domainTier=d.tier??"screen";if(!["screen","professional"].includes(domainTier))throw Error("Invalid domain tier");
+ const domainTier=d.tier??"screen";if(!["screen","professional","agentic"].includes(domainTier))throw Error("Invalid domain tier");
+ if(domainTier==="agentic"&&(d.enabled!==true||d.resume!==true||config.domainBackfill===true))throw Error("Agentic rating requires exact resumable coverage with no historical backfill");
  const professional=domainTier==="professional",domainCases=integer(d.maxCases,professional?24:27,professional?8:9,professional?24:27,"domainStudy.maxCases");if(domainCases%(professional?8:9))throw Error("Invalid balanced domain case cap");
  const stableMs=integer(z.stableMs,10000,1000,30000,'stableMs'),maxWaitMs=integer(z.maxWaitMs,60000,stableMs,180000,'maxWaitMs'),intervalMs=integer(z.intervalMs,1000,100,stableMs,'stabilizationIntervalMs');
  if(j.enabled===true&&(typeof j.model!=='string'||!/^gpt-[A-Za-z0-9._-]{1,80}$/.test(j.model)))throw Error('Invalid optional AI judge model');
@@ -433,7 +435,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    }
    if(config.coverageOnly===true){
     stage='coverage-only';
-    const domainProtocol=s.domainTier==='professional'?PROFESSIONAL_PROTOCOL:DOMAIN_PROTOCOL,domainBudget={...budget,maxTokens:Math.max(budget.maxTokens,768)};
+    const domainProtocol=s.domainTier==='professional'?PROFESSIONAL_PROTOCOL:s.domainTier==='agentic'?AGENTIC_PROTOCOL:DOMAIN_PROTOCOL,domainBudget={...budget,maxTokens:Math.max(budget.maxTokens,768)};
     const identity=await coverageIdentity({protocol:domainProtocol,candidate:c,hardware:p.hardware,launchConfig,load,backend,sandbox:p.sandbox,budget:domainBudget,adapter,home,signal:watchdog.signal});
     if(config.coverageExpectedCohort&&config.coverageExpectedCohort!==identity.cohortId)throw Error('Unmatched exact-cohort coverage reuse');
     const history=recoverCoverage({store,identity});
@@ -476,7 +478,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    stage='quick';
    const quick=await runAgent('quick',quickCases);
    if(quick.results.length!==quickCases.length||quick.summary?.infrastructureFailures||quick.summary?.disabled||quick.summary?.cancelled||watchdog.signal.aborted){
-    if(s.domainStudy&&s.domainStudyPolicy==='all-completed')reportIds.push(record('plan',{kind:'scheduled-domain-promotion',runId,domainPromotion:'quick-unsafe-or-incomplete',domainStudyPolicy:s.domainStudyPolicy,requestedCases:s.domainCases,selectedCases:0,protocol:s.domainResume?COVERAGE_PROTOCOL:s.domainTier==='professional'?PROFESSIONAL_PROTOCOL:DOMAIN_PROTOCOL}));
+    if(s.domainStudy&&s.domainStudyPolicy==='all-completed')reportIds.push(record('plan',{kind:'scheduled-domain-promotion',runId,domainPromotion:'quick-unsafe-or-incomplete',domainStudyPolicy:s.domainStudyPolicy,requestedCases:s.domainCases,selectedCases:0,protocol:s.domainResume?COVERAGE_PROTOCOL:s.domainTier==='professional'?PROFESSIONAL_PROTOCOL:s.domainTier==='agentic'?AGENTIC_PROTOCOL:DOMAIN_PROTOCOL}));
     return {completed:false};
    }
    if(config.captureQuickBaselineProof===true&&s.promotionProtocol==='badgr.synthetic.v1'&&eligible(quick,'quick',quickCases.length,s)&&maxRunMs-(now()-start)>30000&&!watchdog.signal.aborted){
@@ -488,7 +490,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    }
    let promotion='not-requested';
    let domainPromotion='not-requested';
-   const professional=s.domainTier==='professional', domainProtocol=professional?PROFESSIONAL_PROTOCOL:DOMAIN_PROTOCOL;
+   const professional=s.domainTier==='professional', domainProtocol=professional?PROFESSIONAL_PROTOCOL:s.domainTier==='agentic'?AGENTIC_PROTOCOL:DOMAIN_PROTOCOL;
    let selectedDomainCases=s.domainCases;
    const measureDomain=async()=>{
    if(s.domainStudy&&promotion!=='incomplete'&&!watchdog.signal.aborted){

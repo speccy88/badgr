@@ -3,6 +3,9 @@ import {createHash} from 'node:crypto';
 export const SCHEMA_VERSION=1, MAX_FILE_BYTES=64*1024;
 export const DOMAINS=Object.freeze(['python_coding','programming','terminal','mathematics','science','web','engineering','design_functional','office']);
 export const PROFESSIONAL_DOMAINS=Object.freeze(['data_analytics','spreadsheet_tabular','accounting','agent_memory_state','reasoning_instruction','multilingual_fr_en','code_maintenance','document_synthesis']);
+// Versioned canonical 54-case suite, including rubric and exact fixture content.
+// A changed fixture requires a new protocol version, not a different self-asserted hash.
+export const AGENTIC_V1_FIXTURE_SHA256='88b770986d7f08ac709fee83b8704be01b66a231312de3a39ee066028127d3cc';
 const SHA=/^[a-f0-9]{64}$/;
 const REV=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const COMMIT=/^[a-f0-9]{40}$/;
@@ -41,7 +44,7 @@ export function normalizeRuntimeVersion(value){
 function validateProtocol(p,kind){
  fields(p,['version','suite','caseSetSha256','samples','seed','contextTokens','maxTokens','timeoutMs','requestTimeoutMs','repetitions','warmups','framework','frameworkVersion','temperature','topP','topK','thinking'],'protocol');
  one(p.version,['automation-inference-v1','runtime-smoke-v1','badgr-agent-case-v1'],'protocol.version');
- one(p.suite,['inference-128','runtime-smoke','quick','standard-heldout','standard-heldout-screening','standard','extended','research','domain-scorecard-v1','professional-work-v1','coverage-resume-v1'],'protocol.suite');
+ one(p.suite,['inference-128','runtime-smoke','quick','standard-heldout','standard-heldout-screening','standard','extended','research','domain-scorecard-v1','professional-work-v1','coverage-resume-v1','agentic-rating-v1'],'protocol.suite');
  str(p.caseSetSha256,SHA,'protocol.caseSetSha256');small(p.samples,'protocol.samples');
  num(p.seed,0,2**32-1,'protocol.seed',{integer:true});small(p.contextTokens,'protocol.contextTokens');small(p.maxTokens,'protocol.maxTokens');
  num(p.timeoutMs,1,86400000,'protocol.timeoutMs',{integer:true,nullable:true});num(p.requestTimeoutMs,1,86400000,'protocol.requestTimeoutMs',{integer:true,nullable:true});
@@ -80,6 +83,34 @@ export function validateDomainScorecard(card,{dedicated=false,professional=false
  if(dedicated&&(!(professional?[8,16,24]:[9,18,27]).includes(requested)||!card.rows.every(r=>r.requested===requested/roster.length)))throw Error('Dedicated domain request must cover balanced fixed corpus');
  return {expected,requested,measured,strict,elapsed};
 }
+// New independently matched Agentic protocol: only complete guarded cohorts.
+export function validateAgenticScorecard(card,p,metrics){
+ fields(card,['protocol','batches','expected','measured','complete','criteriaEarned','criteriaPossible','strictSuccesses','rating','fixtureSha256','comparisonFingerprint','domains','difficulty','diagnostics'],'agentic scorecard');
+ one(card.protocol,['agentic-rating-v1'],'agentic protocol');num(card.batches,1,100,'agentic batches',{integer:true});
+ if(card.expected!==54||card.measured!==54||card.complete!==true||card.criteriaPossible!==216||p.samples!==54||p.framework!=='reference'||p.frameworkVersion!==null||p.seed!==61429||p.repetitions!==1||p.warmups!==0)throw Error('Incomplete or unmatched Agentic rating');
+ num(card.criteriaEarned,0,216,'earned',{integer:true});num(card.strictSuccesses,0,54,'strict',{integer:true});
+ if(card.rating!==100*card.criteriaEarned/216||card.criteriaEarned<4*card.strictSuccesses)throw Error('Inconsistent Agentic rating');
+ str(card.fixtureSha256,SHA,'agentic fixture');if(card.fixtureSha256!==AGENTIC_V1_FIXTURE_SHA256)throw Error('Unknown canonical Agentic v1 fixture/rubric digest');str(card.comparisonFingerprint,SHA,'agentic comparison');
+ if(p.caseSetSha256!==stableHash({fixtureSha256:card.fixtureSha256,comparisonFingerprint:card.comparisonFingerprint}))throw Error('Agentic protocol/profile digest mismatch');
+ const check=(rows,names,key,count)=>{
+  if(!Array.isArray(rows)||rows.length!==names.length)throw Error('Agentic grouping mismatch');
+  let earned=0,strict=0;
+  for(let i=0;i<names.length;i++){
+   const r=rows[i];fields(r,[key,'measured','criteriaEarned','criteriaPossible','strictSuccesses'],'agentic group');
+   if(r[key]!==names[i]||r.measured!==count||r.criteriaPossible!==4*count)throw Error('Agentic balanced denominator mismatch');
+   num(r.criteriaEarned,0,4*count,'agentic group earned',{integer:true});num(r.strictSuccesses,0,count,'agentic group strict',{integer:true});
+   if(r.criteriaEarned<4*r.strictSuccesses)throw Error('Agentic group strict exceeds criteria');earned+=r.criteriaEarned;strict+=r.strictSuccesses;
+  }
+  if(earned!==card.criteriaEarned||strict!==card.strictSuccesses)throw Error('Agentic grouped totals mismatch');
+ };
+ check(card.domains,DOMAINS,'domain',6);check(card.difficulty,['basic','intermediate','advanced'],'difficulty',18);
+ fields(card.diagnostics,['measured','nativeToolUsed','requiredToolsCompleted','formatCompliant','workspaceSafe'],'agentic diagnostics');
+ if(card.diagnostics.measured!==54)throw Error('Agentic diagnostic denominator');
+ for(const k of ['nativeToolUsed','requiredToolsCompleted','formatCompliant','workspaceSafe'])num(card.diagnostics[k],0,54,k,{integer:true});
+ if(['nativeToolUsed','requiredToolsCompleted','formatCompliant','workspaceSafe'].some(k=>card.diagnostics[k]<card.strictSuccesses))throw Error('Strict success requires native tool, format and policy checks');
+ fields(metrics,['measured','strictSuccesses','functionalSuccesses','elapsedSeconds'],'agentic metrics');if(metrics.measured!==54||metrics.strictSuccesses!==card.strictSuccesses||metrics.functionalSuccesses!==null)throw Error('Agentic metric totals mismatch');
+ num(metrics.elapsedSeconds,.000001,86400000,'agentic elapsed');
+}
 export function validateContribution(row,{filename=null}={}){
  fields(row,['schemaVersion','contributionId','provenance','hardware','model','runtime','memory','results'],'contribution');
  one(row.schemaVersion,[SCHEMA_VERSION],'schemaVersion');str(row.contributionId,SHA,'contributionId');
@@ -113,11 +144,16 @@ export function validateContribution(row,{filename=null}={}){
  if(!Array.isArray(row.results)||row.results.length<1||row.results.length>8)throw Error('Invalid results count');
  const seen=new Set();
  for(const x of row.results){
-  fields(x,['kind','protocol','protocolSha256','comparable','metrics',...(Object.hasOwn(x,'domainScorecard')?['domainScorecard']:[]),...(Object.hasOwn(x,'professionalScorecard')?['professionalScorecard']:[]),...(Object.hasOwn(x,'coverageScorecard')?['coverageScorecard']:[])],'result');
+  fields(x,['kind','protocol','protocolSha256','comparable','metrics',...(Object.hasOwn(x,'domainScorecard')?['domainScorecard']:[]),...(Object.hasOwn(x,'professionalScorecard')?['professionalScorecard']:[]),...(Object.hasOwn(x,'coverageScorecard')?['coverageScorecard']:[]),...(Object.hasOwn(x,'agenticScorecard')?['agenticScorecard']:[])],'result');
   one(x.kind,['performance','agent'],'result.kind');one(x.comparable,[true,false],'result.comparable');validateProtocol(x.protocol,x.kind);
   if(x.protocol.contextTokens!==r.contextTokens||x.protocolSha256!==protocolDigest(x.protocol,row.provenance.badgrCommit))throw Error('Protocol digest/context mismatch');
   if(seen.has(x.protocolSha256))throw Error('Duplicate matched protocol within contribution');seen.add(x.protocolSha256);
   if(x.kind==='agent'){
+   if(x.protocol.suite==='agentic-rating-v1'){
+    if(row.provenance.evidence!=='completed-guarded-coverage-cohort'||row.results.length!==1||x.comparable!==true||Object.hasOwn(x,'domainScorecard')||Object.hasOwn(x,'professionalScorecard')||Object.hasOwn(x,'coverageScorecard'))throw Error('Agentic rating requires distinct complete guarded cohort');
+    validateAgenticScorecard(x.agenticScorecard,x.protocol,x.metrics);continue;
+   }
+   if(Object.hasOwn(x,'agenticScorecard'))throw Error('Agentic scorecard cannot relabel another protocol');
    const cumulative=x.protocol.suite==='coverage-resume-v1';
    if(cumulative){
     if(row.provenance.evidence!=='completed-guarded-coverage-cohort'||row.results.length!==1||x.comparable||Object.hasOwn(x,'domainScorecard')||Object.hasOwn(x,'professionalScorecard'))throw Error('Coverage has a distinct contribution and protocol scope');
@@ -141,7 +177,7 @@ export function validateContribution(row,{filename=null}={}){
    else if(x.metrics.measured!==x.protocol.samples||totals&&(totals.measured>x.metrics.measured||totals.strict>x.metrics.strictSuccesses||totals.elapsed>x.metrics.elapsedSeconds+1e-6))throw Error('Quality denominator does not match protocol');
    num(x.metrics.elapsedSeconds,dedicated&&x.metrics.measured===0?0:.000001,86400000,'elapsedSeconds');if(dedicated&&x.metrics.measured===0&&x.metrics.elapsedSeconds!==0)throw Error('Unmeasured scorecard elapsed must be zero');
   }else{
-   if(row.provenance.evidence==='completed-guarded-coverage-cohort'||Object.hasOwn(x,'coverageScorecard')||Object.hasOwn(x,'domainScorecard')||Object.hasOwn(x,'professionalScorecard'))throw Error('Performance results cannot carry domain scorecards');
+   if(row.provenance.evidence==='completed-guarded-coverage-cohort'||Object.hasOwn(x,'coverageScorecard')||Object.hasOwn(x,'domainScorecard')||Object.hasOwn(x,'professionalScorecard')||Object.hasOwn(x,'agenticScorecard'))throw Error('Performance results cannot carry domain scorecards');
    fields(x.metrics,['completed','generationTokensPerSecond','promptTokensPerSecond','ttftMs','endToEndOutputTokensPerSecond'],'performance metrics');
    num(x.metrics.completed,1,x.protocol.samples,'completed',{integer:true});
    for(const k of ['generationTokensPerSecond','promptTokensPerSecond','ttftMs','endToEndOutputTokensPerSecond'])metric(x.metrics[k],k);

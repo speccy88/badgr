@@ -391,3 +391,38 @@ test('real managed factory transport remains generic while verified native adapt
   if(acceleration==='cuda')assert.throws(()=>verifiedManagedAdapterKind(backend,{...load,strictGpu:false},kind),/mismatch/);
  }
 });
+
+test('opt-in Agentic reference workflow executes two matched 27-case batches and never repeats Quick or completed cases',async()=>{
+ const f=await fixture(),calls=[];
+ const {coverageManifest}=await import('../../src/enhanced/coverage-resume.js');
+ const {AGENTIC_PROTOCOL}=await import('../../src/enhanced/agentic-rating.js');
+ const {syntheticAgenticEvidence}=await import('./fixtures/agentic-evidence.mjs');
+ const X='a'.repeat(64),isolation={verified:true,adapter:'rootless-podman',imageId:'sha256:'+X,memoryMiB:256,cpus:1,maxPids:64};
+ const hash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+ let identity;
+ const factory=()=>{const b={model:'fixture',kind:'fixture',child:null,load:async()=>{b.child={pid:123,exitCode:null,signalCode:null,kill(){throw Error('unexpected fixture termination')}};return {managed:true}},unload:async()=>{b.child=null;return {ok:true}},generate:async()=>{throw Error('mock suite')}};return b};
+ const perf=async()=>{calls.push('performance');return {summary:{infrastructureFailures:0},trials:[]}};
+ const coverageIdentity=async({protocol,candidate,budget,adapter})=>{
+  assert.equal(protocol,AGENTIC_PROTOCOL);
+  identity=coverageManifest({protocol,artifactSha256:candidate.sha256,revision:'b'.repeat(40),instance:X,engine:{executable:X,version:'test-only',libraries:[]},hardware:{test:true},launchConfig:{contextTokens:budget.context},actualConfig:{contextTokens:budget.context},args:['-m','fixture'],sandbox:isolation,budget,adapter,runnerHashes:Object.fromEntries(['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js','agentic-rating.js','agentic-rubric.js','fixtures/agentic-rating.js'].map(k=>[k,X])),residency:'test'});
+  return identity;
+ };
+ const suite=async({level,cases,onResult,budget})=>{
+  calls.push({level,ids:cases.map(c=>c.id)});
+  const results=cases.map(c=>({id:c.id,version:c.version,category:c.category,mode:c.mode,seed:c.seed,fixtureHash:hash(c.fixture??{}),caseHash:hash(c),status:level==='quick'?'completed':'model_failure',elapsedSeconds:1,strictSuccess:level==='quick',functionalSuccess:level==='quick',budget:{...c.budget,...budget},framework:'reference',frameworkVersion:null,model:identity?.manifest.adapter.model??'fixture',adapter:identity?.manifest.adapter.kind??'fixture',isolation:c.mode==='agent'?isolation:null,stats:{iterations:2,toolCalls:1},...(c.version===AGENTIC_PROTOCOL?syntheticAgenticEvidence(c,2):{})}));
+  for(const r of results)await onResult?.(r);
+  return {level,results,summary:{attempted:results.length,measured:results.length,strictSuccessRate:level==='quick'?1:0,correctTasksPerMinute:level==='quick'?60:0,disabled:0,infrastructureFailures:0,cancelled:0,timeouts:0}};
+ };
+ try{
+  const config={...f.config,benchmark:{taskTimeoutMs:30000},limits:{...f.config.limits,maxRuntimeMs:3600000,maxJobMs:3600000},domainStudy:{enabled:true,resume:true,tier:'agentic',policy:'all-completed',maxCases:27,maxDurationMs:1800000}};
+  const go=cfg=>runScheduledWorkflow({config:cfg,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,sandboxFactory,backendFactory:factory,perf,suite,coverageIdentity});
+  const first=await go(config);assert.equal(first.results[0].status,'completed');
+  const cohortId=identity.cohortId;
+  const second=await go({...config,profile:{id:'agentic-exact-coverage-reuse'},coverageOnly:true,coverageExpectedCohort:cohortId});assert.equal(second.results[0].status,'completed');
+  assert.equal(calls.filter(x=>x==='performance').length,1);assert.equal(calls.filter(x=>x.level==='quick').length,1);
+  const cov=calls.filter(x=>x.level==='coverage-resume-v1');assert.equal(cov.length,2);assert.equal(new Set(cov.flatMap(x=>x.ids)).size,54);
+  const batches=f.store.list({kind:'plan',payloadKind:'coverage-batch'});assert.equal(batches.length,2);
+  const full=batches.find(r=>r.payload.coverageReport.complete);assert.equal(full.payload.coverageReport.scorecard.rating,50);
+  const partial=batches.find(r=>!r.payload.coverageReport.complete);assert.equal(partial.payload.coverageReport.scorecard.rating,null);
+ }finally{await clean(f)}
+});

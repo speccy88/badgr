@@ -69,7 +69,7 @@ Automation preferences (automation-config):
   --ai-judge true|false --ai-judge-model MODEL --ai-judge-cases 1|2
   --policy-mode off|feedback|openai --policy-model MODEL --policy-daily-call-limit N
   --research-mode off|balanced --research-knobs all|cache|flash|batch --max-research-configs N
-  --domain-study true|false --domain-study-policy promoted|all-completed --domain-resume true|false --domain-backfill true|false --domain-backfill-reacquire true|false --domain-tier screen|professional --domain-cases 9|18|27
+  --domain-study true|false --domain-study-policy promoted|all-completed --domain-resume true|false --domain-backfill true|false --domain-backfill-reacquire true|false --domain-tier screen|professional|agentic --domain-cases 9|18|27
   --professional-cases 8|16|24 --domain-minutes N
   --promotion-mode off|heldout --promotion-protocol badgr.synthetic.v1|practical-heldout-v2 --promotion-cases N --practical-followup true|false --practical-followup-cases 6|12 --promotion-min-strict N --promotion-min-correct-per-minute N --max-job-minutes N
   --query TEXT --context-tokens N --sandbox-image auto|IMAGE

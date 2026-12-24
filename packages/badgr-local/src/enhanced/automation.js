@@ -68,8 +68,9 @@ function check(p){
  if(p.domainBackfillReacquire&&(!p.domainBackfill||!p.allowDownloads||p.localOnly||p.ssdMode!=='off'))throw Error('Domain reacquisition requires explicit retained backfill, public downloads and SSD off');
  if(p.domainBackfill&&(!p.domainResume||p.domainStudyPolicy!=='all-completed'))throw Error('Domain backfill requires all-completed exact coverage');
  if(p.domainResume&&!p.domainStudy)throw Error('Resumable coverage requires domain study enabled');
+ if(p.domainTier==='agentic'&&(!p.domainStudy||!p.domainResume||p.domainBackfill||p.domainBackfillReacquire||p.ssdMode!=='off'||(p.domainStudyPolicy==='promoted'&&p.promotionMode!=='heldout')))throw Error('Agentic rating requires exact resumable coverage, SSD off, no historical backfill, and heldout promotion or all-completed policy');
  if(p.domainCases%9)throw Error('Domain case cap must be 9,18,27');
- if(!['screen','professional'].includes(p.domainTier)||p.professionalCases%8)throw Error('Invalid professional work tier/case cap');
+ if(!['screen','professional','agentic'].includes(p.domainTier)||p.professionalCases%8)throw Error('Invalid professional work tier/case cap');
  if((p.promotionMode==='heldout'||p.aiJudge||p.domainStudy)&&p.benchmarkMode!=='agent')throw Error('Held-out promotion requires agent benchmark mode');
  if(!FIT_POLICIES.includes(p.fitPolicy))throw Error('Invalid fit policy');
  if(!['retain','evict-reacquirable'].includes(p.ownedCachePolicy))throw Error('Invalid ownedCachePolicy');
@@ -621,7 +622,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     if(!s.coverageCompletion?.active||completionRecoveryBlocked)return;
     const active=validatedCompletionHold(s,store);
     if(!active){completionRecoveryBlocked=true;base.coverageCompletion={status:'retained-invalid-hold-proof',measured:false,runtimeStarted:false};return;}
-    const source=await currentHoldSource();let reason=completionReleaseReason(active,s,{enabled:completionEnabled(p),scope:previewed.runtime&&typeof previewed.hardware.runtimes?.[previewed.runtime]?.version==='string'?previewed.scope:active.scope,sourceDigest:source?stableHash(source):null,now:now(),protocol:p.domainTier==='professional'?'professional-work-v1':'domain-scorecard-v1',studyPolicy:p.domainStudyPolicy});
+    const source=await currentHoldSource();let reason=completionReleaseReason(active,s,{enabled:completionEnabled(p),scope:previewed.runtime&&typeof previewed.hardware.runtimes?.[previewed.runtime]?.version==='string'?previewed.scope:active.scope,sourceDigest:source?stableHash(source):null,now:now(),protocol:p.domainTier==='professional'?'professional-work-v1':p.domainTier==='agentic'?'agentic-rating-v1':'domain-scorecard-v1',studyPolicy:p.domainStudyPolicy});
     // A crash or a separately finalized exact cohort can leave no terminal
     // scheduler marker. Release only on complete immutable chain evidence,
     // and never while a runtime/cleanup reservation remains unresolved.

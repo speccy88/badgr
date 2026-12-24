@@ -9,17 +9,18 @@ import {stableHash} from './schema.mjs';
 const require=createRequire(import.meta.url);
 const assert=(x,m)=>{if(!x)throw Error(m)};
 const files=['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js'];
-export function verifyPrivateCoverageArchive(records,{runId,revision,artifactSha256,requireFinalized=false,badgrCommit}={}){
+export function verifyPrivateCoverageArchive(records,{runId,revision,artifactSha256,requireFinalized=false,badgrCommit,allowAgentic=false}={}){
  assert(Array.isArray(records)&&records.length<=100000,'Invalid private coverage archive');
  const byId=new Map();for(const r of records){assert(r?.schema===1&&typeof r.id==='string'&&!byId.has(r.id),'Malformed or duplicate coverage archive record');byId.set(r.id,r)}
  const selected=byId.get(runId),g=selected?.payload;
  assert(selected?.kind==='plan'&&g?.kind==='scheduled-result'&&g.scheduled===true&&Array.isArray(g.reportIds),'Select exact scheduled coverage lifecycle');
  const linked=g.reportIds.map(id=>byId.get(id)).filter(r=>r?.kind==='plan'&&r.payload?.kind==='coverage-batch');
  assert(linked.length===1,'Expected one exact coverage batch');const target=linked[0],p=target.payload,m=p.manifest;
- assert(m?.protocol==='coverage-resume-v1'&&['domain-scorecard-v1','professional-work-v1'].includes(m.fixtureProtocol)&&p.cohortId===stableHash(m)&&m.artifactSha256===artifactSha256&&m.revision===revision&&g.artifactId==='sha256:'+artifactSha256,'Coverage manifest/artifact/revision mismatch');
+ assert(m?.protocol==='coverage-resume-v1'&&(['domain-scorecard-v1','professional-work-v1'].includes(m.fixtureProtocol)||allowAgentic===true&&m.fixtureProtocol==='agentic-rating-v1')&&p.cohortId===stableHash(m)&&m.artifactSha256===artifactSha256&&m.revision===revision&&g.artifactId==='sha256:'+artifactSha256,'Coverage manifest/artifact/revision mismatch');
  // Verify running source fingerprints against this exact trusted checkout.
- for(const file of files){const bytes=fs.readFileSync(new URL('../packages/badgr-local/src/enhanced/'+file,import.meta.url));assert(bytes.length<=4*2**20&&createHash('sha256').update(bytes).digest('hex')===m.runnerHashes?.[file],'Coverage runner source cannot be reproduced from trusted checkout');}
+ for(const file of (m.fixtureProtocol==='agentic-rating-v1'?[...files,'agentic-rating.js','agentic-rubric.js','fixtures/agentic-rating.js']:files)){const bytes=fs.readFileSync(new URL('../packages/badgr-local/src/enhanced/'+file,import.meta.url));assert(bytes.length<=4*2**20&&createHash('sha256').update(bytes).digest('hex')===m.runnerHashes?.[file],'Coverage runner source cannot be reproduced from trusted checkout');}
  const {recoverCoverage,summarizeCoverage}=require('../packages/badgr-local/src/enhanced/coverage-resume.js');
+ if(m.fixtureProtocol==='agentic-rating-v1')assert(!p.domainBackfill,'Agentic study does not permit historical backfill');
  if(p.domainBackfill){const {verifyDomainBackfillLink}=require('../packages/badgr-local/src/enhanced/domain-backfill.js');assert(verifyDomainBackfillLink({get:id=>byId.get(id)},p.domainBackfill,m),'Invalid retained backfill link');}
  const batches=records.filter(r=>r.kind==='plan'&&r.payload?.kind==='coverage-batch'&&r.payload.cohortId===p.cohortId);
  assert(batches.length<=100&&batches.every(r=>typeof r.at==='string'&&Number.isFinite(Date.parse(r.at))),'Missing or excessive chronological coverage evidence');
@@ -68,6 +69,13 @@ export function verifyPrivateCoverageArchive(records,{runId,revision,artifactSha
   assert(b.status===(report.complete?'complete':b.plannedCaseIds.length?'partial':'deferred'),'Coverage batch status mismatch');prior=after.known.size;previous=report;
  }
  // No cohort ID, raw manifests, references, instance digest, executable paths,
- // raw case content or case IDs leave the private verifier.
- return {protocol:'coverage-resume-v1',fixtureProtocol:m.fixtureProtocol,batches:prefix.length,expected:previous.expected,measured:previous.measured,complete:previous.complete,strictSuccesses:previous.strictSuccesses,memory:{...settings,peakBytes:maxPeak,minHostAvailableBytes:minHost,minGpuFreeBytes:Number.isFinite(minGpu)?minGpu:null,samples},publishable:requireFinalized,reason:requireFinalized?'verified-finalized-cohort':'cohort-publication-provenance-not-versioned',...(requireFinalized?{scorecard:previous.scorecard,runnerCommit:badgrCommit}: {})};
+ // raw case content or case IDs leave the private verifier. Agentic has a
+ // richer private per-case/provenance record; reduce it before returning.
+ let safeScorecard=previous.scorecard;
+ if(m.fixtureProtocol==='agentic-rating-v1'){
+  const s=previous.scorecard;
+  const {cases,provenance,...rest}=s;
+  safeScorecard={...rest,provenance:provenance?{framework:provenance.framework,frameworkVersion:provenance.frameworkVersion,fixtureSha256:provenance.fixtureSha256}:null};
+ }
+ return {protocol:'coverage-resume-v1',fixtureProtocol:m.fixtureProtocol,batches:prefix.length,expected:previous.expected,measured:previous.measured,complete:previous.complete,strictSuccesses:previous.strictSuccesses,memory:{...settings,peakBytes:maxPeak,minHostAvailableBytes:minHost,minGpuFreeBytes:Number.isFinite(minGpu)?minGpu:null,samples},publishable:requireFinalized,reason:requireFinalized?'verified-finalized-cohort':'cohort-publication-provenance-not-versioned',...(requireFinalized?{scorecard:safeScorecard,runnerCommit:badgrCommit}: {})};
 }

@@ -8,6 +8,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {stableHash} from './store.js';
 import {buildDomainCases,summarizeDomainScorecard,DOMAIN_PROTOCOL} from './domain-scorecard.js';
 import {buildProfessionalCases,summarizeProfessionalScorecard,PROFESSIONAL_PROTOCOL} from './professional-work.js';
+import {AGENTIC_PROTOCOL,buildAgenticCases,summarizeAgentic,validAgenticTrial} from './agentic-rating.js';
 import {DEFAULT_BUDGET,buildCases} from './fixtures/suites.js';
 import {runSuite} from './agent.js';
 export const COVERAGE_PROTOCOL='coverage-resume-v1';
@@ -15,8 +16,9 @@ const HEX=/^[a-f0-9]{64}$/;
 const REV=/^[a-f0-9]{40}$/;
 const rawHash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const measured=new Set(['completed','model_failure','model_protocol_failure','timeout','budget_exceeded']);
-const universe=protocol=>protocol===DOMAIN_PROTOCOL?buildDomainCases():protocol===PROFESSIONAL_PROTOCOL?buildProfessionalCases():null;
+const universe=protocol=>protocol===DOMAIN_PROTOCOL?buildDomainCases():protocol===PROFESSIONAL_PROTOCOL?buildProfessionalCases():protocol===AGENTIC_PROTOCOL?buildAgenticCases():null;
 const codeFiles=['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js'];
+const protocolFiles=protocol=>protocol===AGENTIC_PROTOCOL?[...codeFiles,'agentic-rating.js','agentic-rubric.js','fixtures/agentic-rating.js']:codeFiles;
 // Large CUDA fatbinary libraries can exceed the original 512 MiB cap.
 // Bound the read budget independently of total host RAM and hash incrementally.
 export const ENGINE_HASH_LIMITS=Object.freeze({maxFileBytes:2*2**30,maxTotalBytes:3*2**30,deadlineMs:30000});
@@ -117,7 +119,7 @@ function sandboxProfile(s){
 }
 export function coverageManifest({protocol,artifactSha256,revision,instance,engine,hardware,launchConfig,actualConfig,args,sandbox,budget,adapter,runnerHashes,residency,runnerSourceProof=null}){
  const cases=universe(protocol);
- if(!cases||!HEX.test(artifactSha256??'')||!REV.test(revision??'')||!HEX.test(instance??'')||!HEX.test(engine?.executable??'')||typeof engine?.version!=='string'||!engine.version||!Array.isArray(engine.libraries)||engine.libraries.some(x=>!HEX.test(x.sha256??''))||!hardware||!launchConfig||!actualConfig||!Number.isInteger(actualConfig.contextTokens)||actualConfig.contextTokens!==budget?.context||!adapter?.kind||!adapter?.model||!runnerHashes||codeFiles.some(k=>!HEX.test(runnerHashes[k]??''))||typeof residency!=='string'||residency==='unknown')throw Error('Exact coverage identity unavailable');
+ if(!cases||!HEX.test(artifactSha256??'')||!REV.test(revision??'')||!HEX.test(instance??'')||!HEX.test(engine?.executable??'')||typeof engine?.version!=='string'||!engine.version||!Array.isArray(engine.libraries)||engine.libraries.some(x=>!HEX.test(x.sha256??''))||!hardware||!launchConfig||!actualConfig||!Number.isInteger(actualConfig.contextTokens)||actualConfig.contextTokens!==budget?.context||!adapter?.kind||!adapter?.model||!runnerHashes||protocolFiles(protocol).some(k=>!HEX.test(runnerHashes[k]??''))||typeof residency!=='string'||residency==='unknown')throw Error('Exact coverage identity unavailable');
  const p={protocol:COVERAGE_PROTOCOL,fixtureProtocol:protocol,artifactSha256,revision,instance,engine,hardware,launchConfig,actualConfig,args:normalizeArgs(args),sandbox:sandboxProfile(sandbox),budget:{...DEFAULT_BUDGET,...budget},adapter:{kind:adapter.kind,model:adapter.model,framework:'reference',frameworkVersion:null},runnerHashes,residency,runnerSourceProof,caseFingerprints:cases.map(c=>({id:c.id,sha256:stableHash(c)}))};
  return {cohortId:stableHash(p),manifest:p};
 }
@@ -128,7 +130,7 @@ export async function collectCoverageIdentity({protocol,candidate,hardware,launc
  if(signal?.aborted)throw Error('Coverage identity cancelled');
  const stop=AbortSignal.any([AbortSignal.timeout(ENGINE_HASH_LIMITS.deadlineMs),...(signal?[signal]:[])]);
  const instance=await privateInstance(home),proof=await hashEngine({backend,load,signal:stop});
- const runnerHashes={};for(const file of codeFiles)runnerHashes[file]=await lockedHash(fileURLToPath(new URL(file,import.meta.url)),{signal:stop,maxBytes:4*2**20});
+ const runnerHashes={};for(const file of protocolFiles(protocol))runnerHashes[file]=await lockedHash(fileURLToPath(new URL(file,import.meta.url)),{signal:stop,maxBytes:4*2**20});
  const s=await sandbox.verify(),runnerSourceProof=await verifySource({signal:stop});
  if(stop.aborted)throw Error('Coverage identity deadline');
  return coverageManifest({protocol,artifactSha256:candidate.sha256,revision:candidate.revision,instance,engine:{...proof,version:load?.engine?.version,id:load?.engine?.id??null},hardware:hardwareProfile(hardware,candidate.backend.kind),launchConfig,actualConfig:load?.config,args:load?.command?.args,sandbox:s,budget,adapter,runnerHashes,residency:load?.residency,runnerSourceProof});
@@ -142,6 +144,7 @@ export async function collectQuickExecutionProof({seed,...args}){
 }
 export function validCoverageTrial(identity,c,t){
  const m=identity.manifest;
+ if(m.fixtureProtocol===AGENTIC_PROTOCOL&&!validAgenticTrial({mission:c,trial:t,budget:m.budget,adapter:m.adapter.kind,model:m.adapter.model,framework:'reference',frameworkVersion:null,isolation:m.sandbox}))return false;
  return !!(t&&t.id===c.id&&t.version===c.version&&t.category===c.category&&t.mode===c.mode&&t.seed===c.seed&&t.model===m.adapter.model&&t.adapter===m.adapter.kind&&t.framework==='reference'&&t.frameworkVersion===null&&t.fixtureHash===rawHash(c.fixture)&&(!c.priorMessages||t.priorMessagesHash===rawHash(c.priorMessages))&&stableHash(t.budget??null)===stableHash({...DEFAULT_BUDGET,...c.budget,...m.budget})&&(c.mode!=='agent'||stableHash(t.isolation??null)===stableHash(m.sandbox))&&measured.has(t.status)&&typeof t.strictSuccess==='boolean'&&(t.status==='completed')===t.strictSuccess&&Number.isFinite(t.elapsedSeconds)&&t.elapsedSeconds>0);
 }
 function exactBatch(identity,row,store){
@@ -178,7 +181,7 @@ export function planCoverage({store,identity,batchCap,remainingMs,minimumPerCase
 }
 export function summarizeCoverage({identity,cases,known}){
  const results=cases.flatMap(c=>known.has(c.id)?[known.get(c.id).trial]:[]),measured=results.length;
- const card=identity.manifest.fixtureProtocol===DOMAIN_PROTOCOL?summarizeDomainScorecard({cases,results,budget:identity.manifest.budget}):summarizeProfessionalScorecard({results,budget:identity.manifest.budget});
+ const card=identity.manifest.fixtureProtocol===DOMAIN_PROTOCOL?summarizeDomainScorecard({cases,results,budget:identity.manifest.budget}):identity.manifest.fixtureProtocol===AGENTIC_PROTOCOL?summarizeAgentic({results,budget:identity.manifest.budget,adapter:identity.manifest.adapter.kind,model:identity.manifest.adapter.model,framework:'reference',frameworkVersion:null,isolation:identity.manifest.sandbox}):summarizeProfessionalScorecard({results,budget:identity.manifest.budget});
  return {protocol:COVERAGE_PROTOCOL,fixtureProtocol:identity.manifest.fixtureProtocol,cohortId:identity.cohortId,expected:cases.length,measured,unmeasured:cases.length-measured,complete:measured===cases.length,
   coverage:measured/cases.length,strictSuccesses:measured?results.filter(r=>r.strictSuccess).length:null,scorecard:card,refs:cases.flatMap(c=>known.has(c.id)?[(({trial,...meta})=>meta)(known.get(c.id))]:[])};
 }

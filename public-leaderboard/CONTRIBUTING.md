@@ -321,6 +321,25 @@ private record IDs, trial content, paths or prompts enter public output.
 
 The public explorer reads `dates.json` as optional, independent metadata. It does **not** modify the contribution JSON, contribution digest, measured values, comparison protocol, or rankings. A model date identifies the exact public tested repository and revision plus the named original model and a dated publisher release announcement. For a quantization, inspect the pinned model card to verify the underlying released model. Do not substitute the Hugging Face creation/update/commit timestamp, the quantization upload time, or the date of its upstream base model for a different fine-tune. If an authoritative release date is not available, leave the entry absent. These links and dates require human review; the static validator checks schema and correspondence, not remote historical facts.
 
-A test time identifies an exact contribution ID **and** result protocol digest. It is the original immutable benchmark result record's `at` at synchronous completion recording (UTC), not the acquisition/cycle start, imported-file timestamp, publish time, or runtime duration. For a cumulative coverage result, use the latest measured batch record's `at` within the verified finalized prefix, not another cohort or a later finalization. The optional converter flag `--dates-output <separate-review-directory>` produces a date-only review JSON alongside the separately generated contribution, after the same guarded archive reduction; it never publishes. Copy only reviewed date-only entries into the registry. Re-run the original converter and verify identical contribution ID before accepting metadata for an existing submission. No underlying private archive IDs, paths, timestamps of unrelated jobs, or raw evidence belong in Git.
+A test time identifies an exact contribution ID **and** result protocol digest. It is the original immutable benchmark result record's `at` at synchronous completion recording (UTC), not the acquisition/cycle start, imported-file timestamp, publish time, or runtime duration. For a cumulative coverage result, including a complete Agentic rating, use the latest measured batch record's `at` within the verified finalized prefix, not another cohort or a later finalization. The optional converter flag `--dates-output <separate-review-directory>` produces a date-only review JSON alongside the separately generated contribution, after the same guarded archive reduction; it never publishes. Copy only reviewed date-only entries into the registry. Re-run the original converter and verify identical contribution ID before accepting metadata for an existing submission. No underlying private archive IDs, paths, timestamps of unrelated jobs, or raw evidence belong in Git.
 
 Dates are shown beside the model in the explorer and domain matrix, sortable in both directions. A grouped configuration displays the latest known timestamp among visible observations, discloses partial date coverage, and lists individual test times in protocol details. Observation view displays per-result times. Unknown dates remain last in both sort directions. UTC is authoritative; the browser also shows local time for convenience.
+
+### Agentic rating v1 (complete guarded cohort only)
+
+For new `agentic-rating-v1` reference-harness cohorts, the explicit converter mode
+`--mode agentic-rating` uses the same independent exact committed-source closure,
+artifact, native-runtime, sandbox, cumulative finalization, resource-guard and
+cleanup audit. It verifies all 54 unique case receipts and replays the 216
+predeclared criterion checks against archived observation digests and native tool
+events. The guarded complete output is a distinct matched protocol and contains
+only aggregate counts, objective criterion rating, strict task successes,
+balanced domain/difficulty summaries, tool/format/policy diagnostics and profile
+fingerprints. A partial cohort must not be exported as a rank or converted to a
+legacy coverage contribution; `summarizeAgenticProgress` exposes only bounded
+verified progress status (not a contribution). No raw observations, state paths,
+prompts, traces, private identifiers, hardware names beyond normalized public
+device model, or environment credentials are exported. Review the generated
+JSON before contributing as always. Standalone tests and simulated fixtures are
+not public physical benchmark measurements. Pi, Nanobot, Hermes, OpenClaw and
+OpenCode do not acquire public Agentic ratings through the reference exporter.
