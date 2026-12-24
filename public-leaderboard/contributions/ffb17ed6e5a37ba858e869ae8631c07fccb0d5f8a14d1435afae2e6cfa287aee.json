@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "ffb17ed6e5a37ba858e869ae8631c07fccb0d5f8a14d1435afae2e6cfa287aee",
+  "provenance": {
+    "badgrCommit": "0d6b65d6f2a2be99fc78bdeddfd4f0a4760af35b",
+    "evidence": "completed-guarded-lifecycle",
+    "artifactCheck": "sha256-verified-by-workflow",
+    "modelMetadata": "operator-declared-public-revision"
+  },
+  "hardware": {
+    "kind": "unified-memory",
+    "platform": "darwin",
+    "architecture": "arm64",
+    "device": "Apple M2",
+    "deviceMemoryBytes": 17179869184,
+    "systemMemoryBytes": 17179869184
+  },
+  "model": {
+    "repository": "MaziyarPanahi/Phi-3.5-mini-instruct-GGUF",
+    "revision": "53fbed70b1fbf95c833c095523825cce68ebc063",
+    "quantization": "Q6_K",
+    "artifactSha256": "ca811eca561367d74ca62ca6854e203b3e72b848e352a9be6d8e59343194bd2e"
+  },
+  "runtime": {
+    "backend": "llama.cpp-metal",
+    "version": "b8680-15f786e65",
+    "contextTokens": 2048,
+    "cacheTypeK": "f16",
+    "cacheTypeV": "f16",
+    "flashAttention": null,
+    "batchSize": 256,
+    "microbatchSize": 128,
+    "threads": null,
+    "optimization": "none"
+  },
+  "memory": {
+    "scope": "macos-process-physical-footprint",
+    "peakBytes": 1039077144,
+    "ceilingBytes": 8589934592,
+    "hostReserveBytes": 1073741824,
+    "gpuReserveBytes": null,
+    "minHostAvailableBytes": 4418732032,
+    "minGpuFreeBytes": null,
+    "samples": 83,
+    "samplingIntervalMs": 200
+  },
+  "results": [
+    {
+      "kind": "performance",
+      "protocol": {
+        "version": "automation-inference-v1",
+        "suite": "inference-128",
+        "caseSetSha256": "cdc84ebd271deff054cfd8d1733146e3d6b163904b6cd4c4c7e3720e054ff20b",
+        "samples": 3,
+        "seed": 42,
+        "contextTokens": 2048,
+        "maxTokens": 128,
+        "timeoutMs": null,
+        "requestTimeoutMs": 30000,
+        "repetitions": 1,
+        "warmups": 1,
+        "framework": null,
+        "frameworkVersion": null,
+        "temperature": 0.2,
+        "topP": 0.95,
+        "topK": 20,
+        "thinking": false
+      },
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "comparable": true,
+      "metrics": {
+        "completed": 3,
+        "generationTokensPerSecond": 27.41725397780445,
+        "promptTokensPerSecond": 182.56942442586723,
+        "ttftMs": 227.34725000010803,
+        "endToEndOutputTokensPerSecond": 26.13965158031987
+      }
+    }
+  ]
+}
