@@ -6,6 +6,7 @@ import {constants} from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {stableHash} from './store.js';
+import {validRetainedQuarantine} from './domain-quarantine-evidence.js';
 import {guardedDomainBaseline,verifyDomainBackfillLink} from './domain-backfill.js';
 import {hardwareProfile} from './coverage-resume.js';
 import {validSourceProof,verifyFinalizationChain} from './coverage-finalization.js';
@@ -58,14 +59,14 @@ export async function planDomainReacquisition({settings:p,state,store,candidates
  // Unknown or unfinished transfer records block the entire lane; no replay even
  // after a process crash. Ordinary acquisition must also consult this ledger.
  const ledger=state.domainReacquisitions??{},priorBlocks=domainReacquisitionBlocks(state,store);
- if(priorBlocks.unknown||priorBlocks.blocked.size||Object.keys(ledger).length>=1000||Object.values(ledger).some(x=>['reserved','acquiring','acquired','unresolved'].includes(x.phase)))return noop('unresolved-or-bounded-reacquisition-ledger');
+ if(priorBlocks.unknown||priorBlocks.globalUnsettled||Object.keys(ledger).length>=1000||Object.values(ledger).some(x=>['reserved','acquiring','acquired','unresolved'].includes(x.phase)))return noop('unresolved-or-bounded-reacquisition-ledger');
  const attempts=Object.entries(state.attempts??{}),rows=store.list({limit:10000});
  if(attempts.length>10000||rows.length>=10000||candidates.length>2000)return noop('complete-bounded-history-unavailable');
  const protocol=p.domainTier==='professional'?'professional-work-v1':'domain-scorecard-v1',width=p.domainTier==='professional'?8:9,plans=[];
  for(const [key,a] of attempts)try{
   if(a.status!=='completed'||a.workloadScope!==scope||!HEX.test(a.sha256??'')||a.configuration?.studyKind||!Array.isArray(a.archiveIds)||a.archiveIds.length>100||!noDomainHistory(rows,a.sha256,protocol))continue;
   const sha=a.sha256,own=state.owned?.[sha];
-  if(state.stagedStudy?.active?.sha256===sha||!own?.deletedAt||own.sha256!==sha||!Number.isFinite(Date.parse(own.deletedAt))||['intent','uncertain'].includes(own.cacheEviction?.phase)||attempts.some(([_,other])=>other.sha256===sha&&['running','acquiring','failed'].includes(other.status))||Object.values(ledger).some(r=>r.artifactSha===sha&&r.fixtureProtocol===protocol)||Object.values(state.coverageReuse??{}).some(r=>r.artifactSha===sha&&r.backfillProtocol===protocol))continue;
+  if(priorBlocks.blocked.has(sha)||state.stagedStudy?.active?.sha256===sha||!own?.deletedAt||own.sha256!==sha||!Number.isFinite(Date.parse(own.deletedAt))||['intent','uncertain'].includes(own.cacheEviction?.phase)||attempts.some(([_,other])=>other.sha256===sha&&['running','acquiring','failed'].includes(other.status))||Object.values(ledger).some(r=>r.artifactSha===sha&&r.fixtureProtocol===protocol)||Object.values(state.coverageReuse??{}).some(r=>r.artifactSha===sha&&r.backfillProtocol===protocol))continue;
   const oldDescriptor=descriptor(own.sourceVariant);
   if(own.cacheEviction){const e=store.get(own.cacheEviction.completedId),intent=store.get(own.cacheEviction.intentId),i=intent?.payload;if(own.cacheEviction.phase!=='completed'||e?.payload?.kind!=='owned-cache-eviction-completed'||e.payload.status!=='path-absent-verified'||e.payload.artifactId!=='sha256:'+sha||e.payload.intentId!==intent?.id||i?.kind!=='owned-cache-eviction-intent'||i.artifactId!=='sha256:'+sha||i.publisherShaVerified!==true||i.category!==own.cacheEviction.category||i.repo!==oldDescriptor.repo||i.revision!==oldDescriptor.revision||i.filename!==oldDescriptor.filename||i.bytes!==oldDescriptor.sizeBytes)continue;}
   const life=store.findCompletedAutomation(key);
@@ -105,7 +106,7 @@ export async function planDomainReacquisition({settings:p,state,store,candidates
  * This contract deliberately provides no downloader/runner invocation. */
 export function prepareReacquisitionIntent({plan,state,store,now=Date.now()}){
  const sha=plan?.artifactSha,ledger=state.domainReacquisitions??{},old=state.owned?.[sha],priorBlocks=domainReacquisitionBlocks(state,store);
- if(priorBlocks.unknown||priorBlocks.blocked.size||plan?.kind!=='domain-reacquisition-plan-v1'||!HEX.test(plan.id??'')||!HEX.test(sha??'')||plan.measured!==false||plan.runtimeStarted!==false||plan.descriptor?.sha256!==sha||!Number.isFinite(plan.expiresAt)||plan.expiresAt<=now||!old?.deletedAt||stableHash(old)!==plan.priorOwnedDigest||Object.keys(ledger).length>=1000||ledger[plan.id]||Object.values(ledger).some(x=>['reserved','acquiring','acquired','unresolved'].includes(x.phase)||x.artifactSha===sha&&x.fixtureProtocol===plan.fixtureProtocol))throw Error('Exact unused reacquisition intent unavailable');
+ if(priorBlocks.unknown||priorBlocks.globalUnsettled||priorBlocks.blocked.has(sha)||plan?.kind!=='domain-reacquisition-plan-v1'||!HEX.test(plan.id??'')||!HEX.test(sha??'')||plan.measured!==false||plan.runtimeStarted!==false||plan.descriptor?.sha256!==sha||!Number.isFinite(plan.expiresAt)||plan.expiresAt<=now||!old?.deletedAt||stableHash(old)!==plan.priorOwnedDigest||Object.keys(ledger).length>=1000||ledger[plan.id]||Object.values(ledger).some(x=>['reserved','acquiring','acquired','unresolved'].includes(x.phase)||x.artifactSha===sha&&x.fixtureProtocol===plan.fixtureProtocol))throw Error('Exact unused reacquisition intent unavailable');
  const prior=store.get(plan.baselineLifecycleId),q=prior?.payload?.reportIds?.map(id=>store.get(id)).find(r=>r?.payload?.level==='quick'&&r.payload.kind==='run'),a=state.attempts?.[plan.baselineKey],rows=store.list({limit:10000});
  if(!prior||!q||stableHash(prior)!==plan.baselineLifecycleDigest||stableHash(q)!==plan.baselineQuickDigest||a?.status!=='completed'||a.sha256!==sha||!a.archiveIds?.includes(prior.id)||rows.length>=10000||!noDomainHistory(rows,sha,plan.fixtureProtocol)||Object.values(state.coverageReuse??{}).some(r=>r.artifactSha===sha&&r.backfillProtocol===plan.fixtureProtocol))throw Error('Historical proof or missing-domain evidence changed');
  const payload={kind:'domain-reacquisition-intent-v1',planId:plan.id,artifactId:'sha256:'+sha,descriptor:plan.descriptor,planDigest:stableHash(plan),priorOwnedDigest:plan.priorOwnedDigest,baselineLifecycleId:plan.baselineLifecycleId,fixtureProtocol:plan.fixtureProtocol,expiresAt:plan.expiresAt,measured:false,runtimeStarted:false};
@@ -147,11 +148,13 @@ export function domainReacquisitionBlocks(state,store){
   return true;
  }catch{return false}};
  const completed=new Set(Object.values(ledger).filter(validComplete).map(r=>r.planId));
- for(const r of Object.values(ledger))if(!completed.has(r.planId))blocked.add(r.artifactSha);
+ const quarantined=new Set(Object.values(ledger).filter(r=>validRetainedQuarantine(state,store,r)).map(r=>r.planId));
+ let globalUnsettled=false;
+ for(const r of Object.values(ledger))if(!completed.has(r.planId)){blocked.add(r.artifactSha);if(!quarantined.has(r.planId))globalUnsettled=true;}
  const rows=store.list({kind:'plan',payloadKind:'domain-reacquisition-intent-v1',limit:1001});
  if(rows.length>1000)return {blocked,unknown:true};
- for(const r of rows){const p=r.payload;if(p?.kind!=='domain-reacquisition-intent-v1')continue;const sha=p.artifactId?.slice(7),entry=ledger[p.planId];if(!HEX.test(sha??''))return {blocked,unknown:true};if(!entry||entry.intentId!==r.id||!completed.has(entry.planId))blocked.add(sha);}
- return {blocked,unknown:false};
+ for(const r of rows){const p=r.payload;if(p?.kind!=='domain-reacquisition-intent-v1')continue;const sha=p.artifactId?.slice(7),entry=ledger[p.planId];if(!HEX.test(sha??''))return {blocked,unknown:true};if(!entry||entry.intentId!==r.id||!completed.has(entry.planId)){blocked.add(sha);if(!entry||entry.intentId!==r.id||!quarantined.has(entry.planId))globalUnsettled=true;}}
+ return {blocked,unknown:false,globalUnsettled};
 }
 
 export async function verifyNewDomainArtifact({managed,plan,download,signal}){

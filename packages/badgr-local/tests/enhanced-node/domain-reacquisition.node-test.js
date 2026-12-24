@@ -85,3 +85,72 @@ test('absence proof rejects writable managed root and writable existing ancestor
   await fs.chmod(parent,0o700);assert.equal((await proveDomainArtifactAbsent(opts)).status,'verified-absent');
  }finally{await fs.rm(managed,{recursive:true,force:true})}
 });
+
+import {quarantineEvidence} from '../../src/enhanced/domain-quarantine-evidence.js';
+import {reviewDomainQuarantine} from '../../src/enhanced/domain-quarantine.js';
+import {verifyNewDomainArtifact} from '../../src/enhanced/domain-reacquisition.js';
+import {metadataIdentity} from '../../src/enhanced/file-identity.js';
+import {acquireLock,atomicPrivateJson} from '../../src/enhanced/store.js';
+import {createHash} from 'node:crypto';
+function quarantineFixture(f,hash='c'.repeat(64),own=null,proofDigest='f'.repeat(64)){
+ const planId='d'.repeat(64),artifactId='sha256:'+hash,intentId='q-intent',acquisitionId='q-acquisition',lifecycleId='q-life',cycleId='q-cycle',fixtureProtocol='domain-scorecard-v1';
+ const x=own??f.state.owned[hash],v=x.sourceVariant,descriptor={repo:v.repo,revision:v.revision,filename:v.files[0].path,sizeBytes:x.size,sha256:hash};
+ delete x.deletedAt;x.domainReacquisitionId=planId;f.state.owned[hash]=x;
+ const intent={id:intentId,kind:'plan',payload:{kind:'domain-reacquisition-intent-v1',planId,artifactId,descriptor,fixtureProtocol,planDigest:'a'.repeat(64),priorOwnedDigest:'b'.repeat(64),baselineLifecycleId:'baseline-life',measured:false,runtimeStarted:false}};
+ const verified={id:acquisitionId,kind:'plan',payload:{kind:'domain-reacquisition-verified',planId,artifactId,intentId,priorOwnedDigest:intent.payload.priorOwnedDigest,bytes:x.size,publisherShaVerified:true,measured:false,runtimeStarted:false}};
+ const key=stableHash({protocol:'coverage-reuse-job-v1',cohort:planId,call:1});
+ const life={id:lifecycleId,kind:'plan',payload:{kind:'scheduled-result',scheduled:true,benchmarkMode:'agent',artifactId,automationIdentity:key,scheduleRunId:'q-run',stage:'coverage-only',completed:false,failure:'Unverified runtime file',reportIds:[],resourceDeferral:null,memorySafety:{kind:'llama.cpp-cuda',breach:null,cleanup:{attempted:true,confirmed:true},killRequested:false,residency:'gpu-reported-full',processSamples:9,strictCudaEvidence:{state:'verified'},peakGpuProcessBytes:100,minGpuFreeBytes:50,gpuReserveBytes:10,peakSwapBytes:0,swapoutDelta:0,devicePeakBytes:100,ceilingBytes:8*GIB,minHostAvailableBytes:100,hostReserveBytes:50}}};
+ const cycle={id:cycleId,kind:'plan',payload:{kind:'automation-cycle',domainReacquisition:{status:'unresolved',lifecycleId,measured:null},coverageReuse:{lifecycleId}}};
+ f.state.domainReacquisitions[planId]={schema:1,phase:'unresolved',planId,artifactSha:hash,fixtureProtocol,planDigest:intent.payload.planDigest,intentDigest:stableHash(intent.payload),intentId,acquisitionId,fileProofDigest:proofDigest,measured:null,runtimeStarted:null};
+ f.state.coverageReuse[planId]={pending:null,calls:1,artifactSha:hash,lifecycleId,backfillProtocol:fixtureProtocol,backfill:{artifactOrigin:'reacquired-exact-publisher',revision:v.revision,baselineLifecycleId:'baseline-life',reacquisitionIntentId:intentId,reacquisitionIntentDigest:stableHash(intent),reacquisitionVerifiedId:acquisitionId,reacquisitionVerifiedDigest:stableHash(verified)}};
+ f.rows.push(intent,verified,life,cycle);
+ f.store.findCoverageLifecycle=id=>f.rows.find(r=>r.payload.kind==='scheduled-result'&&r.payload.scheduleRunId===id);
+ f.store.add=row=>f.rows.push(row);
+ return {planId,lifecycleId,cycleId,life,cycle,entry:f.state.domainReacquisitions[planId]};
+}
+test('valid retained quarantine reopens only unrelated historical lane; exact SHA remains blocked across all protocols',async()=>{
+ const f=fixture(),q=quarantineFixture(f);
+ assert.equal((await planDomainReacquisition(f)).plan,null);
+ const evidence=quarantineEvidence({...f,...q}),row={id:'quarantine',kind:'plan',payload:evidence};f.rows.push(row);
+ assert.equal(domainReacquisitionBlocks(f.state,f.store).globalUnsettled,true); // crash after archive before atomic ledger write
+ f.state.domainReacquisitions[q.planId]={...q.entry,phase:'quarantined-retained',quarantineId:row.id,quarantinedAt:now};
+ const blocks=domainReacquisitionBlocks(f.state,f.store);
+ assert.equal(blocks.globalUnsettled,false);assert(blocks.blocked.has(q.entry.artifactSha));
+ // Restore a deleted ownership marker only in a forged state; quarantine
+ // becomes invalid rather than allowing acquisition or eviction of that SHA.
+ assert.equal((await planDomainReacquisition(f)).plan.artifactSha,sha);
+ f.state.owned[q.entry.artifactSha].deletedAt='2031-01-01';assert.equal((await planDomainReacquisition(f)).plan,null);
+});
+test('missing linkage, unconfirmed cleanup, own/global swap, any observation, or active state cannot settle',()=>{
+ for(const change of [
+  f=>f.q.life.payload.memorySafety.breach={code:'guard'},
+  f=>f.q.life.payload.memorySafety.cleanup.confirmed=false,
+  f=>f.q.life.payload.memorySafety.swapoutDelta=1,
+  f=>f.q.life.payload.memorySafety.peakSwapBytes=1,
+  f=>f.q.life.payload.reportIds.push('anything'),
+  f=>f.rows.push({id:'trial',kind:'agent',payload:{scheduleRunId:'q-run'}}),
+  f=>f.q.cycle.payload.coverageReuse.lifecycleId='wrong',
+  f=>f.state.attempts.active={status:'running'},
+  f=>f.q.entry.cleanupIntentId='prior-unlink',
+ ]){const f=fixture();f.q=quarantineFixture(f);change(f);assert.throws(()=>quarantineEvidence({...f,...f.q}));assert.equal(domainReacquisitionBlocks(f.state,f.store).globalUnsettled,true);}
+});
+test('explicit dry review and digest confirmation require fresh private locks and exact full SHA; no file deletion',{skip:process.platform!=='linux'},async()=>{
+ const home=await fs.mkdtemp(path.join(os.tmpdir(),'domain-quarantine-'));try{
+  const managed=path.join(home,'managed-models');await fs.mkdir(managed,{mode:0o700});await fs.mkdir(path.join(home,'schedule'),{mode:0o700});
+  const bytes=Buffer.from('synthetic acquired artifact'),hash=createHash('sha256').update(bytes).digest('hex'),descriptor={repo:'fixture/quarantine',revision:rev,filename:'model.gguf',sizeBytes:bytes.length,sha256:hash};
+  const {output}=await downloadHfGguf({...descriptor,destinationRoot:managed,maxDownloadBytes:bytes.length,minDiskBytes:0,dryRun:true});
+  await fs.mkdir(path.dirname(output),{recursive:true,mode:0o700});await fs.writeFile(output,bytes,{mode:0o600});
+  const proof=await verifyNewDomainArtifact({managed,plan:{expectedOutput:output,transferBytes:bytes.length,artifactSha:hash},download:{output}});
+  const own={file:output,sha256:hash,...metadataIdentity(proof),sourceVariant:{source:'huggingface',repo:descriptor.repo,revision:rev,format:'gguf',complete:true,weightBytes:bytes.length,files:[{path:descriptor.filename,sha256:hash,sizeBytes:bytes.length}]}};
+  const f=fixture(),q=quarantineFixture(f,hash,own,stableHash(proof)),stateFile=path.join(home,'automation-state.json');
+  f.state.schema=1;atomicPrivateJson(stateFile,f.state);const args={home,store:f.store,...q};
+  const before=await fs.readFile(stateFile),review=await reviewDomainQuarantine(args);
+  assert.equal(review.status,'reviewable-retained-quarantine');assert.deepEqual(await fs.readFile(stateFile),before);
+  const lock=acquireLock(path.join(home,'schedule'));try{await assert.rejects(reviewDomainQuarantine({...args,confirmDigest:review.digest}),/lock exists/);}finally{lock();}
+  await assert.rejects(reviewDomainQuarantine({...args,confirmDigest:'0'.repeat(64)}),/digest changed/);
+  const partial=path.join(path.dirname(output),'.download.lock');await fs.writeFile(partial,'occupied');await assert.rejects(reviewDomainQuarantine(args),/Pending transfer/);await fs.unlink(partial);
+  const applied=await reviewDomainQuarantine({...args,confirmDigest:review.digest});assert.equal(applied.status,'quarantined-retained');
+  const next=JSON.parse(await fs.readFile(stateFile));assert.equal(domainReacquisitionBlocks(next,f.store).globalUnsettled,false);assert(domainReacquisitionBlocks(next,f.store).blocked.has(hash));
+  assert.deepEqual(await fs.readFile(output),bytes);await assert.rejects(reviewDomainQuarantine(args),/unresolved entry/);
+ }finally{await fs.rm(home,{recursive:true,force:true})}
+});

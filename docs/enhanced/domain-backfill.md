@@ -46,3 +46,34 @@ the installed selected CUDA library was 861,379,736 bytes. The precise mapped
 offending pathname was not retained after cleanup, so that diagnosis is likely,
 not proven. An unresolved historical acquisition is still unresolved and is not
 automatically retried or retroactively scored by this correction.
+
+### Explicit retained quarantine for the known fingerprint failure
+
+A fully verified historical acquisition that failed at the old runtime proof
+before any domain observation remains unresolved. The default is to stop future
+historical reacquisitions. An operator may separately review this specific
+no-score case, after confirming the service is idle and with authorization to
+retain the artifact indefinitely:
+
+```sh
+badgr enhance domain-quarantine --home PRIVATE_HOME --config review.json --dry-run
+```
+
+The private JSON must contain the exact `planId`, `lifecycleId` and `cycleId`
+from the archive. The tool obtains both normal locks, checks the exact linked
+immutable publisher/ownership/coverage reservation, one unique failed lifecycle
+with the original "Unverified runtime file" error, no observations, no memory
+breach, verified full CUDA residency, and confirmed clean process exit. It
+recomputes the complete model SHA and exact canonical file identity under a
+bounded private read. The first call only reports a review digest. The operator
+must review the evidence and place that exact digest in `confirmDigest` in a
+second invocation (without `--dry-run`). Revalidation occurs again, then an
+append-only quarantine record and atomic private ledger update are written.
+Interruption before ledger update leaves the global block intact.
+
+A quarantined artifact is **retained, never retried or deleted by automation**,
+irrespective of the retention preference. It has no domain score. Only
+unrelated, independently admitted historical acquisitions are unblocked; if
+proof is missing, ambiguous or changed, normal global blocking continues.
+Never manually edit archive/state records or use this action for guard failures,
+incomplete downloads, unknown cleanup, or a different failure reason.

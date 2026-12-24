@@ -13,6 +13,7 @@ const HELP=`Usage: badgr enhance <command> [options]
   automation-preview            Review the last discovered catalog
   automation-run [--force] [--model ID] [--dry-run]  Run only new eligible models
   automation-summary            Machine-readable cycle archive and best result
+  domain-quarantine --config FILE [--dry-run]  Review a sealed no-score retained acquisition; confirmation digest required to apply
   automation-watch              Foreground cadence loop; Ctrl+C to stop
   tui                           Interactive terminal benchmark menu
   hardware                      Detect/save hardware (or --config manual profile)
@@ -129,6 +130,11 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   const persist=(kind,data,meta={})=>{const record=envelope(kind,safePayload({...data,...meta}));store.add(record);print(record);return record;};
   const profile=async()=>{const {detectHardware}=await import('./hardware.js');return detectHardware({diskPath:dir});};
   switch(command){
+  case 'domain-quarantine':{
+   if(!o.config||Object.keys(c).some(k=>!['planId','lifecycleId','cycleId','confirmDigest'].includes(k)))throw Error('Exact quarantine review configuration required');
+   const {reviewDomainQuarantine}=await import('./domain-quarantine.js');
+   print(await reviewDomainQuarantine({home:dir,store,planId:c.planId,lifecycleId:c.lifecycleId,cycleId:c.cycleId,confirmDigest:o['dry-run']?null:c.confirmDigest??null,signal:abort.signal}));break;
+  }
   case 'tui':case 'automation-menu':{const {runAutomationTerminalUI}=await import('./terminal-ui.js');return await runAutomationTerminalUI({home:dir,store,signal:abort.signal});}
   case 'automation-config':{
     const {readAutomationSettings,configureAutomation}=await import('./automation.js');
