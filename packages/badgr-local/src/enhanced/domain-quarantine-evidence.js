@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // A retained quarantine is not a successful measurement, a retry authority,
 // or a deletion authority. It may release only the unrelated acquisition gate.
-import {stableHash} from './store.js';
+import {stableHash,boundedDomainHistory} from './store.js';
 import {guardedDomainBaseline} from './domain-backfill.js';
 import {hardwareProfile} from './coverage-resume.js';
 const HEX=/^[a-f0-9]{64}$/;
@@ -47,7 +47,7 @@ export function quarantineEvidence({state,store,planId,lifecycleId,cycleId,settl
  requireEvidence(store.findCoverageLifecycle(l.scheduleRunId)?.id===life.id,'Ambiguous lifecycle evidence');
  const cycle=store.get(cycleId),c=cycle?.payload;
  requireEvidence(cycle?.kind==='plan'&&c?.kind==='automation-cycle'&&c.domainReacquisition?.status==='unresolved'&&c.domainReacquisition.lifecycleId===life.id&&c.domainReacquisition.measured===null&&c.coverageReuse?.lifecycleId===life.id,'Exact automation cycle linkage missing');
- const history=store.list({limit:10000});
+ const history=boundedDomainHistory(store);
  requireEvidence(history.length<10000,'Complete bounded archive unavailable');
  requireEvidence(!history.some(r=>r.id!==life.id&&(r.payload?.scheduleRunId===l.scheduleRunId||r.payload?.automationIdentity===key)),'Lifecycle has another observation or ambiguous identity');
  requireEvidence(!history.some(r=>r.payload?.planId===planId&&['domain-reacquisition-retention-intent','domain-reacquisition-retention-completed','domain-reacquisition-settled'].includes(r.payload?.kind)),'Existing retention/finalized settlement prevents quarantine');

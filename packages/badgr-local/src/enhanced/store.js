@@ -48,6 +48,34 @@ export async function openStore(dir = defaultEnhancedHome()) {
     }
     const get = db.prepare('SELECT id,kind,at,schema,payload,digest FROM records WHERE id=?');
     const insert = db.prepare('INSERT INTO records(id,kind,at,schema,payload,digest) VALUES(?,?,?,?,?,?)');
+    // Sort only keys. SQLite's default sorter can materialize the entire
+    // payload for a mixed-kind ORDER BY; a 128MiB archive can need another
+    // ~128MiB transient disk file. Rows are append-only: fetched IDs have
+    // immutable payloads and preserve exact ordered LIMIT/OFFSET semantics.
+    function selectedRows(sql,args=[]){
+      return db.prepare(sql).all(...args).map(({id})=>{
+        const r=get.get(id);
+        if(!r)throw Error('Selected append-only archive row unavailable');
+        const {digest,...row}=r;
+        return {...row,payload:JSON.parse(row.payload)};
+      });
+    }
+    // This narrow view is only for bounded absence/ambiguity proofs, which
+    // consume these categorical fields, never raw payloads or rank/order.
+    // Retain the 10000-row sentinel across ALL record kinds.
+    function domainHistoryEvidence(){
+      return db.prepare(`SELECT id,
+        json_extract(payload,'$.kind') AS payloadKind,
+        json_extract(payload,'$.artifactId') AS artifactId,
+        json_extract(payload,'$.level') AS level,
+        json_extract(payload,'$.fixtureProtocol') AS fixtureProtocol,
+        json_extract(payload,'$.manifest.fixtureProtocol') AS manifestProtocol,
+        json_extract(payload,'$.domainBackfill.fixtureProtocol') AS backfillProtocol,
+        json_extract(payload,'$.scheduleRunId') AS scheduleRunId,
+        json_extract(payload,'$.automationIdentity') AS automationIdentity,
+        json_extract(payload,'$.planId') AS planId
+        FROM records LIMIT 10000`).all().map(r=>({id:r.id,payload:{kind:r.payloadKind,artifactId:r.artifactId,level:r.level,fixtureProtocol:r.fixtureProtocol,manifest:{fixtureProtocol:r.manifestProtocol},domainBackfill:{fixtureProtocol:r.backfillProtocol},scheduleRunId:r.scheduleRunId,automationIdentity:r.automationIdentity,planId:r.planId}}));
+    }
     function add(record) {
       if (record.schema !== SCHEMA_VERSION) throw new Error('Record schema mismatch');
       const e = envelope(record.kind,record.payload,record);
@@ -69,8 +97,8 @@ export async function openStore(dir = defaultEnhancedHome()) {
       if(kind){filters.push('kind=?');args.push(kind);}
       if(runsOnly)filters.push("kind IN ('performance','agent','tuning') AND COALESCE(json_extract(payload,'$.kind'),'')<>'trial'");
       if(payloadKind){filters.push("json_extract(payload,'$.kind')=?");args.push(payloadKind);}
-      const sql='SELECT id,kind,at,schema,payload FROM records '+(filters.length?'WHERE '+filters.join(' AND ')+' ':'')+'ORDER BY at DESC,id LIMIT ? OFFSET ?';
-      return db.prepare(sql).all(...args,limit,offset).map(r=>({...r,payload:JSON.parse(r.payload)}));
+      const sql='SELECT id FROM records '+(filters.length?'WHERE '+filters.join(' AND ')+' ':'')+'ORDER BY at DESC,id LIMIT ? OFFSET ?';
+      return selectedRows(sql,[...args,limit,offset]);
     }
     function countSummary() {
       const grouped=db.prepare("SELECT kind, COUNT(*) AS records, SUM(CASE WHEN json_extract(payload,'$.kind')='trial' THEN 1 ELSE 0 END) AS trials FROM records GROUP BY kind").all();
@@ -83,8 +111,20 @@ export async function openStore(dir = defaultEnhancedHome()) {
       try { const n=records.reduce((count,row)=>count+Number(add(row)),0); db.exec('COMMIT'); return n; }
       catch(e) { db.exec('ROLLBACK'); throw e; }
     }
-    return {file,add,list,countSummary,ingest,listCoverageFinalizations:cohortId=>{if(!/^[a-f0-9]{64}$/.test(cohortId))throw Error('Invalid coverage cohort');return db.prepare("SELECT id,kind,at,schema,payload FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='coverage-finalization' AND json_extract(payload,'$.cohortId')=? ORDER BY at DESC,id LIMIT 101").all(cohortId).map(r=>({...r,payload:JSON.parse(r.payload)}));},listCoverageBatches:cohortId=>{if(!/^[a-f0-9]{64}$/.test(cohortId))throw Error('Invalid coverage cohort');return db.prepare("SELECT id,kind,at,schema,payload FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='coverage-batch' AND json_extract(payload,'$.cohortId')=? ORDER BY at DESC,id LIMIT 101").all(cohortId).map(r=>({...r,payload:JSON.parse(r.payload)}));},findCoverageLifecycle:scheduleRunId=>{safeId(scheduleRunId);const rows=db.prepare("SELECT id,kind,at,schema,payload FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='scheduled-result' AND json_extract(payload,'$.scheduleRunId')=? LIMIT 2").all(scheduleRunId);if(rows.length!==1)return null;const r=rows[0];return {...r,payload:JSON.parse(r.payload)};},findCompletedAutomation:identity=>{const r=db.prepare("SELECT id,kind,at,schema,payload FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='scheduled-result' AND json_extract(payload,'$.automationIdentity')=? AND json_extract(payload,'$.completed')=1 ORDER BY at DESC,id LIMIT 1").get(identity);return r?{...r,payload:JSON.parse(r.payload)}:null;},listScheduledAutomation:identity=>db.prepare("SELECT id,kind,at,schema,payload FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='scheduled-result' AND json_extract(payload,'$.automationIdentity')=? ORDER BY at DESC,id LIMIT 101").all(identity).map(r=>({...r,payload:JSON.parse(r.payload)})),findLatestScheduledAutomation:identity=>{const r=db.prepare("SELECT id,kind,at,schema,payload FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='scheduled-result' AND json_extract(payload,'$.automationIdentity')=? ORDER BY at DESC,id LIMIT 1").get(identity);return r?{...r,payload:JSON.parse(r.payload)}:null;},get:id=>{const r=get.get(safeId(id));if(!r)return null;const {digest,...row}=r;return {...row,payload:JSON.parse(r.payload)};},close:()=>db.close()};
+    return {
+      file,add,list,countSummary,ingest,domainHistoryEvidence,
+      listCoverageFinalizations:cohortId=>{if(!/^[a-f0-9]{64}$/.test(cohortId))throw Error('Invalid coverage cohort');return selectedRows("SELECT id FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='coverage-finalization' AND json_extract(payload,'$.cohortId')=? ORDER BY at DESC,id LIMIT 101",[cohortId]);},
+      listCoverageBatches:cohortId=>{if(!/^[a-f0-9]{64}$/.test(cohortId))throw Error('Invalid coverage cohort');return selectedRows("SELECT id FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='coverage-batch' AND json_extract(payload,'$.cohortId')=? ORDER BY at DESC,id LIMIT 101",[cohortId]);},
+      findCoverageLifecycle:scheduleRunId=>{safeId(scheduleRunId);const rows=selectedRows("SELECT id FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='scheduled-result' AND json_extract(payload,'$.scheduleRunId')=? LIMIT 2",[scheduleRunId]);return rows.length===1?rows[0]:null;},
+      findCompletedAutomation:identity=>selectedRows("SELECT id FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='scheduled-result' AND json_extract(payload,'$.automationIdentity')=? AND json_extract(payload,'$.completed')=1 ORDER BY at DESC,id LIMIT 1",[identity])[0]??null,
+      listScheduledAutomation:identity=>selectedRows("SELECT id FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='scheduled-result' AND json_extract(payload,'$.automationIdentity')=? ORDER BY at DESC,id LIMIT 101",[identity]),
+      findLatestScheduledAutomation:identity=>selectedRows("SELECT id FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='scheduled-result' AND json_extract(payload,'$.automationIdentity')=? ORDER BY at DESC,id LIMIT 1",[identity])[0]??null,
+      get:id=>{const r=get.get(safeId(id));if(!r)return null;const {digest,...row}=r;return {...row,payload:JSON.parse(r.payload)};},close:()=>db.close()
+    };
   } catch(e) { db.close(); throw e; }
+}
+export function boundedDomainHistory(store){
+ return typeof store.domainHistoryEvidence==='function'?store.domainHistoryEvidence():store.list({limit:10000});
 }
 /** Exclusive local lock; recovery requires explicit command and only releases demonstrably dead PIDs. */
 export function acquireLock(dir = defaultEnhancedHome()) {

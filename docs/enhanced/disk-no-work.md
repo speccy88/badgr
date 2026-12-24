@@ -36,3 +36,19 @@ permission to bypass acquisition or memory guards.
 
 Status polls no longer load 30 prior detailed archived cycles just to determine
 whether work is due. Normal status queries still expose the archive history.
+
+The unattended dispatch boundary rechecks fresh filesystem headroom even when
+discovery began above the low-disk threshold; a successful checksum-verified
+transfer does not prove space remains for benchmark archives. An acquired file
+is retained and the unstarted dispatch records a categorical deferral instead
+of a score. Historical transfer, retained coverage/practical work and staged
+cells also recheck before invoking the guarded runtime. Existing ownership,
+cleanup, acquisition reserve and watchdog policies are unchanged. This bounded
+headroom check is not a filesystem reservation.
+
+If a transfer was already independently verified and published in the ownership
+ledger, a subsequent prelaunch disk deferral explicitly clears the stale
+acquisition/pending-partial fields and records a categorical resource-deferred
+scheduler attempt (no measured result, no runtime, no cleanup claim). The
+immutable owned file is retained for fresh verification and a normal retry
+after the bounded backoff. It is not mislabeled as an interrupted download.

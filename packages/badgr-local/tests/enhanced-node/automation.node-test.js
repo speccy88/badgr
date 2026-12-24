@@ -1145,5 +1145,20 @@ test('existing low-disk descriptor does not bypass new headroom check after actu
  await previewAutomation({home,store,refresh:true,deps});
  deps.download=async o=>{const result=await downloadHfGguf({...o,fetchImpl:async()=>new Response(buffers.a,{headers:{'content-length':String(buffers.a.length)}})});output=result.output;free=2*2**30;return result};
  const r=await runAutomation({home,store,deps});assert(output);assert.equal(fs.existsSync(output),true);assert.equal(counters().executions,0);assert.match(r.results[0].reason,/Insufficient current disk headroom/);assert(r.results[0].catalogDescriptorId);
- const state=JSON.parse(fs.readFileSync(join(home,'automation-state.json')));assert(state.owned[hash(buffers.a)]);assert.equal(Object.values(state.attempts).some(a=>a.status==='running'||a.status==='completed'),false);
+ const state=JSON.parse(fs.readFileSync(join(home,'automation-state.json')));assert(state.owned[hash(buffers.a)]);const attempt=Object.values(state.attempts)[0];assert.equal(attempt.resourceDeferred,true);assert.equal(attempt.catalogDescriptorId,r.results[0].catalogDescriptorId);assert(!('pendingVariant'in attempt));assert.equal(attempt.partialPreserved,false);assert.equal(Object.values(state.attempts).some(a=>a.status==='running'||a.status==='completed'),false);
+}));
+for(const research of [false,true])test('unattended normal-headroom acquisition retains exact verified bytes, categorical no-child deferral and safe recovery '+(research?'balanced':'ordinary'),()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.05,retention:'keep-all',...(research?{researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:1}:{})}});
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);let free=10*2**30,output,transfers=0,t=Date.now();
+ deps.diskFree=async()=>free;deps.researchHelp=async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N';
+ deps.download=async o=>{transfers++;const result=await downloadHfGguf({...o,fetchImpl:async()=>new Response(buffers.a,{headers:{'content-length':String(buffers.a.length)}})});output=result.output;free=2*2**30+1*2**20;return result};
+ const r=await runAutomation({home,store,deps,now:()=>t});
+ assert(output&&fs.existsSync(output));assert.equal(counters().executions,0);assert(r.diskDispatchDeferral);assert.equal(r.diskDispatchDeferral.measured,false);assert.equal(r.diskDispatchDeferral.runtimeStarted,false);assert.match(r.results[0].reason,/Insufficient current disk headroom/);
+ const sha=hash(buffers.a),state=JSON.parse(fs.readFileSync(join(home,'automation-state.json'))),attempt=Object.values(state.attempts)[0];
+ assert(state.owned[sha]);assert.equal(attempt.status,'failed');assert.equal(attempt.resourceDeferred,true);assert.equal(attempt.resourceDeferral.category,'prelaunch-disk-write-headroom');assert.equal(attempt.resourceDeferral.runtimeStarted,false);assert.equal(attempt.measured,false);assert.equal(attempt.partialPreserved,false);assert(!('pendingVariant'in attempt));assert(!attempt.memorySafety);assert(!attempt.archiveIds);
+ assert.equal(r.results[0].retainedOwned,true);assert.equal(Date.parse(r.nextDueAt)-t,30*60000);assert.equal(Date.parse(attempt.retryAt)-t,30*60000);
+ assert.equal((await runAutomation({home,store,deps,now:()=>t+3*60000})).status,'not-due');
+ t+=30*60000;free=10*2**30;
+ const recovered=await runAutomation({home,store,deps,now:()=>t});assert.equal(recovered.status,'completed',why(recovered));assert.equal(counters().executions,1);assert.equal(transfers,1);assert(fs.existsSync(output));
+ const next=JSON.parse(fs.readFileSync(join(home,'automation-state.json')));assert.deepEqual(next.owned[sha],state.owned[sha]);assert.equal(Object.values(next.attempts)[0].status,'completed');assert(!Object.values(next.attempts).some(a=>a.reason==='Interrupted acquisition before publication'||a.partialPreserved===true||a.pendingVariant));
 }));

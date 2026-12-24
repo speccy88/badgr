@@ -3,7 +3,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {stableHash} from './store.js';
+import {stableHash,boundedDomainHistory} from './store.js';
 import {hardwareProfile} from './coverage-resume.js';
 import {finalizeQuickProof,validQuickGuard} from './quick-baseline-proof.js';
 import {validSourceProof} from './coverage-finalization.js';
@@ -43,8 +43,7 @@ export function verifyDomainBackfillLink(store,link,manifest){
  }
  return true;
 }
-function noDomainHistory(store,sha,protocol,ownIntentId=null){
- const rows=store.list({limit:10000});
+function noDomainHistory(store,sha,protocol,ownIntentId=null,rows=boundedDomainHistory(store)){
  return rows.length<10000&&!rows.some(r=>!(r.id===ownIntentId&&r.payload?.kind==='domain-reacquisition-intent-v1')&&r.payload?.artifactId==='sha256:'+sha&&(
  r.payload.level===protocol||r.payload.fixtureProtocol===protocol||r.payload.manifest?.fixtureProtocol===protocol||r.payload.domainBackfill?.fixtureProtocol===protocol));
 }
@@ -52,9 +51,10 @@ export async function selectDomainBackfill({settings:p,state,store,candidates,ha
  if(!p.domainBackfill||p.domainStudyPolicy!=='all-completed'||!p.domainResume||p.ssdMode!=='off'||!validSourceProof(sourceProof))return null;
  const protocol=p.domainTier==='professional'?'professional-work-v1':'domain-scorecard-v1',width=p.domainTier==='professional'?8:9;
  const rows=store.list({kind:'plan',payloadKind:'scheduled-result',limit:1001});if(rows.length>1000)return null;
+ const history=boundedDomainHistory(store);if(history.length>=10000)return null;
  for(const f of rows)try{
   const {execution:m,life,quick}=guardedDomainBaseline(store,f.id),sha=m.artifactSha256,a=state.attempts[life.payload.automationIdentity],own=state.owned[sha],c=candidates.find(x=>x.sha256===sha&&!x.installed&&x.fit?.allowed===true&&x.hostLoading?.allowed!==false&&/^[a-f0-9]{40}$/.test(x.variant?.revision??''));
-  if(!c||!own||own.deletedAt||a?.status!=='completed'||a.sha256!==sha||!a.archiveIds?.includes(life.id)||!a.configuration?.launchConfig||!Object.entries(a.configuration.launchConfig).every(([k,v])=>equal(v,m.launchConfig[k]))||runtime!==m.adapter.kind||!equal(hardwareProfile(hardware,runtime),m.hardware)||m.budget.context!==p.contextTokens||life.payload.memorySafety.ceilingBytes!==Math.floor(p.maxMemoryGiB*2**30)||!noDomainHistory(store,sha,protocol))continue;
+  if(!c||!own||own.deletedAt||a?.status!=='completed'||a.sha256!==sha||!a.archiveIds?.includes(life.id)||!a.configuration?.launchConfig||!Object.entries(a.configuration.launchConfig).every(([k,v])=>equal(v,m.launchConfig[k]))||runtime!==m.adapter.kind||!equal(hardwareProfile(hardware,runtime),m.hardware)||m.budget.context!==p.contextTokens||life.payload.memorySafety.ceilingBytes!==Math.floor(p.maxMemoryGiB*2**30)||!noDomainHistory(store,sha,protocol,null,history))continue;
   const id=stableHash({kind:'retained-domain-backfill-v1',sha,revision:c.variant.revision,protocol,baseline:f.id});
   if(state.coverageReuse?.[id]||Object.values(state.coverageReuse??{}).some(x=>x.artifactSha===sha&&x.backfillProtocol===protocol))continue;
   const r=retained(sha),expires=Math.min(r===true?Infinity:r||0,now+p.stagedStudyHours*3600000),budgetMs=Math.min(expires-now,remainingMs,p.domainMinutes*60000,p.maxJobMinutes?p.maxJobMinutes*60000:Infinity);

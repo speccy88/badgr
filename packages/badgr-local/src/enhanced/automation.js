@@ -396,7 +396,7 @@ export function getAutomationStatus({home,store,now=Date.now}){
  const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
  const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
   const p=r.payload;
-  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,hostLoadingDeferrals:p.hostLoadingDeferrals??[],hostLoadingSummary:p.hostLoadingSummary??null,adaptiveHostContention:p.adaptiveHostContention??null,cacheEvictionActions:p.cacheEvictionActions??[],domainReacquisition:p.domainReacquisition??null,historicalDomainCadence:p.historicalDomainCadence??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete,diskBlocked:p.diskBlocked??null,catalogReuse:p.catalogReuse??null};
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,hostLoadingDeferrals:p.hostLoadingDeferrals??[],hostLoadingSummary:p.hostLoadingSummary??null,adaptiveHostContention:p.adaptiveHostContention??null,cacheEvictionActions:p.cacheEvictionActions??[],domainReacquisition:p.domainReacquisition??null,historicalDomainCadence:p.historicalDomainCadence??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete,diskBlocked:p.diskBlocked??null,diskDispatchDeferral:p.diskDispatchDeferral??null,catalogReuse:p.catalogReuse??null};
  })??[];
  return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,stagedStudy:stagedQueue(s.stagedStudy),studies:studySummaries(s.attempts),aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
 }
@@ -489,6 +489,15 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   const unattended=!dryRun&&!manual&&!force&&p.allowDownloads&&!p.localOnly;
   const stateBytes=()=>{try{return fs.statSync(stateFile(home)).size}catch{return 0}};
   const diskBefore=unattended?diskPressure(await managedFreeBytes(home,deps),stateBytes()):null;
+  const freshDispatchHeadroom=async()=>{
+   if(!unattended)return true;
+   const evidence=diskPressure(await managedFreeBytes(home,deps),stateBytes());
+   if(evidence&&!evidence.critical)return true;
+   // A verified transfer must not imply that archive/dispatch space is still
+   // present. Preserve ownership, no runtime start or invented score.
+   base.diskDispatchDeferral={kind:'pre-dispatch-disk-write-headroom',evidence,measured:false,runtimeStarted:false};
+   return false;
+  };
   if(diskBefore?.critical)return {...base,status:'blocked',reason:'Managed filesystem too close to reserve for safe archive writes; no work started',diskBlocked:{kind:'disk-write-headroom',...diskBefore,measured:false,runtimeStarted:false},nextDueAt:diskBackoffAt(now(),p.intervalHours),archiveId:null};
   const deadline=AbortSignal.any([AbortSignal.timeout(p.maxRunMinutes*60000),...(signal?[signal]:[])]);
   const started=now(),save=()=>atomicPrivateJson(stateFile(home),s),priorReacqBlocks=domainReacquisitionBlocks(s,store),domainReacqBlocked=sha=>priorReacqBlocks.unknown||priorReacqBlocks.blocked.has(sha);
@@ -644,6 +653,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         if(plan.retention!=='retain-under-current-policy')await verifyCacheEvictionArtifact(selected.variant,newOwned,managed,{signal:deadline});
         const budgetMs=Math.min(plan.domainBudgetMs,plan.expiresAt-now(),Math.max(0,p.maxRunMinutes*60000-(now()-started)));
         if(budgetMs<plan.requiredDomainMs)throw Error('Insufficient guarded domain time after transfer');
+        if(!await freshDispatchHeadroom())throw Error('Insufficient current disk headroom after exact historical transfer; artifact retained');
         reacquisition={plan,selected,approved};
         choice={cohortId:plan.id,backfill:{...plan.backfill,artifactOrigin:'reacquired-exact-publisher',reacquisitionIntentId:intent.id,reacquisitionIntentDigest:stableHash(intent),reacquisitionVerifiedId:acquisitionId,reacquisitionVerifiedDigest:stableHash(store.get(acquisitionId))},manifest:{budget:plan.budget},artifactSha:plan.artifactSha,baselineKey:plan.baselineKey,candidate:selected,entry:newOwned,known:0,expected:p.domainTier==='professional'?24:27,expires:plan.expiresAt,launchConfig:plan.launchConfig,budgetMs};
         base.domainReacquisition={status:'artifact-verified',artifactId:'sha256:'+plan.artifactSha,acquisitionId,transferredBytes:transferred,measured:false};
@@ -719,7 +729,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        reconcileCoverage();
        if(coverageAvailable()){
         const choice=await chooseRetainedCoverage();
-        if(choice&&choice.budgetMs>=45000&&!deadline.aborted){preselected={choice,reacquisition:null};historicalSlotUsed=true;decision='historical-retained-slot';reason='exact-retained-coverage-admitted';}
+        if(choice&&choice.budgetMs>=45000&&!deadline.aborted&&await freshDispatchHeadroom()&&!deadline.aborted){preselected={choice,reacquisition:null};historicalSlotUsed=true;decision='historical-retained-slot';reason='exact-retained-coverage-admitted';}
         else if(p.domainBackfillReacquire&&!deadline.aborted){
          const prepared=await prepareHistoricalReacquisition();
          if(prepared.choice||domainReacqDispatched){preselected=prepared;historicalSlotUsed=true;decision=prepared.choice?'historical-reacquisition-slot':'historical-unresolved-slot';reason=base.domainReacquisition?.reason??base.domainReacquisition?.status??'historical-transfer-intent';}
@@ -930,9 +940,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    if(needsSandbox&&!image)throw Error('No approved local Python sandbox image found. Install rootless Podman/cgroup v2 and preload a trusted Python image; no images are pulled automatically.');
    if(needsSandbox)await (deps.verifySandbox??(async image=>new PodmanSandbox({image}).verify()))(image);
    const linkLowDiskDescriptor=async(c,result,verifiedSha256=null)=>{
+    if(!await freshDispatchHeadroom()){result.reason='Insufficient current disk headroom for exact dispatch provenance';return false;}
     if(!diskBefore?.low)return true;
-    const current=diskPressure(await managedFreeBytes(home,deps),stateBytes());
-    if(!current||current.critical){result.reason='Insufficient current disk headroom for exact dispatch provenance';return false;}
     if(deadline.aborted){result.reason='Cancelled before exact dispatch provenance';return false;}
     if(result.catalogDescriptorId)return true;
     const variant=redact(c.variant);
@@ -1020,13 +1029,28 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       result.reason='Already tested';base.results.push(result);save();continue;
      }
      if(existing?.status!=='acquiring'&&existing?.retryAt&&Date.parse(existing.retryAt)>now()&&!resumeOverride){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
-     if(!await linkLowDiskDescriptor(c,result,fp.sha256)){base.results.push(result);continue;}
+     const dispatchRoots=await rootsFor(p,home);
+     if(!await linkLowDiskDescriptor(c,result,fp.sha256)){
+      const prior=s.attempts[key],owned=s.owned[fp.sha256];
+      if(base.diskDispatchDeferral&&result.reason==='Insufficient current disk headroom for exact dispatch provenance'&&prior?.status==='acquiring'&&!c.installed&&owned&&!owned.deletedAt&&owned.sha256===fp.sha256&&fp.sha256===c.sha256&&canonicalPathEqual(file,owned.file)&&sameMetadata(fp,owned)){
+       // The complete file was already checksum-verified and published. This
+       // is NOT an interrupted partial or a benchmark failure. Durable exact
+       // ownership stays intact; use existing no-runtime resource-deferred
+       // scheduling semantics and remove the stale acquisition descriptor.
+       const retryAt=diskBackoffAt(now(),p.intervalHours);
+       const resourceDeferral={category:'prelaunch-disk-write-headroom',reason:'verified-artifact-retained-no-runtime',evidence:base.diskDispatchDeferral.evidence,measured:false,runtimeStarted:false};
+       result.resourceDeferral=resourceDeferral;result.measured=false;result.runtimeStarted=false;result.retainedOwned=true;result.retryAt=retryAt;
+       s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,retryKind:choice.retryKind,sha256:fp.sha256,...(result.catalogDescriptorId?{catalogDescriptorId:result.catalogDescriptorId}:{}),status:'failed',attempt:prior.attempt,startedAt:prior.startedAt,finishedAt:nowISO(now),retryAt,reason:result.reason,resourceDeferred:true,resourceDeferral,partialPreserved:false,measured:false,runtimeStarted:false};
+       save();
+      }
+      base.results.push(result);continue;
+     }
      if(deadline.aborted||liveDomainReacqBlocked(fp.sha256)){result.reason='Historical domain ownership unresolved after dispatch provenance or cancelled';base.results.push(result);continue;}
      const attempt=existing?.status==='acquiring'?existing.attempt:(existing?.attempt??0)+1;
      s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,retryKind:result.retryKind,sha256:fp.sha256,...(result.catalogDescriptorId?{catalogDescriptorId:result.catalogDescriptorId}:{}),status:'running',attempt,startedAt:nowISO(now),retryAt:new Date(now()+HOUR).toISOString()};save();
      dispatched++;
      const remaining=Math.max(1000,p.maxRunMinutes*60000-(now()-started)),jobBudget=p.maxJobMinutes?Math.min(remaining,p.maxJobMinutes*60000):remaining;
-     const workflowConfig={enabled:true,captureQuickBaselineProof:!manual&&!study&&!c.installed&&p.practicalFollowup&&p.retention!=='delete-after-test',automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,hostLoadingRisk:previewed.hostLoad?.adaptiveContentionRisk??null,hostLoadingScope:previewed.scope,modelRoots:await rootsFor(p,home),sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,revision:c.variant?.revision,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:choice.configuration.contextTokens??p.contextTokens,...(choice.configuration.studyKind?{study:{kind:choice.configuration.studyKind,identity:choice.configuration.studyIdentity,contextStudy:choice.configuration.contextStudy??null,seeds:choice.configuration.seeds,workload:choice.configuration.workload},sampling:choice.configuration.sampling}:{})},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},domainStudy:{enabled:p.domainStudy&&!study,policy:p.domainStudyPolicy,resume:p.domainResume,tier:p.domainTier,maxCases:p.domainTier==='professional'?p.professionalCases:p.domainCases,maxDurationMs:p.domainMinutes*60000},aiJudge:{enabled:p.aiJudge&&!study,model:p.aiJudgeModel,cases:p.aiJudgeCases},promotion:{enabled:p.promotionMode==='heldout'&&!study,protocol:p.promotionProtocol,maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}};
+     const workflowConfig={enabled:true,captureQuickBaselineProof:!manual&&!study&&!c.installed&&p.practicalFollowup&&p.retention!=='delete-after-test',automationIdentity:key,profile:{id:'auto-'+key+'-'+attempt},benchmarkMode:p.benchmarkMode,fitPolicy:p.fitPolicy,hostLoadingRisk:previewed.hostLoad?.adaptiveContentionRisk??null,hostLoadingScope:previewed.scope,modelRoots:dispatchRoots,sandboxImage:image,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:fp.sha256,revision:c.variant?.revision,modelPath:file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:choice.configuration.launchConfig}}],benchmark:{contextTokens:choice.configuration.contextTokens??p.contextTokens,...(choice.configuration.studyKind?{study:{kind:choice.configuration.studyKind,identity:choice.configuration.studyIdentity,contextStudy:choice.configuration.contextStudy??null,seeds:choice.configuration.seeds,workload:choice.configuration.workload},sampling:choice.configuration.sampling}:{})},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},domainStudy:{enabled:p.domainStudy&&!study,policy:p.domainStudyPolicy,resume:p.domainResume,tier:p.domainTier,maxCases:p.domainTier==='professional'?p.professionalCases:p.domainCases,maxDurationMs:p.domainMinutes*60000},aiJudge:{enabled:p.aiJudge&&!study,model:p.aiJudgeModel,cases:p.aiJudgeCases},promotion:{enabled:p.promotionMode==='heldout'&&!study,protocol:p.promotionProtocol,maxStandardCases:p.promotionCases,minQuickSuccess:p.promotionMinStrict,minQuickCorrectPerMinute:p.promotionMinCorrectPerMinute,minRemainingMs:Math.min(3600000,Math.max(60000,p.promotionCases*60000+15000))},limits:{maxCandidates:1,maxRuntimeMs:remaining,maxJobMs:jobBudget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}};
      const w=await (deps.execute??runScheduledWorkflow)({config:workflowConfig,home,store,signal:deadline,dryRun:false});
      const run=w.results?.find(x=>x.status==='completed');
      if(!run){
@@ -1074,11 +1098,11 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     if(preselected?.choice||!historicalSlotUsed&&coverageAvailable()){
      let choice=preselected?.choice??await chooseRetainedCoverage(),reacquisition=preselected?.reacquisition??null;
      if(!choice&&!historicalSlotUsed&&!cadencePreselected){const prepared=await prepareHistoricalReacquisition(image);choice=prepared.choice;reacquisition=prepared.reacquisition;}
-     if(reacquisition&&(!choice||choice.budgetMs<45000||deadline.aborted)){
-      const id=reacquisition.plan.id;s.domainReacquisitions[id]=unresolvedReacquisition(s.domainReacquisitions[id],'Cancelled before guarded domain reservation',now());save();
-      failed=true;base.domainReacquisition={status:'unresolved',reason:'Cancelled before guarded domain reservation',measured:null};choice=null;reacquisition=null;
+     if(reacquisition&&(!choice||choice.budgetMs<45000||deadline.aborted||!await freshDispatchHeadroom())){
+      const id=reacquisition.plan.id,reason=base.diskDispatchDeferral?'Insufficient disk headroom before guarded domain reservation':'Cancelled before guarded domain reservation';s.domainReacquisitions[id]=unresolvedReacquisition(s.domainReacquisitions[id],reason,now());save();
+      failed=true;base.domainReacquisition={status:'unresolved',reason,measured:null};choice=null;reacquisition=null;
      }
-     if(choice&&choice.budgetMs>=45000&&!deadline.aborted){
+     if(choice&&choice.budgetMs>=45000&&!deadline.aborted&&(reacquisition||await freshDispatchHeadroom())&&!deadline.aborted){
       let key;try{key=reserveCoverageReuse(s,choice,now());save();}catch(e){if(reacquisition){const id=reacquisition.plan.id;s.domainReacquisitions[id]=unresolvedReacquisition(s.domainReacquisitions[id],'Guarded domain reservation unavailable',now());save();base.domainReacquisition={status:'unresolved',reason:'Guarded domain reservation unavailable',measured:null};}throw e;}
 
       let lifecycle=null,executed,reuseExecutionFailure=null;
@@ -1088,9 +1112,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        else{
         // Use only the retained canonical managed file; no downloader invocation.
         const c=choice.candidate,budgetMs=Math.min(choice.budgetMs,Math.max(0,p.maxRunMinutes*60000-(now()-started)),choice.expires-now());
-        if(budgetMs<45000||deadline.aborted||!await exactOwnedArtifact(c.variant,choice.entry,managed))executed=0;
+        const dispatchRoots=await rootsFor(p,home);
+        if(budgetMs<45000||deadline.aborted||!await exactOwnedArtifact(c.variant,choice.entry,managed)||!await freshDispatchHeadroom()||deadline.aborted)executed=0;
         else{
-         const w=await (deps.execute??runScheduledWorkflow)({config:{enabled:true,automationIdentity:key,profile:{id:'coverage-'+key},coverageOnly:true,...(choice.backfill?{domainBackfill:true}:{coverageExpectedCohort:choice.cohortId}),benchmarkMode:'agent',fitPolicy:p.fitPolicy,hostLoadingRisk:previewed.hostLoad?.adaptiveContentionRisk??null,hostLoadingScope:previewed.scope,modelRoots:await rootsFor(p,home),sandboxImage:approvedImage,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:c.sha256,revision:c.variant.revision,modelPath:choice.entry.file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},config:choice.launchConfig}}],benchmark:{contextTokens:choice.manifest.budget.context,maxTokens:choice.manifest.budget.maxTokens,taskTimeoutMs:choice.manifest.budget.timeoutMs,requestTimeoutMs:choice.manifest.budget.requestTimeoutMs},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},domainStudy:{enabled:true,policy:p.domainStudyPolicy,resume:true,tier:p.domainTier,maxCases:p.domainTier==='professional'?p.professionalCases:p.domainCases,maxDurationMs:p.domainMinutes*60000},limits:{maxCandidates:1,maxRuntimeMs:budgetMs,maxJobMs:budgetMs,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}},home,store,signal:deadline,dryRun:false});
+         const w=await (deps.execute??runScheduledWorkflow)({config:{enabled:true,automationIdentity:key,profile:{id:'coverage-'+key},coverageOnly:true,...(choice.backfill?{domainBackfill:true}:{coverageExpectedCohort:choice.cohortId}),benchmarkMode:'agent',fitPolicy:p.fitPolicy,hostLoadingRisk:previewed.hostLoad?.adaptiveContentionRisk??null,hostLoadingScope:previewed.scope,modelRoots:dispatchRoots,sandboxImage:approvedImage,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:c.sha256,revision:c.variant.revision,modelPath:choice.entry.file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},config:choice.launchConfig}}],benchmark:{contextTokens:choice.manifest.budget.context,maxTokens:choice.manifest.budget.maxTokens,taskTimeoutMs:choice.manifest.budget.timeoutMs,requestTimeoutMs:choice.manifest.budget.requestTimeoutMs},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},domainStudy:{enabled:true,policy:p.domainStudyPolicy,resume:true,tier:p.domainTier,maxCases:p.domainTier==='professional'?p.professionalCases:p.domainCases,maxDurationMs:p.domainMinutes*60000},limits:{maxCandidates:1,maxRuntimeMs:budgetMs,maxJobMs:budgetMs,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}},home,store,signal:deadline,dryRun:false});
          executed=w.executed;const id=w.results?.find(r=>r.resultId)?.resultId;lifecycle=id?store.get(id):null;
         }
        }
@@ -1135,15 +1160,16 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      const sourceProof=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});
      const choice=await selectPracticalFollowup({settings:p,state:s,store,candidates:previewed.candidates.filter(c=>!c.domainReacquisitionBlocked&&!c.domainReacquisitionOnly),hardware:previewed.hardware,runtime:previewed.runtime,sourceProof,retained,verifyOwned:(c,e)=>exactOwnedArtifact(c.variant,e,managed),now:now(),remainingMs:budget});
      if(choice?.candidate.hostLoading?.allowed===false)base.practicalFollowup={status:'deferred-host-loading',measured:null,hostLoading:choice.candidate.hostLoading};
-     if(choice&&choice.candidate.hostLoading?.allowed!==false&&choice.plan.budgetMs>=choice.plan.cap*choice.plan.budget.timeoutMs+90000&&!deadline.aborted){
+     if(choice&&choice.candidate.hostLoading?.allowed!==false&&choice.plan.budgetMs>=choice.plan.cap*choice.plan.budget.timeoutMs+90000&&!deadline.aborted&&await freshDispatchHeadroom()){
       const r=reservePracticalFollowup(s,choice,{now:now()});save();
       let lifecycle=null,executed;
       try{
        const approvedImage=image??await (deps.sandboxChoice??sandboxChoice)(p),c=choice.candidate,budgetMs=Math.floor(Math.min(choice.plan.budgetMs,r.deadline-now(),p.maxRunMinutes*60000-(now()-started)));
-       if(!approvedImage||!retained(c.sha256)||deadline.aborted||budgetMs<choice.plan.cap*choice.plan.budget.timeoutMs+60000||!await exactOwnedArtifact(c.variant,choice.owned,managed))executed=0;
+       const dispatchRoots=await rootsFor(p,home);
+       if(!approvedImage||!retained(c.sha256)||deadline.aborted||budgetMs<choice.plan.cap*choice.plan.budget.timeoutMs+60000||!await exactOwnedArtifact(c.variant,choice.owned,managed)||!await freshDispatchHeadroom()||deadline.aborted)executed=0;
        else{
         const b=choice.plan.execution.budget;
-        const w=await (deps.execute??runScheduledWorkflow)({config:{enabled:true,automationIdentity:r.identity,profile:{id:'practical-'+r.identity},practicalFollowup:r.identity,benchmarkMode:'agent',fitPolicy:p.fitPolicy,hostLoadingRisk:previewed.hostLoad?.adaptiveContentionRisk??null,hostLoadingScope:previewed.scope,modelRoots:await rootsFor(p,home),sandboxImage:approvedImage,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:c.sha256,revision:c.variant.revision,modelPath:choice.owned.file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},config:choice.plan.execution.launchConfig}}],benchmark:{seed:choice.plan.seed,contextTokens:b.context,maxTokens:b.maxTokens,taskTimeoutMs:b.timeoutMs,requestTimeoutMs:b.requestTimeoutMs,sampling:{temperature:b.temperature,topP:b.topP,topK:b.topK,thinking:b.thinking}},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},limits:{maxCandidates:1,maxRuntimeMs:budgetMs,maxJobMs:budgetMs,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}},home,store,signal:deadline,dryRun:false});
+        const w=await (deps.execute??runScheduledWorkflow)({config:{enabled:true,automationIdentity:r.identity,profile:{id:'practical-'+r.identity},practicalFollowup:r.identity,benchmarkMode:'agent',fitPolicy:p.fitPolicy,hostLoadingRisk:previewed.hostLoad?.adaptiveContentionRisk??null,hostLoadingScope:previewed.scope,modelRoots:dispatchRoots,sandboxImage:approvedImage,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:c.sha256,revision:c.variant.revision,modelPath:choice.owned.file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},config:choice.plan.execution.launchConfig}}],benchmark:{seed:choice.plan.seed,contextTokens:b.context,maxTokens:b.maxTokens,taskTimeoutMs:b.timeoutMs,requestTimeoutMs:b.requestTimeoutMs,sampling:{temperature:b.temperature,topP:b.topP,topK:b.topK,thinking:b.thinking}},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},limits:{maxCandidates:1,maxRuntimeMs:budgetMs,maxJobMs:budgetMs,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}},home,store,signal:deadline,dryRun:false});
         executed=w.executed;const id=w.results?.find(x=>x.resultId)?.resultId;lifecycle=id?store.get(id):null;
        }
       }catch{lifecycle=store.findLatestScheduledAutomation(r.identity);}
@@ -1153,7 +1179,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      }
     }
    }
-   if(staged&&queue.active&&!queue.active.pending&&!deadline.aborted&&!domainReacqDispatched&&!historicalSlotUsed&&!liveDomainReacqBlocked(queue.active.sha256)){
+   if(staged&&queue.active&&!queue.active.pending&&!deadline.aborted&&!domainReacqDispatched&&!historicalSlotUsed&&!liveDomainReacqBlocked(queue.active.sha256)&&await freshDispatchHeadroom()){
     const a=queue.active,remaining=Math.max(0,p.maxRunMinutes*60000-(now()-started));
     const budget=Math.min(remaining,p.stagedStudyMinutes*60000,p.maxJobMinutes?p.maxJobMinutes*60000:Infinity);
     if(budget>=60000){
@@ -1170,9 +1196,11 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         // No discovery/acquisition here. Owned runtime verifies checksum again;
         // independent guarded preflight and watchdog enforce the exact fit.
         const stagedImage=cell.studyKind==='sampling'?(image??await (deps.sandboxChoice??sandboxChoice)(p)):undefined;
-        if(cell.studyKind==='sampling'&&!stagedImage){settleStageCell(queue,{status:'failed',cleanupVerified:true,reason:'approved-sandbox-unavailable',now:now()});save();}
+        const dispatchRoots=await rootsFor(p,home);
+        if(!await freshDispatchHeadroom()||deadline.aborted){settleStageCell(queue,{status:'failed',cleanupVerified:true,reason:'disk-headroom-prelaunch-unavailable',now:now()});save();}
+        else if(cell.studyKind==='sampling'&&!stagedImage){settleStageCell(queue,{status:'failed',cleanupVerified:true,reason:'approved-sandbox-unavailable',now:now()});save();}
         else {
-        const w=await (deps.execute??runScheduledWorkflow)({config:{enabled:true,automationIdentity:key,profile:{id:'staged-'+key},benchmarkMode:cell.studyKind==='context'?'inference':'agent',fitPolicy:p.fitPolicy,hostLoadingRisk:previewed.hostLoad?.adaptiveContentionRisk??null,hostLoadingScope:previewed.scope,modelRoots:await rootsFor(p,home),sandboxImage:stagedImage,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:a.sha256,modelPath:entry.file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:cell.launchConfig}}],benchmark:{contextTokens:cell.contextTokens,study:{kind:cell.studyKind,identity:cell.studyIdentity,contextStudy:cell.contextStudy??null,seeds:cell.seeds,workload:cell.workload},sampling:cell.sampling},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},limits:{maxCandidates:1,maxRuntimeMs:budget,maxJobMs:budget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}},home,store,signal:deadline,dryRun:false});
+        const w=await (deps.execute??runScheduledWorkflow)({config:{enabled:true,automationIdentity:key,profile:{id:'staged-'+key},benchmarkMode:cell.studyKind==='context'?'inference':'agent',fitPolicy:p.fitPolicy,hostLoadingRisk:previewed.hostLoad?.adaptiveContentionRisk??null,hostLoadingScope:previewed.scope,modelRoots:dispatchRoots,sandboxImage:stagedImage,allowMissingTemperature:p.allowMissingTemperature,candidates:[{id:c.id,sha256:a.sha256,modelPath:entry.file,modelName:c.model.slice(0,200),backend:{kind:previewed.runtime,binary:p.binary,engineProfile:{id:'llama.cpp',variantLabel:p.binary},...(p.ssdMode!=='off'?{optimization:{mode:'ngram-cache',directory:home,maxBytes:Math.floor(p.maxSsdGiB*GIB),...(p.ssdMode==='ngram-cache'?{staticCachePath:p.ssdCachePath,staticSha256:previewed.ssdCacheSha256}:{})}}:{}),config:cell.launchConfig}}],benchmark:{contextTokens:cell.contextTokens,study:{kind:cell.studyKind,identity:cell.studyIdentity,contextStudy:cell.contextStudy??null,seeds:cell.seeds,workload:cell.workload},sampling:cell.sampling},stabilization:{stableMs:p.stabilizationSeconds*1000,maxWaitMs:p.stabilizationWaitSeconds*1000,intervalMs:1000},limits:{maxCandidates:1,maxRuntimeMs:budget,maxJobMs:budget,maxModelBytes:Math.floor(p.maxModelGiB*GIB),maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB),cudaLoadMarginBytes:p.cudaLoadMarginMiB*2**20}},home,store,signal:deadline,dryRun:false});
         const lifecycle=w.results?.find(r=>r.resultId)?.resultId;
         if(lifecycle)reconcilePending();
         else if(w.executed===0){settleStageCell(queue,{status:'failed',cleanupVerified:true,reason:'study-preflight-not-admitted',now:now()});save();}
@@ -1191,6 +1219,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   }catch(e){failed=true;base.reason=e.message;}
   if(previewed&&!(p.researchMode==='balanced'&&['context','taguchi'].includes(p.researchKnobs)))s.best=p.researchMode==='balanced'?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
   s.failures=failed?Math.min(10,s.failures+1):0;s.lastFinishedAt=nowISO(now);s.nextDueAt=new Date(now()+(failed?Math.max(.25,Math.min(p.intervalHours,2**Math.min(s.failures,6))):p.intervalHours)*HOUR).toISOString();
+  if(!failed&&!manual&&dispatched===0&&base.diskDispatchDeferral)s.nextDueAt=new Date(Math.max(Date.parse(s.nextDueAt),Date.parse(diskBackoffAt(now(),p.intervalHours)))).toISOString();
   if(!failed&&!manual&&dispatched===0&&base.reason?.startsWith('Waiting for an incomplete download')&&base.acquisition?.nextRetryAt&&Date.parse(base.acquisition.nextRetryAt)>Date.parse(s.nextDueAt))s.nextDueAt=base.acquisition.nextRetryAt;
   let diskBlocked=null;
   if(unattended&&!failed&&previewed&&dispatched===0&&acquisitions===0&&!domainReacqDispatched&&!base.coverageReuse&&!base.practicalFollowup&&!base.stagedStudy?.active){
@@ -1204,7 +1233,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   // No measured result is synthesized. Keep a bounded receipt rather than
   // re-embedding a large rejected catalog on every storage-blocked cycle.
   const compact=diskBlocked&&!base.results.length&&!base.admissionDecisions?.length&&!base.retentionActions?.length&&!base.cacheEvictionActions?.some(x=>x.status!=='no-reclaim')&&!base.domainReacquisition&&!base.aiDecision&&!base.policyDecision;
-  const receipt=compact?{schema:1,status:result.status,reason:result.reason,measured:false,runtimeStarted:false,startedAt:result.startedAt,finishedAt:result.finishedAt,nextDueAt:result.nextDueAt,runtime:result.runtime,benchmarkMode:result.benchmarkMode,catalogId:result.catalogId,catalogReuse:base.catalogReuse,diskBlocked,downloadedBytes:0,results:[],historicalDomainCadence:base.historicalDomainCadence??null,acquisition:base.acquisition,acquisitionAfter:base.acquisitionAfter,hostLoadingSummary:base.hostLoadingSummary,best:result.best}:result;
+  const receipt=compact?{schema:1,status:result.status,reason:result.reason,measured:false,runtimeStarted:false,startedAt:result.startedAt,finishedAt:result.finishedAt,nextDueAt:result.nextDueAt,runtime:result.runtime,benchmarkMode:result.benchmarkMode,catalogId:result.catalogId,catalogReuse:base.catalogReuse,diskBlocked,diskDispatchDeferral:base.diskDispatchDeferral??null,downloadedBytes:0,results:[],historicalDomainCadence:base.historicalDomainCadence??null,acquisition:base.acquisition,acquisitionAfter:base.acquisitionAfter,hostLoadingSummary:base.hostLoadingSummary,best:result.best}:result;
   const cycleId=add(store,'plan',{kind:'automation-cycle',...receipt});s.lastCycleId=cycleId;save();
   return {...result,archiveId:cycleId};
  }finally{release();}
