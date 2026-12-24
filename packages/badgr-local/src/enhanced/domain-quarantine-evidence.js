@@ -6,7 +6,11 @@ const HEX=/^[a-f0-9]{64}$/;
 const eq=(a,b)=>stableHash(a??null)===stableHash(b??null);
 const requireEvidence=(ok,message)=>{if(!ok)throw Error(message);};
 const artifact=sha=>'sha256:'+sha;
-const noActive=s=>!Object.values(s.attempts??{}).some(a=>['running','acquiring'].includes(a.status))&&!Object.values(s.coverageReuse??{}).some(a=>a.pending)&&!s.stagedStudy?.active?.pending;
+const noActive=s=>!Object.values(s.attempts??{}).some(a=>['running','acquiring'].includes(a.status))
+ &&!Object.values(s.coverageReuse??{}).some(a=>a.pending||a.status==='unknown-cleanup')
+ &&!Object.values(s.practicalFollowups??{}).some(a=>['reserved','unknown-cleanup'].includes(a.status))
+ &&!Object.values(s.domainReacquisitions??{}).some(a=>['reserved','acquiring','acquired'].includes(a.phase))
+ &&!s.stagedStudy?.active?.pending&&s.stagedStudy?.active?.stage!=='blocked-cleanup';
 export function quarantineEvidence({state,store,planId,lifecycleId,cycleId,settled=false}){
  const entry=state.domainReacquisitions?.[planId],sha=entry?.artifactSha,own=state.owned?.[sha],reservation=state.coverageReuse?.[planId];
  requireEvidence(HEX.test(planId??'')&&HEX.test(sha??'')&&entry.planId===planId&&entry.phase===(settled?'quarantined-retained':'unresolved')&&entry.schema===1&&entry.measured===null&&entry.runtimeStarted===null&&HEX.test(entry.fileProofDigest??'')&&!entry.cleanupIntentId&&!entry.settlementId,'No exact fully acquired unresolved entry');

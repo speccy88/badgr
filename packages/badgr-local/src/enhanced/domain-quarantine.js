@@ -12,6 +12,7 @@ const HEX=/^[a-f0-9]{64}$/;
 export async function reviewDomainQuarantine({home,store,planId,lifecycleId,cycleId,confirmDigest=null,signal}){
  if(process.platform!=='linux'||typeof process.getuid!=='function'||!HEX.test(planId??'')||typeof lifecycleId!=='string'||typeof cycleId!=='string'||(confirmDigest!==null&&!HEX.test(confirmDigest)))throw Error('Exact Linux quarantine review identifiers required');
  const stop=AbortSignal.any([AbortSignal.timeout(180000),...(signal?[signal]:[])]);
+ stop.throwIfAborted();
  const safeDir=s=>s.isDirectory()&&!s.isSymbolicLink()&&s.uid===process.getuid()&&(s.mode&0o022)===0;
  if(!safeDir(await fs.lstat(home))||!canonicalPathEqual(await fs.realpath(home),home))throw Error('Private canonical automation home required');
  const unlock=acquireLock(home);let unlockSchedule;
@@ -38,6 +39,7 @@ export async function reviewDomainQuarantine({home,store,planId,lifecycleId,cycl
   if(!sameFullMetadata(before,await exactStat(o=>fs.lstat(own.file,o))))throw Error('Retained file changed during review');
   if(!sameFullMetadata(st,await exactStat(o=>fs.lstat(file,o))))throw Error('Automation state changed during review');
   if(stableHash(quarantineEvidence({state,store,planId,lifecycleId,cycleId}))!==stableHash(evidence))throw Error('Archive evidence changed during review');
+  stop.throwIfAborted();
   const digest=stableHash(evidence);
   if(confirmDigest===null)return {status:'reviewable-retained-quarantine',digest,evidence};
   if(confirmDigest!==digest)throw Error('Review confirmation digest changed');
@@ -45,6 +47,7 @@ export async function reviewDomainQuarantine({home,store,planId,lifecycleId,cycl
   // interrupted or concurrent external transfer. Archive before ledger write.
   const after=await exactStat(o=>fs.lstat(own.file,o));
   if(!sameFullMetadata(before,after)||!after.isFile()||after.isSymbolicLink()||after.nlink!==1||after.uid!==process.getuid()||(after.mode&0o022)!==0||stableHash(metadataIdentity(after))!==stableHash(metadataIdentity(proof))||!canonicalPathEqual(await fs.realpath(own.file),expected.output)||(await fs.readdir(path.dirname(expected.output))).length!==1)throw Error('Retained ownership changed before quarantine');
+  stop.throwIfAborted();
   const row=envelope('plan',evidence);store.add(row);
   state.domainReacquisitions[planId]={...entry,phase:'quarantined-retained',quarantineId:row.id,quarantinedAt:Date.now()};
   atomicPrivateJson(file,state);

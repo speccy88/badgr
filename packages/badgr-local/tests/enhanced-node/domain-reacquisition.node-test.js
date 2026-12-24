@@ -131,6 +131,16 @@ test('missing linkage, unconfirmed cleanup, own/global swap, any observation, or
   f=>f.rows.push({id:'trial',kind:'agent',payload:{scheduleRunId:'q-run'}}),
   f=>f.q.cycle.payload.coverageReuse.lifecycleId='wrong',
   f=>f.state.attempts.active={status:'running'},
+  f=>f.state.attempts.active={status:'acquiring'},
+  f=>f.state.coverageReuse.other={pending:'inflight'},
+  f=>f.state.coverageReuse.other={pending:null,status:'unknown-cleanup'},
+  f=>f.state.practicalFollowups={other:{status:'reserved'}},
+  f=>f.state.practicalFollowups={other:{status:'unknown-cleanup'}},
+  f=>f.state.stagedStudy={active:{sha256:'e'.repeat(64),pending:{key:'inflight'}}},
+  f=>f.state.stagedStudy={active:{sha256:'e'.repeat(64),pending:null,stage:'blocked-cleanup'}},
+  f=>f.state.domainReacquisitions.other={phase:'reserved'},
+  f=>f.state.domainReacquisitions.other={phase:'acquiring'},
+  f=>f.state.domainReacquisitions.other={phase:'acquired'},
   f=>f.q.entry.cleanupIntentId='prior-unlink',
  ]){const f=fixture();f.q=quarantineFixture(f);change(f);assert.throws(()=>quarantineEvidence({...f,...f.q}));assert.equal(domainReacquisitionBlocks(f.state,f.store).globalUnsettled,true);}
 });
@@ -149,6 +159,15 @@ test('explicit dry review and digest confirmation require fresh private locks an
   const lock=acquireLock(path.join(home,'schedule'));try{await assert.rejects(reviewDomainQuarantine({...args,confirmDigest:review.digest}),/lock exists/);}finally{lock();}
   await assert.rejects(reviewDomainQuarantine({...args,confirmDigest:'0'.repeat(64)}),/digest changed/);
   const partial=path.join(path.dirname(output),'.download.lock');await fs.writeFile(partial,'occupied');await assert.rejects(reviewDomainQuarantine(args),/Pending transfer/);await fs.unlink(partial);
+  // Abort after the second synchronous archive verification has completed.
+  // The final filesystem checks yield; neither the private archive nor ledger
+  // may be committed after cancellation.
+  const cancel=new AbortController(),priorList=f.store.list;let seen=0;
+  f.store.list=(...x)=>{const rows=priorList(...x);if(++seen===2)queueMicrotask(()=>cancel.abort());return rows;};
+  const beforeRows=f.rows.length;
+  await assert.rejects(reviewDomainQuarantine({...args,confirmDigest:review.digest,signal:cancel.signal}),/abort/i);
+  assert.equal(seen,2);assert.equal(f.rows.length,beforeRows);assert.deepEqual(await fs.readFile(stateFile),before);
+  f.store.list=priorList;
   const applied=await reviewDomainQuarantine({...args,confirmDigest:review.digest});assert.equal(applied.status,'quarantined-retained');
   const next=JSON.parse(await fs.readFile(stateFile));assert.equal(domainReacquisitionBlocks(next,f.store).globalUnsettled,false);assert(domainReacquisitionBlocks(next,f.store).blocked.has(hash));
   assert.deepEqual(await fs.readFile(output),bytes);await assert.rejects(reviewDomainQuarantine(args),/unresolved entry/);
