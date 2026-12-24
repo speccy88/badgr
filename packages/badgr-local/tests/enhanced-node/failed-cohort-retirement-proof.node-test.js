@@ -16,14 +16,15 @@ import {failedCohortProof} from '../../src/enhanced/failed-cohort-retirement-pro
 const DEFAULT_SHA='a'.repeat(64),sha=DEFAULT_SHA,now=Date.parse('2026-12-24T08:00:00Z'),G=2**30;
 const hardware={platform:'linux',runtimes:{'llama.cpp-cuda':{version:'fixture'}}},runtime='llama.cpp-cuda',settings={researchMode:'balanced',researchKnobs:'all',ssdMode:'off',benchmarkMode:'agent',maxResearchConfigs:2,maxMemoryGiB:8,binary:'fixture',fitPolicy:'maximum-capacity'};
 const scope=nativeScope(hardware,runtime,settings),scopeFor=h=>nativeScope(h,runtime,settings);
-function fixture(sha=DEFAULT_SHA,ownedOverride=null){
+function fixture(sha=DEFAULT_SHA,ownedOverride=null,settingsOverride=null){
+ const localSettings=settingsOverride??settings;
  const state={attempts:{},owned:{},domainReacquisitions:{},coverageReuse:{},practicalFollowups:{},coverageCompletion:{active:null,used:{}}},rows=[];
  const own={sha256:sha,file:'/fixture/model.gguf',size:100,dev:1,ino:2,cacheEvictionEligible:true,sourceVariant:{source:'huggingface',repo:'fixture/model',revision:'a'.repeat(40),complete:true,format:'gguf',weightBytes:100,files:[{path:'model.gguf',sha256:sha,sizeBytes:100}]}};
  if(ownedOverride)Object.assign(own,ownedOverride);state.schema=1;state.failures=0;state.owned[sha]=own;
  const cfgs=[{id:'baseline',launchConfig:{gpuLayers:10000},eligible:true,fit:{allowed:true}},{id:'kv-q8',launchConfig:{gpuLayers:10000,cacheTypeK:'q8_0'},eligible:true,fit:{allowed:true}}];
- const preview={settings,hardware,runtime,scope,candidates:[{sha256:sha,installed:false,acquired:{owned:true,resumeBytes:0},configurationPlanVerified:true,configurations:cfgs}]};
+ const preview={settings:localSettings,hardware,runtime,scope,candidates:[{sha256:sha,installed:false,acquired:{owned:true,resumeBytes:0},configurationPlanVerified:true,configurations:cfgs}]};
  const create=(cfg,i)=>{
-  const s=configurationScope(scope,{binary:settings.binary,version:'fixture',fitPolicy:settings.fitPolicy,configuration:cfg}),key=researchArtifactKey(s,sha),common={scheduled:true,artifactId:'sha256:'+sha,scheduleRunId:'schedule-'+i,automationIdentity:key,benchmarkMode:'agent',model:'fixture/model',hardware};
+  const s=configurationScope(scope,{binary:localSettings.binary,version:'fixture',fitPolicy:localSettings.fitPolicy,configuration:cfg}),key=researchArtifactKey(s,sha),common={scheduled:true,artifactId:'sha256:'+sha,scheduleRunId:'schedule-'+i,automationIdentity:key,benchmarkMode:'agent',model:'fixture/model',hardware};
   const life={id:'life-'+i,kind:'plan',at:new Date(now-1000).toISOString(),payload:{...common,kind:'scheduled-result',runId:common.scheduleRunId,stage:i?'coverage-resume':'load',completed:false,failure:'guard failure',reportIds:[],memorySafety:{kind:runtime,ceilingBytes:8*G,cleanup:{attempted:true,confirmed:true},processSamples:6,peakSwapBytes:0,baselineSwapouts:50,swapoutDelta:1,killRequested:true,killAccepted:true,residency:i?'gpu-reported-full':null,strictCudaEvidence:{state:'verified'},breach:{code:'host_swap_pressure',phase:i?'inference':'loading'}}}};
   state.attempts[key]={sha256:sha,scope:s,workloadScope:scope,configuration:cfg,status:'failed',attempt:1,archiveIds:[life.id],retryAt:new Date(now-1).toISOString()};
   rows.push(life);return {life,common,key};
@@ -67,7 +68,8 @@ async function diskFixture(fn){
   const {output}=await downloadHfGguf({...descriptor,destinationRoot:managed,maxDownloadBytes:bytes.length,minDiskBytes:0,dryRun:true});
   await fs.mkdir(path.dirname(output),{mode:0o700,recursive:true});await fs.writeFile(output,bytes,{mode:0o600});
   const own={sha256:sha,file:output,...metadataIdentity(await fs.lstat(output)),cacheEvictionEligible:true,sourceVariant:{source:'huggingface',repo:descriptor.repo,revision:descriptor.revision,complete:true,format:'gguf',weightBytes:bytes.length,files:[{path:descriptor.filename,sha256:sha,sizeBytes:bytes.length}]}};
-  const f=fixture(sha,own),stateFile=path.join(home,'automation-state.json');
+  const binary=path.join(home,'fixture-engine');await fs.writeFile(binary,'fixture native executable',{mode:0o700});const localSettings={...settings,binary};
+  const f=fixture(sha,own,localSettings),stateFile=path.join(home,'automation-state.json');atomicPrivateJson(path.join(home,'automation-settings.json'),localSettings);
   for(const a of Object.values(f.state.attempts))a.retryAt=new Date(0).toISOString();
   atomicPrivateJson(stateFile,f.state);
   const files=[{path:'packages/badgr-local/src/enhanced/failed-cohort-retirement.js',sha256:'e'.repeat(64),gitBlob:'f'.repeat(40)}],source={protocol:'verified-git-closure-v1',commit:'f'.repeat(40),files,closureDigest:stableHash(files)};
@@ -95,4 +97,22 @@ test('late independent advanced evidence after publication causes unresolved int
  await assert.rejects(reviewFailedCohortRetirement({...args,confirmDigest:r.digest}),/intent unresolved/);
  assert.deepEqual(await fs.readFile(output),bytes);
  const s=JSON.parse(await fs.readFile(stateFile));assert(failedCohortRetirementBlocks(s,f.store).unsettled);assert(domainReacquisitionBlocks(s,f.store).retirementUnsettled);
+}));
+
+test('direct domain partial report and raw trial remain archived, never claim no trials',()=>{
+ const f=fixture(),r={id:'domain-run',kind:'agent',payload:{...f.b.common,kind:'run',level:'domain-scorecard-v1',runId:'domain-run-id',summary:{measured:4},domainScorecard:{protocol:'domain-scorecard-v1',scope:'dedicated',complete:false}}};
+ const t={id:'domain-trial',kind:'agent',payload:{...f.b.common,kind:'trial',level:r.payload.level,runId:r.payload.runId,trial:{id:'case-b',status:'completed'}}};
+ f.rows.push(r,t);f.b.life.payload.reportIds.push(r.id);
+ const p=f.verify();assert.equal(p.directDomainMeasuredCount,4);assert.equal(p.partialCoverageTrialCount,1);assert(p.records.some(x=>x.id===t.id));
+ r.payload.domainScorecard.complete=true;assert.throws(f.verify,/not incomplete/);
+});
+test('changed settings, executable or owner after review cannot authorize retirement; late cancellation preserves file',{skip:process.platform!=='linux'},()=>diskFixture(async({f,args,output,bytes,stateFile})=>{
+ const r=await reviewFailedCohortRetirement(args),settingsFile=path.join(args.home,'automation-settings.json'),settingsOriginal=await fs.readFile(settingsFile);
+ await fs.writeFile(settingsFile,Buffer.concat([settingsOriginal,Buffer.from('\n')]));
+ await assert.rejects(reviewFailedCohortRetirement({...args,confirmDigest:r.digest}),/confirmation digest changed/);
+ assert.deepEqual(await fs.readFile(output),bytes);
+ const next=await reviewFailedCohortRetirement(args),cancel=new AbortController(),add=f.store.add;
+ f.store.add=x=>{add(x);if(x.payload.kind===FAILED_INTENT)cancel.abort();};
+ await assert.rejects(reviewFailedCohortRetirement({...args,confirmDigest:next.digest,signal:cancel.signal}),/intent unresolved/);
+ assert.deepEqual(await fs.readFile(output),bytes);assert(failedCohortRetirementBlocks(JSON.parse(await fs.readFile(stateFile)),f.store).unsettled);
 }));
