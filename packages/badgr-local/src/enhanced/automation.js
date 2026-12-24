@@ -470,6 +470,9 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   if(!dryRun&&!manual&&!force&&s.nextDueAt&&Date.parse(s.nextDueAt)>now())return {...base,status:'not-due'};
   const deadline=AbortSignal.any([AbortSignal.timeout(p.maxRunMinutes*60000),...(signal?[signal]:[])]);
   const started=now(),save=()=>atomicPrivateJson(stateFile(home),s),priorReacqBlocks=domainReacquisitionBlocks(s,store),domainReacqBlocked=sha=>priorReacqBlocks.unknown||priorReacqBlocks.blocked.has(sha);
+  // Ordinary unlink boundaries must consult current ledger/intent evidence, not
+  // the cycle-start view: a historical transfer can create ownership mid-cycle.
+  const liveDomainReacqBlocked=sha=>{const current=domainReacquisitionBlocks(s,store);return current.unknown||current.blocked.has(sha);};
   if(!dryRun)for(const a of Object.values(s.attempts))if(a.status==='acquiring'){a.status='failed';a.reason='Interrupted acquisition before publication';a.finishedAt=nowISO(now);a.partialPreserved=true;}
   if(!dryRun){s.lastStartedAt=base.startedAt;s.nextDueAt=new Date(started+Math.min(p.intervalHours,1)*HOUR).toISOString();save();}
   let failed=false,previewed=null,downloaded=0,dispatched=0,acquisitions=0,researchHelp=null,domainReacqDispatched=false;
@@ -630,7 +633,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         s.domainReacquisitions[plan.id]=unresolvedReacquisition(current,String(e.message).slice(0,200),now());save();
        }
        if(entry)failed=true;
-       base.domainReacquisition={status:entry?'unresolved':'deferred',reason:String(e.message).slice(0,200),transferredBytes:transferred,measured:false};choice=null;reacquisition=null;
+       base.domainReacquisition={status:entry?'unresolved':'deferred',reason:String(e.message).slice(0,200),transferredBytes:transferred,artifactId:plan?'sha256:'+plan.artifactSha:null,planId:plan?.id??null,measured:false};choice=null;reacquisition=null;
       }finally{releaseTransfer?.();}
      }
     return {choice,reacquisition};
@@ -638,6 +641,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
 
    const retentionReports=new Map();
    const cleanTerminalOwned=async()=>{
+    if(historicalSlotUsed||domainReacqDispatched)return 0;
     if(study&&p.retention==='keep-best')return false;
     if(!research||p.retention==='keep-all'||deadline.aborted)return 0;
     if(!study)s.best=bestCurrent();
@@ -652,7 +656,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      const managed=path.join(home,'managed-models');
      for(const [sha,entry] of Object.entries(s.owned)){
       if(deadline.aborted)break;
-      if(domainReacqBlocked(sha)||entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||protectsArtifact(queue,sha)||p.retention==='keep-best'&&sha===s.best?.sha256)continue;
+      if(liveDomainReacqBlocked(sha)||entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||protectsArtifact(queue,sha)||p.retention==='keep-best'&&sha===s.best?.sha256)continue;
       // Manual cycles may clean only their own selected exact artifact.
       const c=previewed.candidates.find(x=>!x.installed&&x.sha256===sha&&(!manual||x.id===modelId));
       if(!c)continue;
@@ -662,6 +666,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        // Persist the exact archive-backed categorical decision first. This
        // record is an intent, not a claim that the file was actually deleted.
        const decisionId=add(store,'plan',{kind:'owned-retention-decision',status:'verified-terminal-pending-unlink',artifactId:'sha256:'+sha,reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,noScore:report.guardedCompleted===0,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,supersededTransfers:report.supersededTransfers});
+       if(liveDomainReacqBlocked(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'historical-domain-intent-unresolved'});continue;}
        if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){
         entry.deletedAt=nowISO(now);entry.retentionReason=report.reason;entry.retentionArchiveIds=report.archiveIds;entry.retentionDecisionId=decisionId;removed++;
         retentionReports.set(sha,{sha256:sha,status:'deleted',reason:report.reason,bytes:entry.size,guardedCompleted:report.guardedCompleted,configurations:report.configurations,archiveIds:report.archiveIds,failureEvidence:report.failureEvidence,supersededTransfers:report.supersededTransfers,decisionId});
@@ -696,8 +701,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        }else{decision='ordinary-fallback';reason='coverage-cleanup-or-time-budget-unavailable';}
       }catch(e){if(domainReacqDispatched){historicalSlotUsed=true;decision='historical-unresolved-slot';}else decision='ordinary-fallback';reason=String(e.message).slice(0,200);}
      }
-     const resultId=add(store,'plan',{kind:'historical-domain-cadence-result-v1',cadenceId:row.id,ordinal:cadence.payload.ordinal,historicalSlot:cadence.payload.historicalSlot,decision,reason,artifactId:preselected?.choice?'sha256:'+preselected.choice.artifactSha:null,cohortOrPlanId:preselected?.choice?.cohortId??null,measured:false,runtimeStarted:false});
-     base.historicalDomainCadence={ordinal:cadence.payload.ordinal,historicalSlot:cadence.payload.historicalSlot,decision,reason,archiveId:row.id,decisionId:resultId,artifactId:preselected?.choice?'sha256:'+preselected.choice.artifactSha:null};
+     const resultId=add(store,'plan',{kind:'historical-domain-cadence-result-v1',cadenceId:row.id,ordinal:cadence.payload.ordinal,historicalSlot:cadence.payload.historicalSlot,decision,reason,artifactId:preselected?.choice?'sha256:'+preselected.choice.artifactSha:base.domainReacquisition?.artifactId??null,cohortOrPlanId:preselected?.choice?.cohortId??base.domainReacquisition?.planId??null,measured:false,runtimeStarted:false});
+     base.historicalDomainCadence={ordinal:cadence.payload.ordinal,historicalSlot:cadence.payload.historicalSlot,decision,reason,archiveId:row.id,decisionId:resultId,artifactId:preselected?.choice?'sha256:'+preselected.choice.artifactSha:base.domainReacquisition?.artifactId??null};
     }else{base.historicalDomainCadence={decision:'ordinary-fallback',reason:cadence.reason};cadencePreselected=true;}
    }
    // A terminal failure's ordinary cooldown may have expired between cycles.
@@ -750,7 +755,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      const victimRows=[],protectedBest=new Set([s.best?.sha256,bestCurrent()?.sha256].filter(Boolean));
      for(const c of previewed.candidates){
       const sha=c.sha256,entry=s.owned[sha];
-      if(domainReacqBlocked(sha)||!entry||entry.deletedAt||entry.cacheEvictionEligible!==true||entry.cacheEviction||!c.acquired?.owned||c.installed||sha===target.sha256||protectedBest.has(sha)||protectsArtifact(queue,sha)||c.acquired?.backoff||c.acquired?.resumeBytes>0||deadline.aborted)continue;
+      if(liveDomainReacqBlocked(sha)||!entry||entry.deletedAt||entry.cacheEvictionEligible!==true||entry.cacheEviction||!c.acquired?.owned||c.installed||sha===target.sha256||protectedBest.has(sha)||protectsArtifact(queue,sha)||c.acquired?.backoff||c.acquired?.resumeBytes>0||deadline.aborted)continue;
       const attempts=Object.values(s.attempts).filter(a=>a.sha256===sha);
       if(attempts.some(a=>['running','acquiring','failed'].includes(a.status)||a.partialPreserved===true||a.resourceDeferred===true||a.retryAt&&Date.parse(a.retryAt)>now()))continue;
       if(!await exactOwnedArtifact(c.variant,entry,managed))continue;
@@ -800,9 +805,11 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       const e=v.entry,artifactId='sha256:'+v.sha256;
       try{
        if(!await exactOwnedArtifact(v.c.variant,e,managed))throw Error('Owned artifact changed after verification');
+       if(liveDomainReacqBlocked(v.sha256))continue;
        const materialKey=materialKeyFor(v.c,{runtime:previewed.runtime,version:previewed.hardware.runtimes?.[previewed.runtime]?.version,settings:p});
        const intentId=add(store,'plan',{kind:'owned-cache-eviction-intent',artifactId,repo:e.sourceVariant.repo,revision:e.sourceVariant.revision,filename:e.sourceVariant.files[0].path,bytes:e.size,category:v.category,publisherShaVerified:true,materialKey,archiveIds:v.archiveIds,reason:'explicit-cache-pressure',measured:false,runtimeStarted:false,freeBytesBefore:priorFree,goalBytes:plan.goalBytes});
        e.cacheEviction={phase:'intent',intentId,category:v.category,materialKey,revision:e.sourceVariant.revision};save();
+       if(liveDomainReacqBlocked(v.sha256))throw Error('Historical domain ownership unresolved before unlink');
        if(!await deleteOwned(e,managed,deadline,{strictProof:v.proof}))throw Error('Unlink not performed');
        try{await fsp.lstat(e.file);throw Error('Owned cache path still exists after unlink');}catch(err){if(err.code!=='ENOENT')throw err;}
        const freeAfter=await managedFreeBytes(home,deps);
@@ -998,7 +1005,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(!research&&(p.retention==='delete-after-test'||p.retention==='keep-best'&&s.best)){
       const completeGroup=()=>true;
       const remove=p.retention==='delete-after-test'?(completeGroup(fp.sha256)?[fp.sha256]:[]):Object.keys(s.owned).filter(sha=>sha!==s.best?.sha256&&completeGroup(sha)&&Object.values(s.attempts).some(a=>a.sha256===sha&&(a.scope===previewed.scope||a.workloadScope===previewed.scope)&&a.status==='completed'));
-      for(const sha of remove){const entry=s.owned[sha];if(domainReacqBlocked(sha)||!entry||entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase))continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
+      for(const sha of remove){const entry=s.owned[sha];if(liveDomainReacqBlocked(sha)||!entry||entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase))continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
      }
     }catch(e){failed=true;result.status='failed';result.reason=e.message;
      if(Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;result.downloadedBytes=e.downloadedBytes;result.resumedBytes=e.resumedBytes??0;result.partialPreserved=e.partialPreserved===true;
@@ -1127,7 +1134,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     }
    }
    base.stagedStudy=queue;
-   await cleanTerminalOwned();if(retentionReports.size)base.retentionActions=[...retentionReports.values()];
+   if(!historicalSlotUsed&&!domainReacqDispatched)await cleanTerminalOwned();if(retentionReports.size)base.retentionActions=[...retentionReports.values()];
    if(dispatched===0&&acquisitions===0&&pendingTransfers.size&&!base.reason)base.reason='Waiting for an incomplete download: current backoff or guarded disk reserve blocks new work';
    base.acquisitionAfter=acquisitionSummary(pendingTransfers,await managedFreeBytes(home,deps),p.maxPendingDownloads);
    if(deadline.aborted)failed=true;

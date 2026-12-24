@@ -889,7 +889,7 @@ test('verified no-child prelaunch deferral rotates retained artifact behind a ne
  const last=await runAutomation({home,store,deps,now,force:true});assert.equal(last.status,'completed',why(last));assert.deepEqual(calls,['a','b','a']);assert.equal(transfers,2);assert.equal(counters().executions,2);
 }));
 
-async function historicalReacquisitionFixture({interrupt=false,cleanup=false,guardFail=false,starvation=false,ineligible=false,cancel=false}={}){return exchange(async(home,store)=>{
+async function historicalReacquisitionFixture({interrupt=false,cleanup=false,guardFail=false,starvation=false,ineligible=false,cancel=false,balanced=false}={}){return exchange(async(home,store)=>{
  const {coverageManifest,runCoverageBatch,hardwareProfile}=await import('../../src/enhanced/coverage-resume.js'),{finalizeCoverageBatch}=await import('../../src/enhanced/coverage-finalization.js'),{loadDomainBackfillReservation,verifyDomainBackfillLink}=await import('../../src/enhanced/domain-backfill.js'),{stableHash}=await import('../../src/enhanced/store.js');
  const X='a'.repeat(64),rev='a'.repeat(40),runtime='llama.cpp-cpu',hardware={...hw,source:'detected',release:'fixture',cpu:{...hw.cpu,logicalCores:4},memory:{...hw.memory,unified:false}};
  const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:X,gitBlob:rev}],sourceProof={protocol:'verified-git-closure-v1',commit:rev,files,closureDigest:stableHash(files)};
@@ -899,8 +899,8 @@ async function historicalReacquisitionFixture({interrupt=false,cleanup=false,gua
  const bytes=cleanup?Buffer.concat([Buffer.from('GGUF'),u32(3),u64(1),u64(fields.length),...fields.flatMap(([k,v])=>[str(k),u32(typeof v==='string'?8:4),typeof v==='string'?str(v):u32(v)]),Buffer.alloc(1024)]):buffers.a;
  const variant=model('a',bytes);if(cleanup)variant.shape={...variant.shape,vocabSize:256,metadataComplete:true,metadataSource:'gguf-header'};
  let ordinary=0,domain=0,transfers=0,output,variants=[variant];const cancellation=new AbortController();
- configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',ownedCachePolicy:cleanup?'evict-reacquirable':'retain',maxCandidates:1}});
- const deps={detect:async()=>hardware,discover:async()=>({variants,errors:[],incomplete:false}),verifyRunnerSource:async()=>sourceProof,sandboxChoice:async()=>'fixture-image',verifySandbox:async()=>sandbox,
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',ownedCachePolicy:cleanup?'evict-reacquirable':'retain',maxCandidates:1,...(balanced?{researchMode:'balanced',maxResearchConfigs:1}:{})}});
+ const deps={researchHelp:async()=> '--n-gpu-layers N',detect:async()=>hardware,discover:async()=>({variants,errors:[],incomplete:false}),verifyRunnerSource:async()=>sourceProof,sandboxChoice:async()=>'fixture-image',verifySandbox:async()=>sandbox,
   download:async options=>{
    transfers++;if(transfers===2&&(interrupt||cancel)){if(cancel)cancellation.abort();throw Error('fixture interrupted download');}
    const body=options.filename==='b.gguf'?buffers.b:bytes;const d=await downloadHfGguf({...options,fetchImpl:async()=>new Response(body,{headers:{'content-length':String(body.length)}})});output=d.output;
@@ -947,7 +947,7 @@ async function historicalReacquisitionFixture({interrupt=false,cleanup=false,gua
  }
  // Even after toggling off, unresolved intent blocks ordinary path and never repeats.
  configureAutomation({home,updates:{domainBackfillReacquire:false}});
- await runAutomation({home,store,deps,force:true});assert.equal(transfers,2);assert.equal(ordinary,1);assert.equal(domain,interrupt?0:1);
+ await runAutomation({home,store,deps,force:true});assert.equal(transfers,2);assert.equal(ordinary,1);assert.equal(domain,interrupt?0:1);if(guardFail){assert.equal(fs.existsSync(output),true);assert.equal(JSON.parse(fs.readFileSync(join(home,'automation-state.json'),'utf8')).owned[hash(bytes)].deletedAt,undefined);}
 });}
 test('opt-in historical domain reacquisition executes a separate exact guarded domain lane once', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture());
 test('interrupted historic reacquisition blocks all future same-artifact acquisition even after opt-out', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({interrupt:true}));
@@ -977,3 +977,5 @@ test('fingerprinted local alias with unknown advertised SHA cannot bypass unreso
 test('maxCandidates=1 fair historical slot prevents ordinary discovery starvation and next cycle returns to ordinary', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({starvation:true}));
 test('historical slot with no independently eligible old guard falls back to ordinary candidate', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({ineligible:true}));
 test('cancelled historical transfer intent consumes reserved slot; no second ordinary candidate or duplicate acquisition', {skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({cancel:true}));
+
+test('balanced complete ordinary history cannot delete freshly reacquired unresolved guard-failed bytes under delete-after-test now or after opt-out',{skip:process.platform!=='linux'},()=>historicalReacquisitionFixture({balanced:true,cleanup:true,guardFail:true}));
