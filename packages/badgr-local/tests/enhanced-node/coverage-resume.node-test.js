@@ -50,3 +50,31 @@ test('missing lifecycle or corrupt linked trial fails closed rather than schedul
  const i=ident(),row=envelope('plan',{kind:'coverage-batch',cohortId:i.cohortId,manifest:i.manifest,scheduleRunId:randomUUID(),artifactId:'sha256:'+X,trialRefs:[],plannedCaseIds:[],attemptedCaseIds:[]});store.add(row);
  assert.throws(()=>recoverCoverage({store,identity:i}),/Missing enclosing/);
 }));
+import {ENGINE_HASH_LIMITS,checkHashFile,parseEngineMappings,assertMappedIdentity,lockedHash} from '../../src/enhanced/coverage-resume.js';
+test('reported large CUDA library fits bounded streaming fingerprint without allocating it',()=>{
+ const regular={isFile:()=>true,size:861379736n};
+ assert.throws(()=>checkHashFile(regular,512*2**20),/byte limit/);
+ assert.doesNotThrow(()=>checkHashFile(regular,ENGINE_HASH_LIMITS.maxFileBytes));
+ for(const st of [{...regular,size:0n},{...regular,size:2n**31n+1n},{...regular,isFile:()=>false}])assert.throws(()=>checkHashFile(st,ENGINE_HASH_LIMITS.maxFileBytes),/Unverified/);
+ assert.equal(ENGINE_HASH_LIMITS.maxTotalBytes,3*2**30);
+});
+test('engine mappings prove pathname and device/inode identity and reject deleted or conflicting files',()=>{
+ const line='7f00-7f01 r-xp 00000000 08:01 1234 /example/libggml-cuda.so';
+ const [m]=parseEngineMappings(line+'\n'+line+'\n7f01-7f02 r-xp 00000000 08:01 23 /unrelated/libother.so');
+ assert.equal(m.ino,1234n);assert.equal(m.major,8n);assert.equal(m.minor,1n);
+ assert.doesNotThrow(()=>assertMappedIdentity({ino:1234n,dev:2049n},m));
+ assert.throws(()=>assertMappedIdentity({ino:1235n,dev:2049n},m),/identity changed/);
+ assert.throws(()=>parseEngineMappings(line+' (deleted)'),/Unverified mapped/);
+ assert.throws(()=>parseEngineMappings(line+'\n'+line.replace('1234','1235')),/Conflicting/);
+});
+test('bounded runtime hash reads actual complete content, decrements aggregate budget, refuses cancellation and aliases',async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'coverage-runtime-'));try{
+  const f=path.join(dir,'engine.so'),data=Buffer.alloc(2*1024*1024+13,42),remaining={bytes:data.length+1};
+  await fs.writeFile(f,data);
+  assert.equal(await lockedHash(f,{remaining}),createHash('sha256').update(data).digest('hex'));
+  assert.equal(remaining.bytes,1);await assert.rejects(lockedHash(f,{remaining}),/total byte limit/);
+  const stop=new AbortController();stop.abort();await assert.rejects(lockedHash(f,{signal:stop.signal}),/abort/i);
+  if(process.platform==='linux'){const link=path.join(dir,'alias.so');await fs.symlink(f,link);await assert.rejects(lockedHash(link));}
+  await assert.rejects(lockedHash(dir),/Unverified runtime file/);
+ }finally{await fs.rm(dir,{recursive:true,force:true});}
+});

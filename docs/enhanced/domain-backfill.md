@@ -29,3 +29,20 @@ The new job is separate from ordinary attempt history and score. Interrupted or 
 When historical backfill is explicitly enabled, the first and every third subsequent enabled natural cycle (ordinals 1, 4, 7, …) offers one exclusive historical domain-only opportunity before ordinary acquisition or optional cache/retention reclaim. The other two cycles are ordinary-first. Manual model runs and dry-runs never advance the cadence; disabling and re-enabling does not reset it. An immutable private ordinal record is persisted before selecting; a matching state pointer and predecessor digest are required. If a single archive survives an interrupted pointer write, its opportunity is consumed rather than replayed. Unverifiable cadence evidence falls back to ordinary work, not a prioritized load. The actual outcome is recorded separately as retained slot, guarded reacquisition slot, unresolved slot, or ordinary fallback; these are scheduling categories, not scores.
 
 The current exact retained coverage selector has priority. Only if it finds no admissible work does the existing explicitly enabled immutable reacquisition planner run under both locks, all current fit/host/disk/time/source/retention and acquisition intent checks unchanged. If no historical plan passes, ordinary discovery proceeds immediately. If a historical reservation succeeds, ordinary acquisition is skipped for that cycle—even when the configured candidate maximum exceeds one—so one genuinely admitted historical candidate has the bounded cycle time and no second candidate can monopolize it. If an acquisition intent is interrupted, the cycle is consumed and no second ordinary workload runs; unresolved ownership remains blocked. Ordinary terminal/pressure retention is skipped during a historical reserved cycle or transfer dispatch, and any later ordinary unlink rechecks the live domain ledger and intent, not the cycle-start snapshot. This is necessary even for an artifact whose old ordinary configuration group was already complete. Normal cycles may still use existing post-ordinary coverage reuse and only a remaining acquisition slot for a new historical transfer. This policy never forces a model, reopens a failed historical config, overrides a memory guard, or repeats an already observed domain protocol.
+
+### Running engine fingerprint bounds
+
+Linux coverage proof hashes the complete running executable and each mapped
+libllama/libggml shared library, in 1 MiB streaming chunks. The maximum is
+2 GiB per file, 3 GiB in total, and 30 seconds for coverage identity collection
+(including the existing runner/source proof). Missing, empty, oversize, changed,
+deleted, unreadable, or inode-mismatched files fail closed. No full file is
+buffered and the owned-process watchdog remains active throughout; cancellation
+aborts hashing. This supports large compiled CUDA fatbinaries without omitting
+them from the proof. It is not an increase in the benchmark RAM/VRAM cap.
+
+An earlier guarded domain-only launch stopped at the old 512 MiB proof limit;
+the installed selected CUDA library was 861,379,736 bytes. The precise mapped
+offending pathname was not retained after cleanup, so that diagnosis is likely,
+not proven. An unresolved historical acquisition is still unresolved and is not
+automatically retried or retroactively scored by this correction.

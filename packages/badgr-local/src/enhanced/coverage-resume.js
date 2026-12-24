@@ -1,7 +1,7 @@
 import {verifyRunnerSource} from './coverage-finalization.js';
 // Append-only exact-cohort coverage study. Apache-2.0.
 import fs from 'node:fs/promises';
-import {createReadStream} from 'node:fs';
+import {constants} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash,randomUUID} from 'node:crypto';
@@ -17,13 +17,52 @@ const rawHash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const measured=new Set(['completed','model_failure','model_protocol_failure','timeout','budget_exceeded']);
 const universe=protocol=>protocol===DOMAIN_PROTOCOL?buildDomainCases():protocol===PROFESSIONAL_PROTOCOL?buildProfessionalCases():null;
 const codeFiles=['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js'];
-async function lockedHash(file,{signal,maxBytes=512*2**20}={}){
- const st=await fs.stat(file);if(!st.isFile()||st.size<=0||st.size>maxBytes)throw Error('Unverified runtime file');
- const h=createHash('sha256');let count=0;
- for await(const b of createReadStream(file,{signal,highWaterMark:1024*1024})){count+=b.length;if(count>st.size)throw Error('Runtime file grew');h.update(b);}
- const after=await fs.stat(file);
- if(count!==st.size||after.size!==st.size||after.mtimeMs!==st.mtimeMs||after.ino!==st.ino||after.dev!==st.dev)throw Error('Runtime file changed');
- return h.digest('hex');
+// Large CUDA fatbinary libraries can exceed the original 512 MiB cap.
+// Bound the read budget independently of total host RAM and hash incrementally.
+export const ENGINE_HASH_LIMITS=Object.freeze({maxFileBytes:2*2**30,maxTotalBytes:3*2**30,deadlineMs:30000});
+export function checkHashFile(st,maxBytes){
+ if(!st.isFile()||st.size<=0n||st.size>BigInt(maxBytes))throw Error('Unverified runtime file (not regular, empty or exceeds fingerprint byte limit)');
+}
+const statSame=(a,b)=>['dev','ino','size','mtimeNs','ctimeNs'].every(k=>a[k]===b[k]);
+const linuxDev=dev=>({major:((dev>>8n)&0xfffn)|((dev>>32n)&0xfffff000n),minor:(dev&0xffn)|((dev>>12n)&0xffffff00n)});
+export function assertMappedIdentity(st,mapping){
+ const d=linuxDev(st.dev);
+ if(st.ino!==mapping.ino||d.major!==mapping.major||d.minor!==mapping.minor)throw Error('Mapped runtime library identity changed');
+}
+export function parseEngineMappings(maps){
+ const byPath=new Map();
+ for(const line of maps.split('\n')){
+  const m=line.match(/^[0-9a-f]+-[0-9a-f]+\s+\S+\s+[0-9a-f]+\s+([0-9a-f]+):([0-9a-f]+)\s+(\d+)\s+(\/.*)$/);
+  if(!m)continue;
+  const name=m[4];
+  if(!/\/lib(?:llama|ggml)[^/]*\.so(?:\.[^/ ]+)*(?: \(deleted\))?$/.test(name))continue;
+  if(name.endsWith(' (deleted)')||name.includes('\\')||m[3]==='0')throw Error('Unverified mapped engine library');
+  const value={file:name,major:BigInt('0x'+m[1]),minor:BigInt('0x'+m[2]),ino:BigInt(m[3])};
+  const old=byPath.get(name);
+  if(old&&(old.major!==value.major||old.minor!==value.minor||old.ino!==value.ino))throw Error('Conflicting mapped engine library identity');
+  byPath.set(name,value);
+ }
+ if(byPath.size>32)throw Error('Engine library list exceeds bound');
+ return [...byPath.values()].sort((a,b)=>a.file<b.file?-1:a.file>b.file?1:0);
+}
+export async function lockedHash(file,{signal,maxBytes=512*2**20,remaining=null,mapping=null,followProcExe=false}={}){
+ signal?.throwIfAborted();
+ // /proc/PID/exe is the one intentional symlink; engine libraries opened
+ // from /proc maps must be real inode-matching files, not replaced symlinks.
+ const flags=constants.O_RDONLY|(followProcExe?0:(constants.O_NOFOLLOW??0))|(constants.O_NONBLOCK??0);
+ const fd=await fs.open(file,flags);
+ try{
+  const st=await fd.stat({bigint:true});checkHashFile(st,maxBytes);
+  if(mapping)assertMappedIdentity(st,mapping);
+  if(remaining){if(st.size>BigInt(remaining.bytes))throw Error('Engine fingerprint total byte limit exceeded');remaining.bytes-=Number(st.size);}
+  const h=createHash('sha256');let count=0;
+  for await(const b of fd.createReadStream({signal,autoClose:false,highWaterMark:1024*1024})){
+   signal?.throwIfAborted();count+=b.length;if(BigInt(count)>st.size)throw Error('Runtime file grew');h.update(b);
+  }
+  const after=await fd.stat({bigint:true}),named=await (followProcExe?fs.stat:fs.lstat)(file,{bigint:true});
+  if(BigInt(count)!==st.size||!statSame(st,after)||!statSame(st,named))throw Error('Runtime file changed');
+  signal?.throwIfAborted();return h.digest('hex');
+ }finally{await fd.close();}
 }
 async function privateInstance(home){
  const file=path.join(home,'coverage-instance-id');
@@ -37,14 +76,18 @@ async function engineHash({load,backend,signal}){
  // Linux can prove the actually running executable, not merely a binary on PATH.
  // On other OSes fail closed rather than infer exact engine identity from a label.
  if(process.platform!=='linux'||!Number.isSafeInteger(backend?.child?.pid)||backend.child.pid<2||!load?.command?.binary)throw Error('Verified running-engine fingerprint unavailable');
- const exe='/proc/'+backend.child.pid+'/exe';
- const digest=await lockedHash(exe,{signal});
- // Loaded engine-specific shared libraries may differ even with the same launcher.
- const maps=await fs.readFile('/proc/'+backend.child.pid+'/maps','utf8');
- const names=[...new Set(maps.split('\n').map(l=>l.match(/\s(\/[^\n]+)$/)?.[1]).filter(x=>x&&/\/(?:lib(?:llama|ggml)[^/]*\.so(?:\.[^/ ]+)*)$/.test(x)))].sort();
- if(names.length>32)throw Error('Engine library list exceeds bound');
+ const pid=backend.child.pid,exe='/proc/'+pid+'/exe',mapFile='/proc/'+pid+'/maps';
+ const remaining={bytes:ENGINE_HASH_LIMITS.maxTotalBytes};
+ const options={signal,maxBytes:ENGINE_HASH_LIMITS.maxFileBytes,remaining};
+ const exeBefore=await fs.stat(exe,{bigint:true});
+ const mapsBefore=parseEngineMappings(await fs.readFile(mapFile,{encoding:'utf8',signal}));
+ const digest=await lockedHash(exe,{...options,followProcExe:true});
  const libraries=[];
- for(const n of names)libraries.push({name:path.basename(n),sha256:await lockedHash(n,{signal})});
+ for(const m of mapsBefore)libraries.push({name:path.basename(m.file),sha256:await lockedHash(m.file,{...options,mapping:m})});
+ // Verify the live process still maps the same files after the bounded read.
+ const exeAfter=await fs.stat(exe,{bigint:true}),mapsAfter=parseEngineMappings(await fs.readFile(mapFile,{encoding:'utf8',signal}));
+ if(!statSame(exeBefore,exeAfter)||mapsBefore.length!==mapsAfter.length||mapsBefore.some((m,i)=>{const n=mapsAfter[i];return m.file!==n.file||m.ino!==n.ino||m.major!==n.major||m.minor!==n.minor;}))throw Error('Running engine mappings changed during fingerprint');
+ signal?.throwIfAborted();
  return {executable:digest,libraries};
 }
 export function hardwareProfile(h,kind){
@@ -71,7 +114,7 @@ export async function collectCoverageIdentity({protocol,candidate,hardware,launc
  if(candidate.backend.optimization)throw Error('Coverage resume with mutable SSD optimization is unsupported');
  if(!REV.test(candidate.revision??''))throw Error('Immutable publisher revision unavailable');
  if(signal?.aborted)throw Error('Coverage identity cancelled');
- const stop=AbortSignal.any([AbortSignal.timeout(15000),...(signal?[signal]:[])]);
+ const stop=AbortSignal.any([AbortSignal.timeout(ENGINE_HASH_LIMITS.deadlineMs),...(signal?[signal]:[])]);
  const instance=await privateInstance(home),proof=await hashEngine({backend,load,signal:stop});
  const runnerHashes={};for(const file of codeFiles)runnerHashes[file]=await lockedHash(fileURLToPath(new URL(file,import.meta.url)),{signal:stop,maxBytes:4*2**20});
  const s=await sandbox.verify(),runnerSourceProof=await verifySource({signal:stop});
