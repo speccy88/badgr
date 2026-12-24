@@ -1,3 +1,4 @@
+import {detectDory2Capability} from './dory2-capability.js';
 import {detectLfm3Capability} from './lfm3-capability.js';
 import {childEnvironment} from './child-environment.js';
 import os from 'node:os';
@@ -79,10 +80,11 @@ export async function detectHardware({exec=execDefault,osModule=os,readFile=(p)=
  const probe=async(command,args)=>{const out=await safe(()=>exec(command,args));return {available:out!==null,version:out?.split('\n')?.[0]?.slice(0,180)??null,source:'command probe',cpu:false,hybrid:false,tensorSplit:false};};
  const llamaVersion=await safe(()=>exec(llamaBinary,['--version']));const llama={available:llamaVersion!==null,version:parseLlamaVersion(llamaVersion),source:'command probe',cpu:false,hybrid:false,tensorSplit:false};const devices=llama.available?await safe(()=>exec(llamaBinary,['--list-devices'])):null;const deviceEvidence=devices?.slice(0,4096)??null;const availableDevices=parseLlamaDevices(devices);const ollama=await probe('ollama',['--version']);
  const lfm3Proof=await detectLfm3Capability({binary:llamaBinary,version:llama.version,platform,architecture,cuda:availableDevices?.cuda,exec});
+ const dory2Proof=await detectDory2Capability({binary:llamaBinary,version:llama.version,platform,architecture,cuda:availableDevices?.cuda,exec});
  const mlx=unity?await probe('mlx_lm.generate',['--help']):{available:false,source:'platform unsupported'};
  // Installed llama-server alone does not prove acceleration or a supported model architecture.
  const runtimes={'llama.cpp':{...llama,cpu:true},'llama.cpp-cpu':{...llama,cpu:true},
-    'llama.cpp-cuda':{...llama,available:availableDevices?.cuda??null,hybrid:true,deviceEvidence,...(lfm3Proof?{lfm3ArchitectureEvidence:lfm3Proof}:{})},'llama.cpp-metal':{...llama,available:availableDevices?.metal??null,unified:unity,hybrid:false,deviceEvidence},
+    'llama.cpp-cuda':{...llama,available:availableDevices?.cuda??null,hybrid:true,deviceEvidence,...(lfm3Proof?{lfm3ArchitectureEvidence:lfm3Proof}:{}),...(dory2Proof?{dory2ArchitectureEvidence:dory2Proof}:{})},'llama.cpp-metal':{...llama,available:availableDevices?.metal??null,unified:unity,hybrid:false,deviceEvidence},
     'llama.cpp-vulkan':{...llama,available:availableDevices?.vulkan??null,hybrid:true,deviceEvidence},'llama.cpp-rocm':{...llama,available:availableDevices?.rocm??null,hybrid:true,deviceEvidence},mlx:{...mlx,unified:unity},'mlx-lm':{...mlx,unified:unity},ollama:{...ollama,cpu:true}};
  return {profileVersion:1,source:'detected',timestamp:new Date().toISOString(),platform,release:osModule.release(),architecture,cpu,memory,gpus,disk,runtimes,
   missing:['measured memory bandwidth','measured PCIe bandwidth','measured storage throughput','thermal throttling','architecture support until runtime capability/launch test']};

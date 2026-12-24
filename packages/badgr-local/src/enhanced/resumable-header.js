@@ -9,7 +9,7 @@ import {inspectWindowsPrivatePaths,windowsAncestorRequests} from './windows-priv
 import {exactStat,hasExactWindowsIdentity,metadataIdentity,sameMetadata,sameFullMetadata,canonicalPathEqual,normalWindowsPath} from './file-identity.js';
 const MIB=2**20,MAX=64*MIB;
 const positive=x=>Number.isSafeInteger(x)&&x>0;
-const fields=['architecture','layers','hiddenSize','attentionHeads','kvHeads','keyHeadDim','valueHeadDim','keyHeadDimSwa','valueHeadDimSwa','contextLength','vocabSize','slidingWindow','slidingWindowPattern','shortconvCacheLength','experts','activeExperts'];
+const fields=['architecture','layers','hiddenSize','attentionHeads','kvHeads','keyHeadDim','valueHeadDim','keyHeadDimSwa','valueHeadDimSwa','contextLength','vocabSize','slidingWindow','slidingWindowPattern','shortconvCacheLength','doryInputLayers','doryRecurrentLayers','doryOutputLayers','doryDefaultLoops','doryLayerPattern','doryDefaultKvMode','doryMaxLoops','dorySsmConvKernel','dorySsmInnerSize','dorySsmStateSize','dorySsmTimeStepRank','dorySsmGroupCount','dorySsmHouseholderCount','experts','activeExperts'];
 const same=sameFullMetadata;
 const win=process.platform==='win32';
 const canonicalEqual=canonicalPathEqual;
@@ -92,7 +92,7 @@ export function comparePinnedShape(pin={},header={}){
   }
   return JSON.stringify(a)===JSON.stringify(b);
  };
- const conflicts=fields.filter(k=>normalized[k]!=null&&(header[k]!=null?!equal(normalized[k],header[k],k):['keyHeadDimSwa','valueHeadDimSwa','shortconvCacheLength'].includes(k)));
+ const conflicts=fields.filter(k=>normalized[k]!=null&&(header[k]!=null?!equal(normalized[k],header[k],k):(['keyHeadDimSwa','valueHeadDimSwa','shortconvCacheLength'].includes(k)||k.startsWith('dory'))));
  // Explicit full/SWA layer types are also a shape pin when both are known.
  if(Array.isArray(normalized.layerTypes)&&Array.isArray(header.slidingWindowPattern)&&normalized.layerTypes.length===header.layers&&normalized.layerTypes.every(t=>t==='full'||t==='sliding')&&!equal(normalized.layerTypes.map(t=>t==='sliding'),header.slidingWindowPattern,'slidingWindowPattern')&&!conflicts.includes('slidingWindowPattern'))conflicts.push('slidingWindowPattern');
  if(normalized.architecture==='lfm3'&&Array.isArray(normalized.layerTypes)&&!equal(normalized.layerTypes,header.layerTypes,'layerTypes'))conflicts.push('layerTypes');

@@ -1,3 +1,5 @@
+import {verifiedDory2Capability,exactDory2InitialConfig} from './dory2-capability.js';
+import {dory2KvEstimate,dory2ArtifactPin,DORY2_TEST_CONTEXT} from './dory2-planning.js';
 import {pinnedLfm3Artifact,verifiedLfm3Capability} from './lfm3-capability.js';
 /** Conservative, advisory memory estimates. No success claim until launch/telemetry tests.
  * Inspired by Hermes Agent local-runtime's separation of weights, context and budget; independent implementation.
@@ -27,10 +29,10 @@ function lfm3KvEstimate(s,{contextTokens,concurrency,cacheTypeK,cacheTypeV}){
  const recurrentReserveBytes=recurrentStateBytes,hybridScratchBytes=64*MIB;
  return {bytes:attentionBytes+recurrentStateBytes+recurrentReserveBytes+hybridScratchBytes,attentionBytes,recurrentStateBytes,recurrentReserveBytes,hybridScratchBytes,fullLayers:11,slidingLayers:0,recurrentLayers:13,assumptions:['Verified LFM3 physical 6 full + 5 SWA + 13 shortconv layout','Conservative full-context attention upper bound including SWA layers, 256-token alignment','Shortconv F32 state, one extra complete recurrent state reserve, 64 MiB hybrid scratch reserve; not measured allocation']};
 }
-export function kvEstimate(model,{contextTokens=8192,concurrency=1,cacheType='f16',cacheTypeK=cacheType,cacheTypeV=cacheType,respectSlidingWindow=false}={}) {
+export function kvEstimate(model,{contextTokens=8192,concurrency=1,cacheType='f16',cacheTypeK=cacheType,cacheTypeV=cacheType,respectSlidingWindow=false,doryLoops,doryKvMode}={}) {
   const s=model.shape??model;
   if(s.architecture==='lfm3')return lfm3KvEstimate(s,{contextTokens,concurrency,cacheTypeK,cacheTypeV});
-  if(s.architecture==='dory2')return {bytes:null,reason:'Dory2 looped GDP/attention accounting and explicit runtime identity unavailable'};
+  if(s.architecture==='dory2')return dory2KvEstimate(model,{contextTokens,concurrency,cacheTypeK,cacheTypeV,doryLoops,doryKvMode});
   if((s.architecture??'').match(/(?:mamba|rwkv|recurrent|jamba|retnet|hybrid)/i)&&!Array.isArray(s.layerTypes)&&!Array.isArray(s.kvHeads))return {bytes:null,reason:'hybrid/recurrent architecture requires explicit layer shapes'};
   if(!Number.isSafeInteger(contextTokens)||contextTokens<=0||!Number.isSafeInteger(concurrency)||concurrency<=0||!bits[cacheTypeK]||!bits[cacheTypeV])return {bytes:null,reason:'invalid context, concurrency or cache type'};
   if(!Number.isInteger(s.layers)||s.layers<1||s.layers>4096)return {bytes:null,reason:'layer count unavailable'};
@@ -99,7 +101,7 @@ function runtimeStatus(model,hardware,options){
   if(r?.available!==true)return {state:'unknown',reason:'installed runtime status unknown'};
   const architecture=model.shape?.architecture??model.architecture;
   if(!architecture)return {state:'unknown',reason:'architecture unavailable'};
-  if(architecture==='dory2')return {state:'unsupported',reason:'Dory2 requires distinct verified recurrent runtime and loop-aware fit proof'};
+  if(architecture==='dory2'){const artifact=dory2ArtifactPin(model);if(runtime!=='llama.cpp-cuda'||!artifact||!verifiedDory2Capability(r.dory2ArchitectureEvidence)||!exactDory2InitialConfig(options)||options.contextTokens!==DORY2_TEST_CONTEXT)return {state:'unsupported',reason:'Dory2 requires exact pinned Q4, verified native build and explicit initial C2048 2-loop last_loop configuration'};return {state:'supported',reason:'Exact hosted Dory2 build capability; guarded effective override and CUDA RS still required',architectureEvidence:{...r.dory2ArchitectureEvidence,artifact}};}
   if(architecture==='lfm3'){const artifact=pinnedLfm3Artifact(model);if(runtime!=='llama.cpp-cuda'||!artifact||!verifiedLfm3Capability(r.lfm3ArchitectureEvidence))return {state:'unsupported',reason:'LFM3 requires exact pinned official artifact and verified official b13688 CUDA runtime'};return {state:'supported',reason:'Exact official LFM3 text runtime capability; guarded launch still required',architectureEvidence:{...r.lfm3ArchitectureEvidence,artifact}};}
   if(r.supportedArchitectures?.length&&!r.supportedArchitectures.includes(architecture))return {state:'unsupported',reason:'not in runtime architecture capabilities'};
   const verified=options.verifiedRuntime===true||r.supportedArchitectures?.includes(architecture)===true;
@@ -133,7 +135,7 @@ export function estimateCompatibility(model,hardware,options={}){
   const overheadRange=number(weights)?{lowerBytes:Math.ceil(256*MIB+weights*.02+(number(s.vocabSize)?s.vocabSize*4:0)),upperBytes:Math.ceil(1536*MIB+weights*.10+logits),source:'uncalibrated-scenario-range'}:null;
   // Deliberately clearly labelled estimate; 1 GiB baseline plus 5% of model weights.
   const overhead=options.runtimeOverheadBytes??(number(weights)?GIB+Math.ceil(weights*.05)+logits:null);
-  const output={source:'estimated',runtime,contextTokens,concurrency,weightsBytes:weights,kvBytes:kv.bytes,...(s.architecture==='lfm3'?{hybridMemoryEvidence:kv}:{}),overheadBytes:overhead,
+  const output={source:'estimated',runtime,contextTokens,concurrency,weightsBytes:weights,kvBytes:kv.bytes,...(['lfm3','dory2'].includes(s.architecture)?{hybridMemoryEvidence:kv}:{}),overheadBytes:overhead,
     totalBytes:null,overheadRange,budget,placement:'insufficient-information',status:'insufficient-information',reasons:[],speed:{promptTokensPerSecond:null,generationTokensPerSecond:null,source:'unavailable'}};
   if(runtime.state==='unsupported'){output.status='unsupported-runtime';output.reasons.push(runtime.reason);return output;}
   if(number(s.contextLength)&&contextTokens>s.contextLength){output.status='unsupported-context';output.reasons.push('requested context exceeds declared native context');return output;}

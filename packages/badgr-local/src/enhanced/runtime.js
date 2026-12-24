@@ -1,3 +1,5 @@
+import {validateDory2Launch,dory2OverrideArgs,DORY2_TEST_CONTEXT} from './dory2-planning.js';
+import {detectDory2Capability,verifiedDory2Capability,exactDory2InitialConfig,revalidateDory2ArtifactReceipt,dory2NativeLoadEvidence} from './dory2-capability.js';
 import {childEnvironment} from './child-environment.js';
 import {parseLlamaDevices,parseLlamaVersion} from './hardware.js';
 import {validateEngineProfile,installedEngineCapabilities,strictCudaDeviceArgs,strictCudaResidency} from './engine-profile.js';
@@ -328,8 +330,15 @@ function flagValue(key,value,kind) {
   if(key==='noMmap') {if(typeof value!=='boolean')fail('invalid_config','noMmap must be boolean.');return value;}
   fail('unsupported_parameter','Cannot configure '+key);
 }
-export function buildLaunchArgs(kind,help,config) {
-  const requested=config??{}; configKeys(requested,supportedLaunchKnobs(kind,help));
+export function buildLaunchArgs(kind,help,config,{dory2Capability}={}) {
+  const requested={...(config??{})};let overrides=[];
+  if(Object.hasOwn(requested,'doryLoops')||Object.hasOwn(requested,'doryKvMode')){
+    try{validateDory2Launch(requested);}catch(error){fail('invalid_config',error.message);}
+    if(kind!=='llama.cpp'||!verifiedDory2Capability(dory2Capability)||!exactDory2InitialConfig(requested)||requested.gpuLayers!==10000||(requested.cacheTypeK??'f16')!=='f16'||(requested.cacheTypeV??'f16')!=='f16'||requested.contextTokens!==DORY2_TEST_CONTEXT||!(hasFlag(help,'--parallel')||hasFlag(help,'-np')))fail('unsupported_parameter','Dory2 requires a separately verified native runtime and exact bounded initial full CUDA single-sequence F16 configuration');
+    try{overrides=dory2OverrideArgs(requested,help);}catch(error){fail('unsupported_parameter',error.message);}
+    delete requested.doryLoops;delete requested.doryKvMode;
+  }
+  configKeys(requested,supportedLaunchKnobs(kind,help));
   const map=kind==='mlx'?mlxKnobs:llamaKnobs;
   const args=[];
   for(const [key,value] of Object.entries(requested)) {
@@ -343,7 +352,7 @@ export function buildLaunchArgs(kind,help,config) {
     }
     args.push(flag,v);
   }
-  return args;
+  return [...args,...overrides];
 }
 function freePort(){return new Promise((resolve,reject)=>{const server=net.createServer();server.once('error',reject);server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(()=>resolve(port));});});}
 async function stopChild(child) {
@@ -383,6 +392,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     if(options.strictGpu!==undefined&&typeof options.strictGpu!=='boolean'||this.strictGpu&&this.acceleration!=='cuda')fail('invalid_config','Strict GPU proof is supported only for the explicit CUDA adapter');
     if(this.strictGpu&&process.platform==='win32')fail('unsupported_runtime','Strict CUDA cannot verify driver-controlled system memory fallback on Windows');
     this.engineVersion=undefined;this.optimizationStage=null;this.lastOptimization=null;
+    this.dory2ArtifactReceipt=options.dory2ArtifactReceipt;this.dory2Capability=null;this.dory2Config=null;this.dory2Logs='';this.dory2Overflow=false;this.dory2Ready=false;
     this.onChildSpawn=typeof options.onChildSpawn==='function'?options.onChildSpawn:null;
   }
   async probe() {
@@ -422,7 +432,16 @@ export class ManagedServerBackend extends OpenAIBackend {
         if(this.strictGpu){try{strictArgs=strictCudaDeviceArgs(this.help,this.devices,config);}catch(e){fail('unsupported_runtime',e.message);}if(config.gpuLayers===undefined)config.gpuLayers=999;}
       }
     }
-    const knobs=buildLaunchArgs(this.kind,this.help,config);
+    const typedDory=Object.hasOwn(config,'doryLoops')||Object.hasOwn(config,'doryKvMode');
+    this.dory2Capability=null;this.dory2Config=null;this.dory2Logs='';this.dory2Overflow=false;this.dory2Ready=false;
+    if(typedDory){
+      if(!this.strictGpu||this.acceleration!=='cuda'||this.optimization.mode!=='none'||!exactDory2InitialConfig(config)||!await revalidateDory2ArtifactReceipt(this.dory2ArtifactReceipt,this.modelPath))fail('unsupported_runtime','Dory2 requires exact scheduled full-SHA artifact receipt, strict CUDA and approved configuration');
+      const execText=async(file,args)=>{const r=await this.execImpl(file,args,{timeout:5000,maxBuffer:256000,env:childEnvironment()});return String(r.stdout??'')+'\n'+String(r.stderr??'');};
+      this.dory2Capability=await detectDory2Capability({binary:this.binary,version:this.engineVersion,platform:process.platform,architecture:process.arch,cuda:parseLlamaDevices(this.devices)?.cuda,exec:execText,signal});
+      if(!verifiedDory2Capability(this.dory2Capability))fail('unsupported_runtime','Fresh exact Dory2 native engine/dependency proof unavailable');
+      this.dory2Config={doryLoops:config.doryLoops,doryKvMode:config.doryKvMode};
+    }
+    const knobs=buildLaunchArgs(this.kind,this.help,config,{dory2Capability:this.dory2Capability});
     await this.unload();
     const port=await freePort();
     this.baseURL='http://127.0.0.1:'+port;
@@ -461,13 +480,14 @@ export class ManagedServerBackend extends OpenAIBackend {
     const environment=childEnvironment();
     for(const key of Object.keys(environment))if(/^LLAMA_ARG_/i.test(key)||key==='GGML_CUDA_ENABLE_UNIFIED_MEMORY')delete environment[key];
     if(this.kind==='mlx'){environment.HF_HUB_OFFLINE='1';environment.TRANSFORMERS_OFFLINE='1';}
+    if(this.dory2Config&&(!await revalidateDory2ArtifactReceipt(this.dory2ArtifactReceipt,this.modelPath)||signal?.aborted))fail('unsupported_runtime','Dory2 exact artifact identity changed or launch cancelled');
     try{this.child=this.spawnImpl(launch.binary,launch.args,{stdio:['ignore','pipe','pipe'],windowsHide:true,env:environment,...(this.optimizationStage?{cwd:this.optimizationStage.cwd}:{})});}
     catch(e){await this.unload();throw e;}
     const child=this.child;
     this.exitHook=()=>{try{child.kill('SIGKILL');}catch{}};process.once('exit',this.exitHook);
     let spawnError=false;
     child.once('error',()=>{spawnError=true;});
-    const append=c=>{this.logs=(this.logs+String(c)).slice(-256000);const reported=parseResidency(this.logs);if(reported!=='unknown'||!this.strictGpu)this.residency=reported;if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected')this.residency='unsafe-host-fallback';if(this.acceleration==='cpu'&&this.residency==='cpu-weights-reported')this.residency='cpu-configured-weights-reported';};
+    const append=c=>{if(this.dory2Config){const part=String(c);if(this.dory2Logs.length+part.length>2*1024*1024)this.dory2Overflow=true;else if(!this.dory2Overflow)this.dory2Logs+=part;}this.logs=(this.logs+String(c)).slice(-256000);const reported=parseResidency(this.logs);if(reported!=='unknown'||!this.strictGpu)this.residency=reported;if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected')this.residency='unsafe-host-fallback';if(this.acceleration==='cpu'&&this.residency==='cpu-weights-reported')this.residency='cpu-configured-weights-reported';};
     child.stdout?.on('data',append); child.stderr?.on('data',append);
     try{
       this.onChildSpawn?.(child);
@@ -478,6 +498,7 @@ export class ManagedServerBackend extends OpenAIBackend {
         if(this.optimizationStage?.alarm())fail('resource_limit',this.optimizationStage.alarm());
         if(spawnError||child.exitCode!==null||child.signalCode!==null)fail('launch_failed','Managed runtime exited before readiness.');
         if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected')fail('unsafe_residency',strictCudaResidency(this.logs).reason);
+        if(this.dory2Config&&(this.dory2Overflow||dory2NativeLoadEvidence(this.dory2Logs,this.dory2Config).state==='rejected'))fail('unsafe_residency','Dory2 recurrent CUDA residency rejected or bounded log evidence exhausted');
         try{
           const list=await OpenAIBackend.prototype.probe.call(this);
           if((list.models.length||this.kind==='mlx') && !spawnError && child.exitCode===null){
@@ -489,8 +510,10 @@ export class ManagedServerBackend extends OpenAIBackend {
             else fail('protocol_error','Owned server returned an ambiguous model list.');
             // Strict CUDA requires actual full layer and model/KV allocation evidence.
             if(this.strictGpu){const proof=strictCudaResidency(this.logs);if(proof.state==='rejected')fail('unsafe_residency',proof.reason);if(proof.state!=='verified'){await sleep(250);continue;}this.residency='gpu-reported-full';}
+            let dory2NativeEvidence=null;
+            if(this.dory2Config){const evidence=dory2NativeLoadEvidence(this.dory2Logs,this.dory2Config);if(this.dory2Overflow||evidence.state==='rejected')fail('unsafe_residency','Dory2 recurrent CUDA residency rejected');if(evidence.state!=='verified'){await sleep(250);continue;}this.dory2Ready=true;dory2NativeEvidence={...evidence,capability:this.dory2Capability};}
             this.owner=this;
-            return {engine:{...this.engine,version:this.engineVersion},strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??null,managed:true,loadMs:performance.now()-start,residency:this.residency,model:this.model,config:{...config},command:{binary:this.binary,args:args.map((v,i)=>args[i-1]==='--api-key'?'<runtime-generated-key>':v)}};
+            return {...(dory2NativeEvidence?{dory2NativeEvidence}:{}),engine:{...this.engine,version:this.engineVersion},strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??null,managed:true,loadMs:performance.now()-start,residency:this.residency,model:this.model,config:{...config},command:{binary:this.binary,args:args.map((v,i)=>args[i-1]==='--api-key'?'<runtime-generated-key>':v)}};
           }
         }catch(e){if(['launch_failed','unsafe_residency','resource_limit'].includes(e.code))throw e;}
         await sleep(250);
@@ -499,8 +522,9 @@ export class ManagedServerBackend extends OpenAIBackend {
     }catch(e){await this.unload();throw e;}
   }
   async unload(){const c=this.child;await stopChild(c);this.child=null;this.owner=null;if(this.exitHook){process.removeListener('exit',this.exitHook);this.exitHook=null;}if(this.optimizationStage){this.lastOptimization=await this.optimizationStage.close();if(c?.signalCode==='SIGXFSZ'||(c?.exitCode!==null&&c?.exitCode!==undefined&&c.exitCode!==0))this.lastOptimization={...this.lastOptimization,valid:false,reason:'Owned optimization process exited abnormally; cache save not confirmed'};this.optimizationStage=null;}return {ok:this.lastOptimization?.valid!==false,optimization:this.lastOptimization};}
-  async stats(){return {residency:this.residency,pid:this.child?.pid??null,loaded:!!this.child,strictGpu:this.strictGpu,strictCudaEvidence:this.strictGpu?strictCudaResidency(this.logs):null,engine:{...this.engine,version:this.engineVersion},optimization:this.optimizationStage?.info()??this.lastOptimization,source:'llama.cpp startup logs when available'};}
-  async generate(req){if(!this.child||this.child.exitCode!==null)fail('not_loaded','Managed runtime must be loaded first.');if(this.optimizationStage?.alarm())fail('resource_limit',this.optimizationStage.alarm());if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected'){await this.unload();fail('unsafe_residency','Host residency or fallback reported during strict CUDA generation');}return super.generate(req);}
+  dory2Evidence(){if(!this.dory2Config)return null;if(this.dory2Overflow)return {state:'rejected',reason:'Dory2 bounded native log evidence exhausted'};const evidence=dory2NativeLoadEvidence(this.dory2Logs,this.dory2Config);return this.dory2Ready&&evidence.state!=='verified'?{state:'rejected',reason:'Dory2 effective loop/cache or CUDA recurrent residency proof lost'}:evidence;}
+  async stats(){const dory=this.dory2Evidence();return {residency:this.residency,pid:this.child?.pid??null,loaded:!!this.child,strictGpu:this.strictGpu,strictCudaEvidence:this.strictGpu?(dory??strictCudaResidency(this.logs)):null,...(dory?{dory2NativeEvidence:dory}:{}),engine:{...this.engine,version:this.engineVersion},optimization:this.optimizationStage?.info()??this.lastOptimization,source:'llama.cpp startup logs when available'};}
+  async generate(req){if(!this.child||this.child.exitCode!==null)fail('not_loaded','Managed runtime must be loaded first.');if(this.optimizationStage?.alarm())fail('resource_limit',this.optimizationStage.alarm());if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected'||this.dory2Config&&this.dory2Evidence()?.state!=='verified'){await this.unload();fail('unsafe_residency','Host residency or fallback reported during strict CUDA generation');}return super.generate(req);}
 }
 
 /** Wrap upstream Badgr LlamaCppRuntime without changing its existing workflow. */

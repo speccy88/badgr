@@ -12,7 +12,7 @@ export function fitReserves(policy,{minRamBytes,minVramBytes}={}){
 /** Maximum capacity is still an estimate, not observed quality or a guarantee of allocation.
  * Reserve on host remains independent of dedicated GPU memory. Never sum pools or GPUs.
  * The scheduler must recheck real metadata and enforce owned full-device launch. */
-export function evaluateFitPolicy(model,hardware,{runtime,contextTokens=4096,fitPolicy='safe-fit',minRamBytes,minVramBytes,maxMemoryBytes,cacheTypeK='f16',cacheTypeV='f16',microbatch=512}={}){
+export function evaluateFitPolicy(model,hardware,{runtime,contextTokens=4096,fitPolicy='safe-fit',minRamBytes,minVramBytes,maxMemoryBytes,cacheTypeK='f16',cacheTypeV='f16',microbatch=512,doryLoops,doryKvMode}={}){
  const reserves=fitReserves(fitPolicy,{minRamBytes,minVramBytes}),placement=placements[runtime]??null;
  const bytes=model?.weightBytes??model?.sizeBytes;
  const shape=model?.shape??{};
@@ -25,7 +25,7 @@ export function evaluateFitPolicy(model,hardware,{runtime,contextTokens=4096,fit
  const free=cuda?vram:host;
  if(maxMemoryBytes!==undefined&&!positive(maxMemoryBytes))throw Error('Invalid memory ceiling');
  const usableBytes=free===null?null:Math.min(maxMemoryBytes??Infinity,Math.max(0,free-reserveBytes));
- const estimate=placement&&model&&hardware?estimateCompatibility(model,hardware,{runtime,contextTokens,cacheTypeK,cacheTypeV,microbatch,
+ const estimate=placement&&model&&hardware?estimateCompatibility(model,hardware,{runtime,contextTokens,cacheTypeK,cacheTypeV,microbatch,doryLoops,doryKvMode,
    ...(fitPolicy==='maximum-capacity'?reserves:{})}):null;
  const coarseBytes=positive(bytes)?Math.ceil(bytes*1.2+GIB):null;
  const requiredBytes=fitPolicy==='safe-fit'?Math.max(coarseBytes??0,estimate?.totalBytes??0):estimate?.totalBytes??null;

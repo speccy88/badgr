@@ -1,4 +1,5 @@
 // Bounded native launch-configuration research. No raw command strings, installs, or offload.
+import {DORY2_DEFAULT_TEST,DORY2_TEST_CONTEXT,dory2OverrideArgs} from './dory2-planning.js';
 import {planContextSampling} from './context-sampling-research.js';
 import {stableHash} from './store.js';
 import {evaluateFitPolicy} from './fit-policy.js';
@@ -36,6 +37,15 @@ export function planConfigurations({model,hardware,runtime,help='',settings,base
  if(!settings||typeof settings!=='object')throw Error('Research settings required');
  const mode=settings.researchMode??'off',knobs=settings.researchKnobs??'all',max=settings.maxResearchConfigs??4;
  if(!RESEARCH_MODES.includes(mode)||!RESEARCH_KNOBS.includes(knobs)||!Number.isInteger(max)||max<1||max>12)throw Error('Invalid bounded configuration research settings');
+ if((model?.shape??model)?.architecture==='dory2'){
+  const launchConfig={...baseConfig,gpuLayers:10000,...DORY2_DEFAULT_TEST,cacheTypeK:'f16',cacheTypeV:'f16'};
+  const fit=evaluateFitPolicy(model,hardware,{runtime,contextTokens:settings.contextTokens,fitPolicy:settings.fitPolicy,maxMemoryBytes:Math.floor(settings.maxMemoryGiB*GIB),...DORY2_DEFAULT_TEST});
+  // One explicit configuration identity; never generate generic cache/loop
+  // variants. Ordinary research-off automation remains unsupported.
+  let advertised=false;try{dory2OverrideArgs(launchConfig,help);advertised=/(?:^|[\s,])(?:--parallel|-np)(?=[\s,=]|$)/m.test(help);}catch{}
+  const eligible=mode==='balanced'&&settings.contextTokens===DORY2_TEST_CONTEXT&&settings.fitPolicy==='maximum-capacity'&&settings.ssdMode!=='ngram-cache'&&settings.ssdMode!=='ngram-dynamic'&&fit.allowed&&advertised;
+  return [{id:'dory2-two-loop-last-loop',label:'Dory2 two loops / last-loop attention',baseline:true,launchConfig,changes:['doryLoops','doryKvMode','cacheTypeK','cacheTypeV'],fit,eligible,reason:eligible?null:'Requires verified Dory2 native runtime, balanced maximum-capacity single guarded configuration and advertised overrides/one slot'}];
+ }
  if(mode==='balanced'&&['context','taguchi'].includes(knobs))return planContextSampling({model,hardware,runtime,settings:{...settings,maxStudyTrials:max},baseLaunchConfig:baseConfig,kind:knobs==='context'?'context':'sampling',prior:settings.studyHistory??[],baseScope:settings.studyBaseScope??null,includeTerminal:true});
  const baseline={id:'baseline',label:'Baseline',baseline:true,launchConfig:{...baseConfig},changes:[]};
  const plans=[baseline];

@@ -1,3 +1,5 @@
+import {DORY2_TEST_CONTEXT} from './dory2-planning.js';
+import {exactDory2InitialConfig,issueDory2VerifiedArtifactReceipt,verifiedDory2Capability} from './dory2-capability.js';
 import {loadDomainBackfillReservation,verifyDomainBackfillLink} from './domain-backfill.js';
 import {loadPracticalReservation} from './practical-followup-dispatch.js';
 import {buildQuickProof,finalizeQuickProof,planPracticalFollowup,matchesPracticalFollowupExecution,validQuickGuard} from './quick-baseline-proof.js';
@@ -132,7 +134,9 @@ async function verifyArtifact(info,c,signal){
  const hash=createHash('sha256');let size=0;
  for await(const chunk of createReadStream(info.actual,{signal,highWaterMark:1024*1024})){size+=chunk.length;hash.update(chunk);if(size>info.size)throw Error('Artifact changed during verification')}
  const stat=await exactStat(o=>fs.stat(info.actual,o));
- if(size!==info.size||!sameMetadata(stat,info)||hash.digest('hex')!==c.sha256)throw Error('Artifact immutable SHA/size/date verification failed');
+ const computedSha256=hash.digest('hex');
+ if(size!==info.size||!sameMetadata(stat,info)||computedSha256!==c.sha256)throw Error('Artifact immutable SHA/size/date verification failed');
+ return computedSha256;
 }
 async function linuxAc(){
  const base='/sys/class/power_supply';let names;
@@ -170,7 +174,9 @@ async function preflightDefault(c,info,config,s,home,{store,now=Date.now}={}){
  const metadata=await readGgufMetadata(info.actual,{maxBytes:64*2**20}),shape=fromGguf(metadata);
  const modelRole=standaloneModelRole(shape);
  if(modelRole.standaloneEligible===false)return {allowed:false,reason:modelRole.reason,modelRole};
- if(shape.architecture==='dory2')return {allowed:false,reason:'Dory2 requires distinct verified recurrent runtime and loop-aware fit proof'};
+ const doryConfig=Object.hasOwn(c.backend.config,'doryLoops')||Object.hasOwn(c.backend.config,'doryKvMode');
+ if(shape.architecture==='dory2'&&(!exactDory2InitialConfig(c.backend.config)||c.backend.kind!=='llama.cpp-cuda'||s.fitPolicy!=='maximum-capacity'||s.contextTokens!==DORY2_TEST_CONTEXT||c.backend.optimization||(c.backend.config.cacheTypeK??'f16')!=='f16'||(c.backend.config.cacheTypeV??'f16')!=='f16'))return {allowed:false,reason:'Dory2 requires explicit initial guarded 2-loop last_loop full CUDA F16 configuration without SSD optimization'};
+ if(shape.architecture!=='dory2'&&doryConfig)return {allowed:false,reason:'Dory2 typed override requires matching Dory2 architecture'};
  const hw=await detectHardware({diskPath:home,llamaBinary:c.backend.binary});
  if(!s.allowBattery&&await onAc()!==true)return {allowed:false,reason:'Battery operation or unknown AC state'};
  const load=os.loadavg()[0]/Math.max(1,os.availableParallelism());
@@ -188,7 +194,7 @@ async function preflightDefault(c,info,config,s,home,{store,now=Date.now}={}){
   // Use the actual local artifact, not catalog guesses; repeated after SHA verification.
   const launch=c.backend.config;
   if(c.backend.kind!=='llama.cpp-cpu'&&launch.gpuLayers!==undefined&&launch.gpuLayers<shape.layers+1)return {allowed:false,reason:'Maximum capacity supports full GPU offload only; choose sufficient gpuLayers'};
-  fit=evaluateFitPolicy({format:'gguf',complete:metadata.complete,weightBytes:info.size,artifactSha:c.sha256,revision:c.revision,shape},hw,{runtime:c.backend.kind,contextTokens:s.contextTokens,fitPolicy:s.fitPolicy,minRamBytes:s.minRamBytes,minVramBytes:s.minVramBytes,maxMemoryBytes:s.maxMemoryBytes,cacheTypeK:launch.cacheTypeK??'f16',cacheTypeV:launch.cacheTypeV??'f16',microbatch:launch.microbatchSize??512});
+  fit=evaluateFitPolicy({format:'gguf',complete:metadata.complete,weightBytes:info.size,artifactSha:c.sha256,revision:c.revision,shape},hw,{runtime:c.backend.kind,contextTokens:s.contextTokens,fitPolicy:s.fitPolicy,minRamBytes:s.minRamBytes,minVramBytes:s.minVramBytes,maxMemoryBytes:s.maxMemoryBytes,cacheTypeK:launch.cacheTypeK??'f16',cacheTypeV:launch.cacheTypeV??'f16',microbatch:launch.microbatchSize??512,doryLoops:launch.doryLoops,doryKvMode:launch.doryKvMode});
   if(!fit.allowed)return {allowed:false,deferable:['Insufficient host RAM headroom','Outside guarded GPU headroom','Outside guarded RAM headroom'].includes(fit.reason),reason:fit.reason};
   modelBudget=fit.requiredBytes;
  }
@@ -319,7 +325,9 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null,domainBackfill=null;
   const record=(kind,payload)=>persist(store,kind,{...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware});
   try{
-   await verifyArtifact(p.info,c,signal);
+   const computedSha256=await verifyArtifact(p.info,c,signal);
+   const dory2ArtifactReceipt=exactDory2InitialConfig(c.backend.config)?issueDory2VerifiedArtifactReceipt(p.info,c,computedSha256):null;
+   if(exactDory2InitialConfig(c.backend.config)&&!dory2ArtifactReceipt)throw Error('Dory2 exact artifact receipt unavailable after full SHA verification');
    const refreshed=await preflight(c,p.info,config,s,home,{store,now});
    hostLoading=refreshed?.hostLoading??null;
    if(!refreshed?.allowed&&!refreshed?.deferable){failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
@@ -368,11 +376,13 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    };
    watchdog=memoryWatchdogFactory({kind:c.backend.kind,limits:s,getChild:()=>backend?.child??null,signal:m.signal,sample:guardedSample,intervalMs:memoryIntervalMs,sampleTimeoutMs:memorySampleTimeoutMs,optimization:c.backend.optimization,initialCounters:stabilization.initialCounters});
    if(!await watchdog.arm()){failure=watchdog.reason()??'Memory guard could not be armed';if(/host swap-out|host available memory|gpu memory|page-out|memory.pressure/i.test(failure))resourceDeferral={category:'prelaunch-resource-stabilization',reason:'counter-or-reserve-changed-before-launch',runtimeStarted:false};return {completed:false}}
-   backend=backendFactory({...c.backend,config:launchConfig,strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>watchdog.childStarted(child),modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
+   backend=backendFactory({...c.backend,config:launchConfig,...(dory2ArtifactReceipt?{dory2ArtifactReceipt}:{}),strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>watchdog.childStarted(child),modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
    stage='load';
    const load=await backend.load(backend.model,launchConfig,{signal:watchdog.signal});
    if(!load?.managed)throw Error('Scheduled workflow refuses externally owned runtime');
-   engineEvidence=load.engine??null;optimizationEvidence=load.optimization?{load:load.optimization}:null;
+   engineEvidence=load.engine??null;
+   if(exactDory2InitialConfig(launchConfig)){if(load.dory2NativeEvidence?.state!=='verified'||!verifiedDory2Capability(load.dory2NativeEvidence.capability)||!exactDory2InitialConfig(load.dory2NativeEvidence))throw Error('Dory2 exact applied configuration, native build and CUDA recurrent residency unavailable');engineEvidence={...engineEvidence,dory2NativeEvidence:load.dory2NativeEvidence};}
+   optimizationEvidence=load.optimization?{load:load.optimization}:null;
    if(c.backend.optimization&&!load.optimization)throw Error('Opted-in SSD optimization did not provide runtime evidence');
    if(!await watchdog.verifyLoaded(load)){failure=watchdog.reason()??'Memory or residency safety check failed';return {completed:false}}
 
