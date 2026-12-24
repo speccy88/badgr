@@ -30,10 +30,10 @@ test('default disabled, retained work preferred; best historical measured qualit
  const before=stableHash(f.state),r=await planDomainReacquisition(f);assert.equal(r.status,'reviewable-plan');assert.equal(r.eligiblePlans,2);assert.equal(r.plan.artifactSha,'c'.repeat(64));assert.equal(r.plan.measured,false);assert.equal(r.plan.runtimeStarted,false);assert.equal(r.plan.retention,'finalized-domain-success-requires-existing-owned-retention-cleanup');assert.equal(r.plan.diskReserveBytes,2*GIB);assert.equal(stableHash(f.state),before);
 });
 test('historical mismatches, stale local metadata, domain prior, unresolved/duplicate state and retained artifact are never reacquired',async()=>{
- for(const change of [f=>f.b.life.payload.memorySafety.swapoutDelta=1,f=>f.b.quick.payload.summary.measured=3,f=>f.b.candidate.variant.revision='d'.repeat(40),f=>f.b.candidate.variant.shape.metadataSource='gguf-owned-header',f=>f.b.candidate.hostLoading.allowed=false,f=>delete f.b.owned.deletedAt,f=>f.b.owned.cacheEviction={phase:'uncertain'},f=>f.rows.push({payload:{artifactId:'sha256:'+'c'.repeat(64),fixtureProtocol:'domain-scorecard-v1'}}),f=>f.state.domainReacquisitions.old={artifactSha:'c'.repeat(64),fixtureProtocol:'domain-scorecard-v1',phase:'completed'},f=>f.state.attempts.failed={sha256:'c'.repeat(64),status:'failed'}]){
+ for(const change of [f=>f.b.life.payload.memorySafety.swapoutDelta=1,f=>f.b.quick.payload.summary.measured=3,f=>f.b.candidate.variant.revision='d'.repeat(40),f=>f.b.candidate.variant.shape.metadataSource='gguf-owned-header',f=>f.b.candidate.hostLoading.allowed=false,f=>delete f.b.owned.deletedAt,f=>f.b.owned.cacheEviction={phase:'uncertain'},f=>f.rows.push({payload:{artifactId:'sha256:'+'c'.repeat(64),fixtureProtocol:'domain-scorecard-v1'}}),f=>f.state.attempts.failed={sha256:'c'.repeat(64),status:'failed'}]){
   const f=fixture();change(f);assert.equal((await planDomainReacquisition(f)).plan.artifactSha,sha);
  }
- const f=fixture();f.state.domainReacquisitions.old={phase:'unresolved'};assert.equal((await planDomainReacquisition(f)).plan,null);
+ const f=fixture();f.state.domainReacquisitions.old={phase:'unresolved'};assert.equal((await planDomainReacquisition(f)).plan,null);const g=fixture();g.state.domainReacquisitions.old={artifactSha:'c'.repeat(64),fixtureProtocol:'domain-scorecard-v1',phase:'completed'};assert.equal((await planDomainReacquisition(g)).plan,null);
 });
 test('remaining disk reserve/partial claims, transfer/time budget, exact native config and current source fail closed',async()=>{
  const cases=[{freeBytes:2*GIB},{remainingTransferBytes:100},{remainingMs:300000},{remainingCandidates:0},{configurations:()=>[]},{sourceProof:null},{proveAbsent:async()=>({status:'verified-absent',output:'/wrong',freeBytes:8*GIB})},{proveAbsent:async({owned})=>({status:'verified-absent',output:owned.file,freeBytes:2*GIB})},{pending:new Map([['p',{key:'p',reserve:true,remainingBytes:7*GIB}]])}];
@@ -67,9 +67,9 @@ test('durable exact intent, transfer bounds, independent fingerprint and termina
  assert.equal((await planDomainReacquisition(f)).plan,null);assert.throws(()=>prepareReacquisitionIntent({plan,state:f.state,store:f.store,now}));
 });
 
-test('orphan archive intent blocks ordinary path even without state or after feature opt-out',()=>{
+test('orphan archive intent blocks ordinary path and every new reacquisition even without state',async()=>{
  const f=fixture(),id='fixture-plan',intent={id:'fixture-intent',payload:{kind:'domain-reacquisition-intent-v1',artifactId:'sha256:'+sha,planId:id}};
- f.rows.push(intent);assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha));
+ f.rows.push(intent);assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha));assert.equal((await planDomainReacquisition(f)).plan,null);
  f.state.domainReacquisitions[id]={phase:'completed',artifactSha:sha,intentId:'wrong'};assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha));
  f.state.domainReacquisitions[id].intentId=intent.id;assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha)); // a completed string is not finalized evidence
 });
