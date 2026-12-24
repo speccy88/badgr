@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "3beb14c68411d77206646a8950141d003ebf445f0b70eb0aaa3c33c9544b8140",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "unsloth/Phi-4-mini-instruct-GGUF",
+    "revision": "78eb92a46fc37e6b524df991ed9aca9bc6aa7b80",
+    "artifactSha256": "b5a981febb25f218762d52411f5a4af6aad8b3a203bb1004a576545350ad08e3",
+    "architectureFamily": "phi3",
+    "architectureKind": "dense",
+    "totalParameters": 3836021856,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/unsloth/Phi-4-mini-instruct-GGUF/revision/78eb92a46fc37e6b524df991ed9aca9bc6aa7b80?blobs=true",
+        "sha256": "9ed11747d1cc2cbd43bb5f314e1bef35f0f30bfe8f656c2c325e62d966f50837",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      },
+      {
+        "kind": "pinned-card",
+        "sourceUrl": "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/raw/78eb92a46fc37e6b524df991ed9aca9bc6aa7b80/README.md",
+        "sha256": "60aca40771f3c5eda04387117e45ba9c32f9941369afffc466cc9e0b7dfc789b",
+        "fields": [
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}

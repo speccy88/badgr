@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "f3f6c435046b84c10c63ee307380202f72d269f57247cd9ec874e30a5ae38b3e",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "mradermacher/OFL-12B-Uncensored-i1-GGUF",
+    "revision": "a7d035c380563442278ecc861d262416e9a5a59f",
+    "artifactSha256": "80a8c24457323ff3528d57e11873717ef75c2c01870a225c65e0368d4327971a",
+    "architectureFamily": "gemma4",
+    "architectureKind": "unknown",
+    "totalParameters": 11907350576,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/mradermacher/OFL-12B-Uncensored-i1-GGUF/revision/a7d035c380563442278ecc861d262416e9a5a59f?blobs=true",
+        "sha256": "f45d614b6b7aecf1135b82ebb60898c0e3531dba581881a15030fccbc54b595a",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}
