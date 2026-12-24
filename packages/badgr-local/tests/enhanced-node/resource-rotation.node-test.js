@@ -34,6 +34,17 @@ test('verified no-child deferral yields only to never-tried admitted configurati
  attempts[choice.key]={status:'failed',reason:'guard rejection'};assert.equal(select().key,f.key);
  delete attempts[choice.key];args.now=at+91*60000;
  assert.equal(rotationEvidence({...f,now:args.now}),null);assert.equal(select().configuration.id,'batch'); // old exact no-child evidence retains scheduling value, not cooldown
- const latest=store.findLatestScheduledAutomation;store.findLatestScheduledAutomation=()=>({...f.row,id:'new-unlinked'});assert.equal(select().key,f.key);store.findLatestScheduledAutomation=latest;
+ const latest=store.findLatestScheduledAutomation;
+ // An exact orphan archive is prior work even if the attempt was never saved.
+ for(const orphan of [{completed:false,stage:'load'},{completed:false,stage:'performance',reportIds:[]},{completed:true}]){
+  store.findLatestScheduledAutomation=key=>key===choice.key?{id:'alternate-orphan',kind:'plan',payload:{kind:'scheduled-result',automationIdentity:key,...orphan}}:latest(key);
+  assert.equal(select().key,f.key);assert.equal(select().configurationPreference,undefined);
+  const other={...alt,id:'fresh',launchConfig:{contextTokens:4096,batchSize:128}};
+  assert.equal(select({configurations:[base,alt,other]}).configuration.id,'fresh');
+ }
+ store.findLatestScheduledAutomation=key=>{if(key===choice.key)throw Error('archive unavailable');return latest(key)};
+ assert.equal(select().key,f.key);
+ store.findLatestScheduledAutomation=key=>key===choice.key?undefined:latest(key);assert.equal(select().key,f.key);
+ store.findLatestScheduledAutomation=()=>({...f.row,id:'new-unlinked'});assert.equal(select().key,f.key);store.findLatestScheduledAutomation=latest;
  f.row.payload.reportIds=['unverified'];assert.equal(select().key,f.key);
 });

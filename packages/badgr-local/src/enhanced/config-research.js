@@ -132,7 +132,13 @@ export function selectConfiguration({configurations,baseScope,artifactSha,settin
    const proof=verifiedNoChildRetry?.(entry,key);
    if(proof){deferredChoice??={choice,proof};continue;}
   }
-  if(deferredChoice&&entry)continue;
+  if(deferredChoice){
+   if(entry)continue;
+   // A crashed cycle may have published a failed/incomplete exact lifecycle
+   // without its mutable attempt. Only positive bounded absence evidence
+   // qualifies for this new scheduling preference; never infer it from state.
+   try{if(store?.findLatestScheduledAutomation?.(key)!==null)continue;}catch{continue;}
+  }
   return deferredChoice?{...choice,configurationPreference:{category:'untried-native-config-before-verified-no-child-retry',deferredConfiguration:deferredChoice.choice.configuration.id,archiveId:deferredChoice.proof.archiveId,measured:false,runtimeStarted:false}}:choice;
  }
  return deferredChoice?.choice??null;

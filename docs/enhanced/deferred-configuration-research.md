@@ -19,7 +19,7 @@ the cooldown.
 The artifact-wide backoff, config-specific cooldown, existing scope and fit
 checks, watchdog, fresh host stabilization, transfer policy and exact ownership
 requirements remain unchanged. No unsupported, completed, failed, previously
-measured or unverified cell is classified as new. Explicit manual/force calls,
+measured or unverified cell is classified as new. A bounded exact latest-lifecycle lookup must return explicit absence; an orphan archive without mutable attempt state, or an unavailable archive query, cannot establish that a cell is untried. Explicit manual/force calls,
 exact partial resume and dedicated context/Taguchi studies keep their original
 order. This does not change terminality, retention, acquisition authorization,
 historical/coverage cadence or deletion authority. The private cycle records
