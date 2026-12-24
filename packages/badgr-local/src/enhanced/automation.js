@@ -237,7 +237,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   const headerTargetBytes=Math.max(1,headerCeilingBytes*.86); // leave rough context/runtime overhead; not an admission gate
   const useLocalOnly=lowDiskDiscovery&&!settings.localOnly;
   const data=await discover({huggingFace:!settings.localOnly&&!useLocalOnly,query:settings.query,sort:'auto',pipelineTag:'text-generation',formats:['gguf'],maxPages:settings.discoveryPages,pageSize:plan.budget.pageSize,maxRepos:settings.discoveryRepos,
-    searchLanes:plan.selected,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,
+    searchLanes:plan.selected,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,qualityAwareHeaders:settings.mode==='automatic'&&settings.benchmarkMode==='agent'&&!manualModelId,
     // Bound all range reads to at most 128 MiB across repo detail requests. Larger tokenizer
     // tables may still be incomplete; don't relax complete metadata/launch guards.
     maxHeaderBytes:Math.min(8*2**20,Math.floor(128*2**20/(2*settings.discoveryRepos))),headerTargetBytes,headerCeilingBytes,localRoots:await rootsFor(settings,home),maxFiles:2000,signal});

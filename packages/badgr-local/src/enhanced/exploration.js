@@ -1,3 +1,4 @@
+import {nominalQuantizationBits,publicBenchmarkBreadth} from './quality-hints.js';
 /** Quality-aware, bounded catalog exploration. Metadata only; does not grant load/download.
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -79,8 +80,7 @@ const quantBand=bits=>!finite(bits)?'unknown':bits<=1.5?'extreme':bits<=2.5?'ver
 function qualityPrior(rows){return rows.length?(rows.reduce((n,r)=>n+r.quality,0)-.5*rows.length)/(rows.length+3):0;}
 function evidenceFor(v,fit,{now=Date.now(),attempts=[],benchmarkMode='agent',artifactPriors=null}={}){
  const baseFamily=familyFor(v),id=artifactIdentity(v);
- const q=String(v.quantization??'').toUpperCase();
- const bits=/^(?:TERNARY|TQ1|TQ2)/.test(q)?1.6:q==='F32'||q==='FP32'?32:/^(?:B?F16|FP16)$/.test(q)?16:/^MXFP4/.test(q)?4:Number(/(?:^|[_-])(?:I?Q)([1-8])(?:_|$)/.exec(q)?.[1]??/^Q([1-8])/.exec(q)?.[1])||null;
+ const bits=nominalQuantizationBits(v.quantization);
  const declared=v.totalParameters??v.shape?.totalParameters;
  const params=positive(declared)?declared:bits&&positive(v.weightBytes)?v.weightBytes*8/(bits+.35):null;
  const capacity=params?Math.log1p(params/1e9):0;
@@ -128,13 +128,15 @@ function evidenceFor(v,fit,{now=Date.now(),attempts=[],benchmarkMode='agent',art
  const precisionRisk=bits===null?.22:bits<=1.5?.95:bits<=2.5?.58:bits<=3.5?.2:0;
  const cost=positive(v.weightBytes)?Math.min(.3,.075*Math.log2(1+v.weightBytes/GIB)):0;
  const roleHint=v.toolCalling==='declared'||v.chatTemplate==='declared'||v.shape?.chatTemplate==='declared'||/\b(?:instruct|chat|assistant|agent)\b/.test(label)?'assistant-relevant':'unknown';
- const explorationScore=benchmarkMode==='agent'?.68*capacityScore+.38*nearCapacity+1.45*relevance+.22*freshness+.035*popularityHint+.48*novelty+1.5*measuredFamilyHint+1.2*measuredQuantizationHint+.45*heldoutHint-precisionRisk-cost:capacityScore+.65*nearCapacity+relevance+.19*freshness+.08*popularityHint+.35*novelty;
+ const publicBreadth=benchmarkMode==='agent'?publicBenchmarkBreadth(v):null;
+ if(publicBreadth?.bonus)evidence.push('publisher structured benchmark breadth (unmatched metadata only; values ignored)');
+ const explorationScore=benchmarkMode==='agent'?.68*capacityScore+.38*nearCapacity+1.45*relevance+.22*freshness+.035*popularityHint+.48*novelty+1.5*measuredFamilyHint+1.2*measuredQuantizationHint+.45*heldoutHint-precisionRisk-cost+(publicBreadth?.bonus??0):capacityScore+.65*nearCapacity+relevance+.19*freshness+.08*popularityHint+.35*novelty;
 
- return {policy:'quality-first-exploration-v3',artifactIdentity:id,baseFamily,estimatedParameters:params,
+ return {policy:benchmarkMode==='agent'?'quality-first-exploration-v4':'quality-first-exploration-v3',artifactIdentity:id,baseFamily,estimatedParameters:params,
    parameterSource:positive(declared)?'declared metadata':params?'estimated from artifact bytes/quantization':'unavailable',quantizationBits:bits,
    capacityScore,popularityHint,nearCapacity,utilization,ageDays,metadataRelevance:relevance,diversityHint:novelty,
    familyCompleted:familyPriors.length,familyFailed:failedArtifacts.size,measuredFamilyHint:familyPriors.length?measuredFamilyHint:null,quantizationBand:quantBand(bits),precisionRisk,acquisitionCostHint:cost,roleHint,matchedQuantizationArtifacts:quantPriors.length,measuredQuantizationHint:quantPriors.length?measuredQuantizationHint:null,matchedHeldoutArtifacts:heldoutGroup.length,heldoutFamilyHint:heldoutGroup.length?heldoutHint:null,
-   explorationScore,evidence,warning:'Uncertain metadata priors, not a capability/quality score; only matched measured results establish model quality'};
+   explorationScore,evidence,...(publicBreadth?{publicBenchmarkBreadth:publicBreadth}:{}),warning:'Uncertain metadata priors, not a capability/quality score; only matched measured results establish model quality'};
 }
 export function selectionEvidence(v,fit,options){return evidenceFor(v,fit,options);}
 export function rankCandidates(rows,{attempts={},scope,now=Date.now(),benchmarkMode='agent'}={}){
