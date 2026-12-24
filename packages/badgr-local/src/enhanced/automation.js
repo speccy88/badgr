@@ -844,6 +844,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       if(!d.reused){s.owned[fp.sha256]={file,...fp,createdAt:nowISO(now),sourceVariant:c.variant,cacheEvictionEligible:p.ownedCachePolicy==='evict-reacquirable'};save();}
      }
      if(fp.size!==c.bytes||c.sha256&&fp.sha256!==c.sha256)throw Error('Catalog file size or SHA changed');
+     // A local/imported alias can advertise no checksum (or a different path).
+     // Check the independently observed SHA before choosing or recording any
+     // attempt. This applies even to an explicit manual force.
+     if(domainReacqBlocked(fp.sha256)){result.reason='Unresolved historical domain reacquisition for verified artifact SHA; no ordinary benchmark';base.results.push(result);continue;}
      choice=choice??choose(c,fp.sha256);
      if(!choice){result.reason='No untested eligible configuration';base.results.push(result);continue;}
      key=choice.key??artifactKey(choice.scope,fp.sha256);attemptScope=choice.scope;result.configuration=choice.configuration;if(choice.retryKind)result.retryKind=choice.retryKind;result.workloadScope=previewed.scope;

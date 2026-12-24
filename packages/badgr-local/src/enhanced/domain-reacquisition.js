@@ -27,13 +27,21 @@ function launchConfig(cfg,runtime,p){
 // Dry-run canonical path calculation only. Prove absence of destination, any
 // partial in that exact artifact directory, download lock and symlink ancestry.
 export async function proveDomainArtifactAbsent({managed,owned,descriptor:d,maxDownloadBytes,minDiskBytes,maxTransferBytes}){
- const p=await downloadHfGguf({...d,destinationRoot:managed,maxDownloadBytes,maxTransferBytes,minDiskBytes,resume:false,dryRun:true});
- const root=await fs.realpath(managed),relative=path.relative(root,path.dirname(p.output));
+ if(process.platform==='win32'||typeof process.getuid!=='function')throw Error('Private UID directory evidence unavailable');
+ const privateDir=st=>st.isDirectory()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&(st.mode&0o022)===0;
+ // Prove the root itself before even calculating an absent descendant. Never
+ // let an early ENOENT skip privacy checks on an existing writable ancestor.
+ const managedStat=await fs.lstat(managed);
+ if(!privateDir(managedStat))throw Error('Nonprivate managed root');
+ const root=await fs.realpath(managed);
+ if(!privateDir(await fs.lstat(root))||!canonicalPathEqual(await fs.realpath(root),root))throw Error('Noncanonical private managed root');
+ const p=await downloadHfGguf({...d,destinationRoot:root,maxDownloadBytes,maxTransferBytes,minDiskBytes,resume:false,dryRun:true});
+ const relative=path.relative(root,path.dirname(p.output));
  if(!canonicalPathEqual(owned.file,p.output)||!relative||relative==='..'||relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw Error('Prior owned path differs from canonical publisher path');
  let current=root;const parts=relative.split(path.sep);
  for(const segment of parts){current=path.join(current,segment);let stat;
   try{stat=await fs.lstat(current)}catch(e){if(e.code==='ENOENT')return {status:'verified-absent',output:p.output,freeBytes:p.availableBytes};throw e;}
-  if(!stat.isDirectory()||stat.isSymbolicLink()||!canonicalPathEqual(await fs.realpath(current),current))throw Error('Noncanonical artifact directory');
+  if(!privateDir(stat)||!canonicalPathEqual(await fs.realpath(current),current))throw Error('Nonprivate or noncanonical artifact directory');
  }
  // Reject every file in the artifact directory, not just our expected suffix.
  // An unfamiliar file could be a prior interrupted transfer or user material.

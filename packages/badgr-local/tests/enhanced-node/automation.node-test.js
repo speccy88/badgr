@@ -949,3 +949,14 @@ test('historical reacquisition preference defaults off and cannot enable without
  const p=configureAutomation({home,updates:{domainStudy:true,domainStudyPolicy:'all-completed',domainResume:true,domainBackfill:true,domainBackfillReacquire:true,allowDownloads:true}});
  assert.equal(p.domainBackfillReacquire,true);assert.throws(()=>configureAutomation({home,updates:{allowDownloads:false}}),/requires explicit retained backfill/);
 }));
+
+test('fingerprinted local alias with unknown advertised SHA cannot bypass unresolved reacquisition even by manual force',()=>exchange(async(home,store)=>{
+ const root=join(home,'existing');mkdirSync(root);const local=join(root,'different-name.gguf');writeFileSync(local,buffers.a);
+ configureAutomation({home,updates:{enabled:true,modelRoots:[root]}});
+ const sha=hash(buffers.a),intent=envelope('plan',{kind:'domain-reacquisition-intent-v1',artifactId:'sha256:'+sha,planId:'orphan-fixture',fixtureProtocol:'domain-scorecard-v1',measured:false,runtimeStarted:false});store.add(intent);
+ const {deps,counters}=fixtureDeps(store,[model('alias',buffers.a,local)]);
+ const outcome=await runAutomation({home,store,deps,force:true,modelId:'alias'});
+ assert.equal(outcome.results[0].status,'skipped');assert.match(outcome.results[0].reason,/verified artifact SHA/);
+ assert.equal(counters().executions,0);assert.equal(counters().downloads,0);
+ assert.equal(Object.keys(JSON.parse(fs.readFileSync(join(home,'automation-state.json'),'utf8')).attempts).length,0);assert.deepEqual(fs.readFileSync(local),buffers.a);
+}));

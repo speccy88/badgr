@@ -39,7 +39,7 @@ test('remaining disk reserve/partial claims, transfer/time budget, exact native 
  const cases=[{freeBytes:2*GIB},{remainingTransferBytes:100},{remainingMs:300000},{remainingCandidates:0},{configurations:()=>[]},{sourceProof:null},{proveAbsent:async()=>({status:'verified-absent',output:'/wrong',freeBytes:8*GIB})},{proveAbsent:async({owned})=>({status:'verified-absent',output:owned.file,freeBytes:2*GIB})},{pending:new Map([['p',{key:'p',reserve:true,remainingBytes:7*GIB}]])}];
  for(const update of cases){const f=fixture();assert.equal((await planDomainReacquisition({...f,...update})).plan,null);}
 });
-test('actual dry-run canonical path absence rejects preexisting file, unknown partial, lock and symlink; never downloads',async()=>{
+test('actual dry-run canonical path absence rejects preexisting file, unknown partial, lock and symlink; never downloads',{skip:process.platform==='win32'},async()=>{
  const managed=await fs.mkdtemp(path.join(os.tmpdir(),'domain-reacq-'));try{
   const descriptor={repo:'fixture/a',revision:rev,filename:'model.gguf',sizeBytes:10,sha256:sha},opts={managed,descriptor,maxDownloadBytes:100,maxTransferBytes:100,minDiskBytes:0};
   const {output}=await downloadHfGguf({...descriptor,destinationRoot:managed,maxDownloadBytes:100,minDiskBytes:0,dryRun:true});
@@ -72,4 +72,16 @@ test('orphan archive intent blocks ordinary path and every new reacquisition eve
  f.rows.push(intent);assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha));assert.equal((await planDomainReacquisition(f)).plan,null);
  f.state.domainReacquisitions[id]={phase:'completed',artifactSha:sha,intentId:'wrong'};assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha));
  f.state.domainReacquisitions[id].intentId=intent.id;assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha)); // a completed string is not finalized evidence
+});
+
+test('absence proof rejects writable managed root and writable existing ancestor before early missing-child success',{skip:process.platform==='win32'},async()=>{
+ const managed=await fs.mkdtemp(path.join(os.tmpdir(),'domain-private-'));try{
+  const descriptor={repo:'fixture/a',revision:rev,filename:'model.gguf',sizeBytes:10,sha256:sha},opts={managed,descriptor,maxDownloadBytes:100,maxTransferBytes:100,minDiskBytes:0};
+  const {output}=await downloadHfGguf({...descriptor,destinationRoot:managed,maxDownloadBytes:100,minDiskBytes:0,dryRun:true});opts.owned={file:output};
+  await fs.chmod(managed,0o777);await assert.rejects(proveDomainArtifactAbsent(opts),/Nonprivate managed root/);
+  await fs.chmod(managed,0o700);assert.equal((await proveDomainArtifactAbsent(opts)).status,'verified-absent');
+  const parent=path.dirname(path.dirname(output));await fs.mkdir(parent,{mode:0o700});await fs.chmod(parent,0o770);
+  await assert.rejects(proveDomainArtifactAbsent(opts),/Nonprivate or noncanonical artifact directory/);
+  await fs.chmod(parent,0o700);assert.equal((await proveDomainArtifactAbsent(opts)).status,'verified-absent');
+ }finally{await fs.rm(managed,{recursive:true,force:true})}
 });
