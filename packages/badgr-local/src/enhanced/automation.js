@@ -14,7 +14,7 @@ import {exactStat,metadataIdentity,sameMetadata,sameFullMetadata,canonicalPathEq
 import {hostLoadEvidence,applyHostLoadRanking,preserveHostLoadOrder,verifyAdaptiveContentionRisk} from './host-load-ranking.js';
 import {hostLoadingAdmission} from './host-loading-admission.js';
 import {inspectResumableHeader,revalidateResumableHeaderSource,inspectResumablePrefixBytes,inspectOwnedGgufHeader,revalidateOwnedGgufHeaderSource} from './resumable-header.js';
-import {pendingAcquisitions,prioritizeAcquisitions,acquisitionCheck,acquisitionSummary} from './acquisition-policy.js';
+import {pendingAcquisitions,prioritizeAcquisitions,acquisitionCheck,acquisitionSummary,OPERATIONAL_TRANSFER_HEADROOM_BYTES} from './acquisition-policy.js';
 import {diskPressure,diskNoWork,diskBackoffAt} from './disk-no-work.js';
 import {prepareAdaptivePolicy,applyAdaptivePolicy} from './adaptive-policy.js';
 import {rankResearchCandidates} from './ai-research.js';
@@ -198,7 +198,7 @@ function admissionReview(c,state,store,{at,cycleId,commit=false,settings,persist
  if(o.eligible===true&&!decision.allow){c.eligible=false;c.reason='Admission held: '+decision.reason;}
  return {artifactId:'sha256:'+o.sha256,allow:decision.allow,reason:decision.reason,state:decision.next?.state??null,measured:false,runtimeStarted:false};
 }
-async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home),now=Date.now,manualModelId=null,manualForce=false,lowDiskDiscovery=false}){
+async function preview({home,store,refresh,signal,persist=true,deps={},settings=readAutomationSettings(home),state=stateAt(home),now=Date.now,manualModelId=null,manualForce=false,lowDiskDiscovery=false,operationalHeadroomBytes=0}){
  const detect=deps.detect??detectHardware,discover=deps.discover??discoverModels;
  let ssdCache=null;
  if(settings.ssdMode==='ngram-cache'){
@@ -364,7 +364,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
  }
  const candidates=rankCandidates(filtered,{attempts:state.attempts,scope,benchmarkMode:settings.benchmarkMode,now:nowMs});
  const pendingTransfers=pendingAcquisitions(filtered);
- prioritizeAcquisitions(candidates,freeBytes,pendingTransfers,settings.maxPendingDownloads);
+ prioritizeAcquisitions(candidates,freeBytes,pendingTransfers,settings.maxPendingDownloads,operationalHeadroomBytes);
  const ranked=rankResourceRotation(applyHostLoadRanking(candidates,hostLoad,settings.fitPolicy));
  const observed=new Set();
  for(const c of ranked){
@@ -489,6 +489,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   if(!dryRun&&!manual&&!force&&s.nextDueAt&&Date.parse(s.nextDueAt)>now())return {...base,status:'not-due'};
   const unattended=!dryRun&&!manual&&!force&&p.allowDownloads&&!p.localOnly;
   const stateBytes=()=>{try{return fs.statSync(stateFile(home)).size}catch{return 0}};
+  const operationalHeadroomBytes=unattended?OPERATIONAL_TRANSFER_HEADROOM_BYTES:0;
   const diskBefore=unattended?diskPressure(await managedFreeBytes(home,deps),stateBytes()):null;
   const freshDispatchHeadroom=async()=>{
    if(!unattended)return true;
@@ -517,7 +518,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     }
     if(Object.values(s.practicalFollowups??{}).some(r=>r.status==='unknown-cleanup'))throw Error('Previous practical follow-up cleanup is unverified; new runtime work blocked');
    }
-   previewed=await preview({home,store,refresh:!manual||!latestAutomationCatalog(store),signal:deadline,persist:!dryRun,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force,lowDiskDiscovery:diskBefore?.low===true});
+   previewed=await preview({home,store,refresh:!manual||!latestAutomationCatalog(store),signal:deadline,persist:!dryRun,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force,lowDiskDiscovery:diskBefore?.low===true,operationalHeadroomBytes});
    base.catalogReuse=previewed.catalogReuse;base.catalogId=previewed.catalogId;base.suppressedManagedAliases=previewed.suppressedManagedAliases;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;base.adaptiveHostContention=previewed.adaptiveRisk;
    let pendingTransfers=pendingAcquisitions(previewed.candidates);
    if(dryRun)return {...base,status:'preview',runtime:previewed.runtime,candidates:previewed.candidates,errors:previewed.errors};
@@ -671,10 +672,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        // Both process-private automation and independent scheduler locks are
        // held throughout the fresh plan, intent, transfer, and ownership commit.
        releaseTransfer=acquireLock(path.join(home,'schedule'));
-       const live=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,lowDiskDiscovery:diskBefore?.low===true});
+       const live=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,lowDiskDiscovery:diskBefore?.low===true,operationalHeadroomBytes});
        if(live.scope!==previewed.scope||live.runtime!==previewed.runtime)throw Error('Current hardware/runtime scope changed before domain acquisition');
        const currentSource=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});
-       const planResult=await planDomainReacquisition({settings:p,state:{...s,best:bestCurrent()},store,candidates:live.candidates,scope:live.scope,hardware:live.hardware,runtime:live.runtime,sourceProof:currentSource,configurations:c=>c.configurations??[{id:'baseline',launchConfig:baseLaunchConfig(live.runtime,p),eligible:c.fit?.allowed===true,fit:c.fit}],managed,freeBytes:await managedFreeBytes(home,deps),pending:pendingAcquisitions(live.candidates),remainingTransferBytes:Math.max(0,Math.floor(p.maxDownloadGiB*GIB-downloaded)),remainingMs:Math.max(0,p.maxRunMinutes*60000-(now()-started)),remainingCandidates:p.maxCandidates-Math.max(acquisitions,dispatched),now:now()});
+       const planResult=await planDomainReacquisition({settings:p,state:{...s,best:bestCurrent()},store,candidates:live.candidates,scope:live.scope,hardware:live.hardware,runtime:live.runtime,sourceProof:currentSource,configurations:c=>c.configurations??[{id:'baseline',launchConfig:baseLaunchConfig(live.runtime,p),eligible:c.fit?.allowed===true,fit:c.fit}],managed,freeBytes:await managedFreeBytes(home,deps),pending:pendingAcquisitions(live.candidates),remainingTransferBytes:Math.max(0,Math.floor(p.maxDownloadGiB*GIB-downloaded)),remainingMs:Math.max(0,p.maxRunMinutes*60000-(now()-started)),remainingCandidates:p.maxCandidates-Math.max(acquisitions,dispatched),operationalHeadroomBytes,now:now()});
        base.domainReacquisition={status:planResult.status,reason:planResult.reason,measured:false};
        if(planResult.plan){
         plan=planResult.plan;
@@ -683,6 +684,10 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         const approved=image??await (deps.sandboxChoice??sandboxChoice)(p);
         if(!approved)throw Error('No approved sandbox for historical domain work');
         await (deps.verifySandbox??(async image=>new PodmanSandbox({image}).verify()))(approved);
+        // Recheck the projected allowance before durable historical intent.
+        // After intent, existing exact absence/ownership reconciliation applies.
+        const liveFree=await managedFreeBytes(home,deps);
+        if(!Number.isSafeInteger(liveFree)||liveFree<plan.transferBytes+plan.diskReserveBytes)throw Error('Current projected transfer headroom insufficient before historical intent');
         // Archive first: orphan intents block future ordinary/coverage acquisition.
         const prepared=prepareReacquisitionIntent({plan,state:s,store,now:now()}),intent=envelope('plan',prepared.payload);store.add(intent);domainReacqDispatched=true;
         entry={...prepared.entry,intentId:intent.id};s.domainReacquisitions??={};s.domainReacquisitions[plan.id]=entry;save();
@@ -814,7 +819,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    // A terminal failure's ordinary cooldown may have expired between cycles.
    // Reclaim eligible owned weights before evaluating the next disk-fit queue.
    if(!historicalSlotUsed&&await cleanTerminalOwned()){
-    previewed=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force,lowDiskDiscovery:diskBefore?.low===true});
+    previewed=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force,lowDiskDiscovery:diskBefore?.low===true,operationalHeadroomBytes});
     base.catalogId=previewed.catalogId;base.catalogReuse=previewed.catalogReuse;base.suppressedManagedAliases=previewed.suppressedManagedAliases;base.acquisition=previewed.acquisition;base.hostLoad=previewed.hostLoad;base.adaptiveHostContention=previewed.adaptiveRisk;pendingTransfers=pendingAcquisitions(previewed.candidates);
     // Local catalog entries were captured before the deletion. Do not
     // fingerprint a stale local alias of a just-deleted owned artifact.
@@ -939,7 +944,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     return removed>0;
    };
    if(!historicalSlotUsed&&await reclaimOwnedCache()){
-    previewed=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force,lowDiskDiscovery:diskBefore?.low===true});
+    previewed=await preview({home,store,refresh:false,signal:deadline,persist:false,deps,settings:p,state:s,now,manualModelId:manual?modelId:null,manualForce:force,lowDiskDiscovery:diskBefore?.low===true,operationalHeadroomBytes});
     base.catalogId=previewed.catalogId;base.catalogReuse=previewed.catalogReuse;base.acquisition=previewed.acquisition;base.cachePressure=previewed.cachePressure;pendingTransfers=pendingAcquisitions(previewed.candidates);
     const deletedPaths=new Set(Object.values(s.owned).filter(x=>x.deletedAt).map(x=>x.file));
     for(const c of previewed.candidates)if(c.installed&&c.variant.files?.some(f=>deletedPaths.has(f.path))){c.eligible=false;c.reason='Owned artifact cleaned under cache policy';}
@@ -1059,7 +1064,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       // If ownership vanished, never silently use stale provisional metadata.
       const livePrefix=ownedNow?0:await resumePrefixBytes(c,managed)||0;
       const diskFree=await managedFreeBytes(home,deps,previewed.hardware.disk?.freeBytes);
-      const disk=acquisitionCheck({candidate:c,freeBytes:diskFree,pending:pendingTransfers,maxPendingDownloads:p.maxPendingDownloads,prefixBytes:livePrefix,owned:ownedNow});
+      const disk=acquisitionCheck({candidate:c,freeBytes:diskFree,pending:pendingTransfers,maxPendingDownloads:p.maxPendingDownloads,prefixBytes:livePrefix,owned:ownedNow,operationalHeadroomBytes});
       result.acquisition=disk;
       if(!disk.allowed){result.reason=disk.reason;base.results.push(result);continue;}
       const available=Math.max(0,Math.floor(p.maxDownloadGiB*GIB-downloaded));
@@ -1070,6 +1075,18 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       // Persist exact immutable acquisition descriptor before network I/O,
       // so a process interruption cannot strand an unknown partial.
       s.attempts[key]={...existing,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice.configuration,policyLane:result.policyLane,sha256:c.sha256,...(result.catalogDescriptorId?{catalogDescriptorId:result.catalogDescriptorId}:{}),status:'acquiring',attempt:(existing?.attempt??0)+1,pendingVariant:c.variant,startedAt:nowISO(now),retryAt:new Date(now()+Math.max(.25,Math.min(p.intervalHours,2))*HOUR).toISOString()};save();
+      if(!ownedNow&&unattended){
+       const latestPrefix=await resumePrefixBytes(c,managed)||0;
+       const freshDisk=acquisitionCheck({candidate:c,freeBytes:await managedFreeBytes(home,deps),pending:pendingTransfers,maxPendingDownloads:p.maxPendingDownloads,prefixBytes:latestPrefix,owned:false,operationalHeadroomBytes});
+       result.acquisition=freshDisk;
+       if(!freshDisk.allowed||latestPrefix!==livePrefix||deadline.aborted||liveDomainReacqBlocked(c.sha256)){
+        // No network I/O occurred. Restore previous attempt, including an exact
+        // partial reservation if one existed; never invent an interrupted transfer.
+        if(existing)s.attempts[key]=existing;else delete s.attempts[key];save();
+        result.reason=freshDisk.reason??'Prefix changed, ownership unresolved or cancelled before transfer';base.results.push(result);continue;
+       }
+       disk.diskReserveBytes=freshDisk.diskReserveBytes;
+      }
       acquisitions++;const d=ownedNow?{output:ownedEntry.file,reused:true,downloadedBytes:0,resumedBytes:0}:await (deps.download??downloadHfGguf)({repo:c.variant.repo,revision:c.variant.revision,filename:c.variant.files[0].path,sizeBytes:c.bytes,sha256:c.sha256,destinationRoot:managed,maxDownloadBytes:Math.floor(p.maxDownloadGiB*GIB),maxTransferBytes:available,minDiskBytes:disk.diskReserveBytes,resume:true,enabled:true,dryRun:false,signal:deadline});
       pendingTransfers.delete(reservationKey(c.variant));
       downloaded+=d.downloadedBytes;result.downloadedBytes=d.downloadedBytes;result.resumedBytes=d.resumedBytes??0;
@@ -1297,8 +1314,11 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    const evidence=diskPressure(await managedFreeBytes(home,deps),stateBytes());
    if(evidence?.critical&&base.results.every(r=>r.status==='skipped'&&!r.catalogDescriptorId)&&!base.admissionDecisions?.length&&!base.retentionActions?.length&&!base.cacheEvictionActions?.some(x=>x.status!=='no-reclaim')&&!base.domainReacquisition&&!base.aiDecision&&!base.policyDecision)return {...base,status:'blocked',reason:'Managed filesystem too close to reserve for safe final archive writes; no work started',diskBlocked:{kind:'disk-write-headroom',...evidence,measured:false,runtimeStarted:false},nextDueAt:diskBackoffAt(now(),p.intervalHours),archiveId:null};
    diskBlocked=diskNoWork(previewed.candidates,evidence);
+   const projectedRows=[...previewed.candidates,...base.results].filter(x=>x.acquisition?.category==='operational-transfer-headroom');
+   const projectedDenied=new Set(projectedRows.map(x=>x.id));
+   if(!diskBlocked&&evidence&&projectedDenied.size&&!previewed.candidates.some(c=>c.eligible&&!projectedDenied.has(c.id)))diskBlocked={kind:'operational-transfer-headroom-no-work',freeBytes:evidence.freeBytes,reserveBytes:evidence.reserveBytes,marginBytes:evidence.marginBytes,operationalHeadroomBytes,maximumProjectedUnreservedBytes:Math.max(...projectedRows.map(x=>x.acquisition.projectedUnreservedBytes)),blockedCandidates:projectedDenied.size,measured:false,runtimeStarted:false};
    if(!diskBlocked&&evidence?.low&&previewed.catalogReuse?.missingCatalog&&!previewed.candidates.some(c=>c.eligible))diskBlocked={kind:'disk-low-no-cached-public-catalog',freeBytes:evidence.freeBytes,reserveBytes:evidence.reserveBytes,marginBytes:evidence.marginBytes,blockedCandidates:null,measured:false,runtimeStarted:false};
-   if(diskBlocked){s.nextDueAt=new Date(Math.max(Date.parse(s.nextDueAt),Date.parse(diskBackoffAt(now(),p.intervalHours)))).toISOString();base.diskBlocked=diskBlocked;base.reason=diskBlocked.kind==='disk-reserve-no-work'?'No eligible compatible work: current managed disk reserve blocks acquisition':'No cached public catalog; rediscovery deferred near managed disk reserve';}
+   if(diskBlocked){s.nextDueAt=new Date(Math.max(Date.parse(s.nextDueAt),Date.parse(diskBackoffAt(now(),p.intervalHours)))).toISOString();base.diskBlocked=diskBlocked;base.reason=diskBlocked.kind==='disk-reserve-no-work'?'No eligible compatible work: current managed disk reserve blocks acquisition':diskBlocked.kind==='operational-transfer-headroom-no-work'?'No work started: projected operational transfer headroom insufficient':'No cached public catalog; rediscovery deferred near managed disk reserve';}
   }
   const result={...base,status:failed?'partial-or-blocked':'completed',runtime:previewed?.runtime??null,benchmarkMode:p.benchmarkMode,finishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,downloadedBytes:downloaded,best:s.best,studies:previewed?studySummaries(s.attempts,previewed.scope):[],bestHeldout:previewed?bestHeldoutResearchResult(s.attempts,previewed.scope):[],discoveryErrors:previewed?.errors??[],catalogIncomplete:previewed?.incomplete??false};
   // No measured result is synthesized. Keep a bounded receipt rather than

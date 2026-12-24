@@ -381,3 +381,16 @@ test('only canonical skipped supplemental judge linked to unique guarded ordinar
  assert.equal((await reviewDomainRetirement(args)).status,'reviewable-quarantine-retirement');
  assert.deepEqual(await fs.readFile(path.join(args.home,'automation-state.json')),before);assert.deepEqual(await fs.readFile(output),bytes);
 }));
+
+
+test('historical unattended projected allowance is checked before absence proof and reaches immutable transfer contract',async()=>{
+ const f=fixture(),M=2**20,headroom=200*M;let calls=0;
+ f.proveAbsent=async({owned,minDiskBytes})=>{calls++;assert.equal(minDiskBytes,2*GIB+headroom);return{status:'verified-absent',output:owned.file,freeBytes:f.freeBytes}};
+ f.freeBytes=2*GIB+f.b.candidate.bytes+63*M;
+ const denied=await planDomainReacquisition({...f,operationalHeadroomBytes:headroom});assert.equal(denied.plan,null);assert.equal(calls,0);
+ f.freeBytes+=137*M;const accepted=await planDomainReacquisition({...f,operationalHeadroomBytes:headroom});
+ assert.equal(accepted.plan.diskReserveBytes,2*GIB+headroom);assert.equal(calls,2);
+ const prepared=prepareReacquisitionIntent({plan:accepted.plan,state:f.state,store:f.store,now});
+ const contract=reacquisitionTransferContract({plan:accepted.plan,entry:prepared.entry,intent:{id:'intent',kind:'plan',payload:prepared.payload},now});
+ assert.equal(contract.download.minDiskBytes,2*GIB+headroom);
+});

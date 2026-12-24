@@ -53,7 +53,7 @@ export async function proveDomainArtifactAbsent({managed,owned,descriptor:d,maxD
 /** Return at most one reviewed plan, never acquisition authority. A future
  * executor needs both active private locks, durable intent, fresh independent
  * preflight, fresh absence/space verification and exact lifecycle settlement. */
-export async function planDomainReacquisition({settings:p,state,store,candidates,scope,hardware,runtime,sourceProof,configurations,managed,freeBytes,pending,remainingTransferBytes,remainingMs,remainingCandidates,retainedChoice=null,now=Date.now(),proveAbsent=proveDomainArtifactAbsent}){
+export async function planDomainReacquisition({settings:p,state,store,candidates,scope,hardware,runtime,sourceProof,configurations,managed,freeBytes,pending,remainingTransferBytes,remainingMs,remainingCandidates,retainedChoice=null,operationalHeadroomBytes=0,now=Date.now(),proveAbsent=proveDomainArtifactAbsent}){
  if(p.domainBackfillReacquire!==true||p.domainBackfill!==true||p.domainResume!==true||p.domainStudyPolicy!=='all-completed'||p.domainStudy!==true||p.benchmarkMode!=='agent'||p.ssdMode!=='off'||p.allowDownloads!==true||p.localOnly||!HEX.test(scope??'')||!validSourceProof(sourceProof))return noop('explicit-domain-reacquisition-opt-in-required');
  if(retainedChoice)return noop('retained-domain-work-preferred');
  if(!Number.isInteger(remainingCandidates)||remainingCandidates<1||!Number.isSafeInteger(remainingTransferBytes)||remainingTransferBytes<4||!Number.isFinite(remainingMs)||remainingMs<60000||remainingMs>12*3600000||!Number.isSafeInteger(freeBytes)||!(pending instanceof Map))return noop('cycle-budget-unavailable');
@@ -81,7 +81,7 @@ export async function planDomainReacquisition({settings:p,state,store,candidates
   // rather than blindly using fit evidence for some other launch configuration.
   const cfg=configurations(candidate).find(c=>c.eligible===true&&c.fit?.allowed===true&&c.fit.policy===p.fitPolicy&&c.fit.maxMemoryBytes===Math.floor(p.maxMemoryGiB*GIB)&&eq(c.launchConfig,a.configuration?.launchConfig)&&eq(launchConfig(c,runtime,p),m.launchConfig));
   if(!cfg)continue;
-  const disk=acquisitionCheck({candidate,freeBytes,pending,maxPendingDownloads:p.maxPendingDownloads,owned:false,prefixBytes:0});
+  const disk=acquisitionCheck({candidate,freeBytes,pending,maxPendingDownloads:p.maxPendingDownloads,owned:false,prefixBytes:0,operationalHeadroomBytes});
   if(!disk.allowed||disk.transferBytes!==d.sizeBytes)continue;
   const domainMs=Math.min(p.domainMinutes*60000,p.maxJobMinutes?p.maxJobMinutes*60000:Infinity),requiredDomainMs=width*Math.max(30000,m.budget.timeoutMs)+60000;
   // Conservative planning allowance, not measured link throughput. The future

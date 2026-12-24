@@ -458,7 +458,7 @@ async function terminalGroupFixture({cleanupConfirmed=true,retention='delete-aft
   if(lowRescan){
    const local=join(home,'b.gguf');writeFileSync(local,buffers.b);
    configureAutomation({home,updates:{modelRoots:[home]}});
-   deps.diskFree=async()=>2*2**30+200*2**20;
+   deps.diskFree=async()=>2*2**30+240*2**20;
    let scans=0;deps.discover=async o=>{assert.equal(o.huggingFace,false);scans++;return{variants:[model('b',buffers.b,local)],errors:[],incomplete:false}};
    deps.execute=async o=>{runs++;assert.equal(o.config.candidates[0].id,'b');return execute(o)};
    const done=await runAutomation({home,store,deps,now});
@@ -1187,7 +1187,7 @@ test('low disk archives actual selected descriptor even when policy chooses beyo
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.05,aiResearch:true,retention:'keep-all'}});
  const bytes=new Map(Array.from({length:110},(_,i)=>['candidate'+i,Buffer.from('GGUF fixture beyond cap '+i)]));
  const candidates=[...bytes].map(([id,b])=>model(id,b));
- const {deps,counters}=fixtureDeps(store,candidates);deps.diskFree=async()=>2*2**30+200*2**20;
+ const {deps,counters}=fixtureDeps(store,candidates);deps.diskFree=async()=>2*2**30+240*2**20;
  deps.discover=async o=>({variants:o.huggingFace?candidates:[],errors:[],incomplete:false});
  await previewAutomation({home,store,refresh:true,deps});
  let chosen;
@@ -1201,14 +1201,14 @@ test('low disk archives actual selected descriptor even when policy chooses beyo
 test('headroom drops between fresh low-disk preview and selected dispatch: no descriptor write or runtime',()=>exchange(async(home,store)=>{
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.05,modelRoots:[home]}});
  const local=join(home,'a.gguf');writeFileSync(local,buffers.a);
- const {deps,counters}=fixtureDeps(store,[]);let free=2*2**30+200*2**20;
+ const {deps,counters}=fixtureDeps(store,[]);let free=2*2**30+240*2**20;
  deps.diskFree=async()=>free;
  deps.discover=async()=>{free=2*2**30;return{variants:[model('a',buffers.a,local)],errors:[],incomplete:false}};
  const r=await runAutomation({home,store,deps});assert.equal(r.status,'blocked');assert.equal(r.archiveId,null);assert.equal(r.diskBlocked.kind,'disk-write-headroom');assert.equal(counters().executions,0);assert.equal(counters().downloads,0);assert.equal(store.countSummary().catalogSnapshots,0);assert.match(r.results[0].reason,/Insufficient current disk headroom/);
 }));
 test('historical orphan appended during low-disk exact descriptor blocks subsequent state mutation',()=>exchange(async(home,store)=>{
   configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.05}});
-  const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);deps.diskFree=async()=>2*2**30+200*2**20;
+  const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);deps.diskFree=async()=>2*2**30+240*2**20;
   deps.discover=async o=>({variants:o.huggingFace?[model('a',buffers.a)]:[],errors:[],incomplete:false});
   await previewAutomation({home,store,refresh:true,deps});
   const add=store.add;let inserted=false;
@@ -1218,14 +1218,14 @@ test('historical orphan appended during low-disk exact descriptor blocks subsequ
 test('historical orphan appended during local low-disk exact descriptor blocks prelaunch state mutation',()=>exchange(async(home,store)=>{
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.05,modelRoots:[home]}});
  const local=join(home,'a.gguf');writeFileSync(local,buffers.a);
- const {deps,counters}=fixtureDeps(store,[model('a',buffers.a,local)]);deps.diskFree=async()=>2*2**30+200*2**20;
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a,local)]);deps.diskFree=async()=>2*2**30+240*2**20;
  const add=store.add;let inserted=false;
  store.add=row=>{const ok=add(row);if(row.payload.lowDiskDispatchDescriptor&&!inserted){inserted=true;add(envelope('plan',{kind:'domain-reacquisition-intent-v1',planId:'late-local-orphan',artifactId:'sha256:'+hash(buffers.a)}))}return ok};
  const cycle=await runAutomation({home,store,deps});assert(inserted);assert.equal(counters().executions,0);assert.match(cycle.results[0].reason,/unresolved after dispatch provenance/);assert.equal(Object.keys(JSON.parse(fs.readFileSync(join(home,'automation-state.json'))).attempts).length,0);assert.equal(fs.existsSync(local),true);
 }));
 test('existing low-disk descriptor does not bypass new headroom check after actual transfer',()=>exchange(async(home,store)=>{
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.05,retention:'delete-after-test'}});
- const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);let free=2*2**30+200*2**20,output;
+ const {deps,counters}=fixtureDeps(store,[model('a',buffers.a)]);let free=2*2**30+240*2**20,output;
  deps.diskFree=async()=>free;deps.discover=async o=>({variants:o.huggingFace?[model('a',buffers.a)]:[],errors:[],incomplete:false});
  await previewAutomation({home,store,refresh:true,deps});
  deps.download=async o=>{const result=await downloadHfGguf({...o,fetchImpl:async()=>new Response(buffers.a,{headers:{'content-length':String(buffers.a.length)}})});output=result.output;free=2*2**30;return result};
@@ -1254,4 +1254,35 @@ test('orphan quarantine retirement blocks the whole automation cycle before disc
  const deps={detect:async()=>{throw Error('must not detect')},discover:async()=>{throw Error('must not discover')},download:async()=>{throw Error('must not download')},execute:async()=>{throw Error('must not execute')}};
  const result=await runAutomation({home,store,deps,force:true});assert.equal(result.status,'blocked');assert.match(result.reason,/retirement is unresolved/);
  assert.equal(store.list({kind:'plan',payloadKind:'automation-cycle'}).length,0);
+}));
+
+
+test('unattended projected 63MiB margin defers without eviction and naturally recovers; manual retains original reserve',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.05,retention:'keep-all',ownedCachePolicy:'evict-reacquirable'}});
+ const a=model('a',buffers.a),{deps,counters}=fixtureDeps(store,[a]);let t=Date.now(),free=2*2**30+a.weightBytes+63*2**20;
+ deps.diskFree=async()=>free;
+ await previewAutomation({home,store,refresh:true,deps});
+ const r=await runAutomation({home,store,deps,now:()=>t});
+ assert.equal(r.diskBlocked.kind,'operational-transfer-headroom-no-work');assert.equal(r.diskBlocked.blockedCandidates,1);
+ assert.equal(r.diskBlocked.measured,false);assert.equal(counters().downloads,0);assert.equal(counters().executions,0);assert.equal(r.cacheEvictionActions.length,0);
+ assert.equal(Date.parse(r.nextDueAt)-t,30*60000);
+ const manual=await previewAutomation({home,store,deps});assert.equal(manual.candidates[0].eligible,true);
+ t+=30*60000;free=2*2**30+a.weightBytes+220*2**20;
+ const original=deps.download;deps.download=async o=>{assert.equal(o.minDiskBytes,2*2**30+200*2**20);return original(o)};
+ const recovered=await runAutomation({home,store,deps,now:()=>t});assert.equal(recovered.status,'completed',why(recovered));assert.equal(counters().downloads,1);assert.equal(counters().executions,1);
+}));
+test('fresh post-intent projected decline restores prior attempt without network or inherited acquiring state',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.05,retention:'keep-all'}});
+ const a=model('a',buffers.a),{deps,counters}=fixtureDeps(store,[a]);let t=Date.now(),drops=true;
+ deps.diskFree=async()=>{let acquiring=false;try{acquiring=Object.values(JSON.parse(fs.readFileSync(join(home,'automation-state.json'))).attempts).some(a=>a.status==='acquiring')}catch{};return 2*2**30+a.weightBytes+(drops&&acquiring?63:300)*2**20};
+ const r=await runAutomation({home,store,deps,now:()=>t});assert.equal(r.diskBlocked.kind,'operational-transfer-headroom-no-work');assert.equal(counters().downloads,0);assert.equal(counters().executions,0);assert.equal(Object.keys(JSON.parse(fs.readFileSync(join(home,'automation-state.json'))).attempts).length,0);
+ drops=false;t+=30*60000;const resumed=await runAutomation({home,store,deps,now:()=>t});assert.equal(resumed.status,'completed',why(resumed));assert.equal(counters().downloads,1);assert.equal(counters().executions,1);
+}));
+
+
+test('projected allowance can reject a full-sized transfer while current free disk is not low',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,intervalHours:.05,retention:'keep-all',ownedCachePolicy:'evict-reacquirable'}});
+ const a=model('a',buffers.a),size=512*2**20,variant={...a,weightBytes:size,files:[{...a.files[0],sizeBytes:size}]};
+ const {deps,counters}=fixtureDeps(store,[variant]);const t=Date.now();deps.diskFree=async()=>2*2**30+size+63*2**20;
+ const r=await runAutomation({home,store,deps,now:()=>t});assert.equal(r.catalogReuse.lowDiskDiscovery,false);assert.equal(r.diskBlocked.kind,'operational-transfer-headroom-no-work');assert.equal(r.diskBlocked.maximumProjectedUnreservedBytes,63*2**20);assert.equal(Date.parse(r.nextDueAt)-t,30*60000);assert.equal(counters().downloads,0);assert.equal(counters().executions,0);assert.equal(r.cacheEvictionActions.length,0);assert.equal(store.get(r.archiveId).payload.measured,false);
 }));
