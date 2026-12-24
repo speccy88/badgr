@@ -342,3 +342,42 @@ test('only independently guarded ordinary Quick legacy-partial projection is exe
  f.b.life.payload.memorySafety.cleanup.confirmed=false;
  await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);assert.deepEqual(await fs.readFile(output),bytes);
 }));
+
+test('only canonical skipped supplemental judge linked to unique guarded ordinary Quick is exempt',{skip:process.platform!=='linux'},()=>retirementFixture(async({f,args,hash,output,bytes})=>{
+ const quick=f.b.quick.payload,life=f.b.life.payload,cases=buildCases('quick',42);
+ quick.profileConfig.seed=42;quick.caseIds=cases.map(c=>c.id);
+ quick.domainScorecard=summarizeDomainScorecard({scope:'legacy-partial',cases,results:[],budget:quick.profileConfig.budget});
+ const common={scheduled:true,benchmarkMode:'agent',artifactId:'sha256:'+hash,scheduleRunId:'schedule-c',automationIdentity:'f'.repeat(64),model:'fixture/model',hardware};
+ Object.assign(quick,common,{runId:'quick-run-c'});
+ Object.assign(life,common,{runId:common.scheduleRunId});
+ f.state.attempts[common.automationIdentity]=f.state.attempts['baseline-c'];delete f.state.attempts['baseline-c'];
+ const judge={id:'judge-c',kind:'plan',payload:{kind:'scheduled-ai-judge',runId:common.scheduleRunId,method:'single-rubric',supplementary:true,judgeModel:'fixture-judge',requestedCases:1,records:[{status:'unscored',reason:'quick-screening-threshold-not-met'}],...common}};
+ f.rows.push(judge);life.reportIds.push(judge.id);
+ f.store.findCoverageLifecycle=id=>{const matches=f.rows.filter(r=>r.payload.kind==='scheduled-result'&&r.payload.scheduleRunId===id);return matches.length===1?matches[0]:null;};
+ atomicPrivateJson(path.join(args.home,'automation-state.json'),f.state);
+ const before=await fs.readFile(path.join(args.home,'automation-state.json'));
+ assert.equal((await reviewDomainRetirement(args)).status,'reviewable-quarantine-retirement');
+ const original=structuredClone(judge.payload);
+ for(const changes of [
+  {records:[{status:'scored',reason:'quick-screening-threshold-not-met'}]},
+  {records:[{status:'unscored',reason:'insufficient-time-budget'}]},
+  {records:[{status:'unscored',reason:'quick-screening-threshold-not-met',score:null}]},
+  {records:[{status:'unscored',reason:'quick-screening-threshold-not-met',caseId:'x'}]},
+  {records:[{status:'unscored',reason:'quick-screening-threshold-not-met'},{status:'unscored',reason:'quick-screening-threshold-not-met'}]},
+  {requestedCases:2},{measured:false},{rankingEligible:false},{fixtureProtocol:'x'},{extra:{}},
+  {runId:'other'},{scheduleRunId:'other'},{automationIdentity:'d'.repeat(64)},{hardware:{}},{model:'other'},
+ ]){
+  judge.payload={...original,...changes};await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);
+ }
+ judge.payload=original;
+ life.reportIds.pop();await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);life.reportIds.push(judge.id);
+ life.reportIds.push(judge.id);await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);life.reportIds.pop();
+ life.reportIds.push('missing');await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);life.reportIds.pop();
+ f.rows.push({...f.b.life,id:'duplicate-life'});await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);f.rows.pop();
+ quick.runId=original.runId;await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);quick.runId='quick-run-c';
+ life.memorySafety.cleanup.confirmed=false;await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);life.memorySafety.cleanup.confirmed=true;
+ f.rows.push({id:'independent-domain',kind:'agent',payload:{kind:'run',level:'domain-scorecard-v1',artifactId:'sha256:'+hash}});
+ await assert.rejects(reviewDomainRetirement(args),/Independent advanced target/);f.rows.pop();
+ assert.equal((await reviewDomainRetirement(args)).status,'reviewable-quarantine-retirement');
+ assert.deepEqual(await fs.readFile(path.join(args.home,'automation-state.json')),before);assert.deepEqual(await fs.readFile(output),bytes);
+}));

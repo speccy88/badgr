@@ -136,7 +136,13 @@ reports or finalized cohorts, current anonymous pinned
 public publisher metadata (this proves current public immutable metadata, not
 a guaranteed future download), and complete original SHA/ownership under both
 private locks. It does not download weights. The output digest binds the exact
-copy, reviewed evidence and authorization. Add that exact `confirmDigest` to
+copy, reviewed evidence and authorization. The canonical one-record
+supplementary judge placeholder `unscored / quick-screening-threshold-not-met`
+does not represent an independent benchmark: the scheduler emits it before
+any judge case is generated. Only an exact closed-schema placeholder linked
+to the unique completed guarded ordinary Quick lifecycle is exempt; richer,
+scored, ambiguous or independently linked judge evidence remains protected.
+Add that exact `confirmDigest` to
 the configuration for a separate explicit apply; never pass a list of files.
 
 Apply revalidates the same evidence, current metadata and the 2 GiB reserve.

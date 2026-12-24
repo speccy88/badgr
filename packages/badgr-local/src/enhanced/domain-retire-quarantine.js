@@ -73,6 +73,29 @@ function validOrdinaryLegacyProjection(p){
  return d.expected===d.rows.reduce((n,r)=>n+r.expected,0)&&d.requested===d.rows.reduce((n,r)=>n+r.requested,0);
 }
 
+// The scheduled workflow emits this exact supplemental placeholder only
+// when the Quick-screening threshold was not met; no judge case ran. It
+// cannot authorize retirement on its own, and any richer judge record
+// (including unscored generations) remains protected.
+const JUDGE_KEYS=['kind','runId','method','supplementary','judgeModel','requestedCases','records','scheduled','benchmarkMode','scheduleRunId','automationIdentity','artifactId','model','hardware'];
+const boundedString=v=>typeof v==='string'&&v.length>0&&v.length<=256;
+function validSkippedJudge(row,store,sha){
+ try{
+  const p=row.payload;
+  if(row.kind!=='plan'||!exactKeys(p,JUDGE_KEYS)||p.kind!=='scheduled-ai-judge'||p.method!=='single-rubric'||p.supplementary!==true||p.requestedCases!==1||p.scheduled!==true||p.benchmarkMode!=='agent'||p.artifactId!=='sha256:'+sha||!boundedString(p.judgeModel)||!boundedString(p.model)||!p.hardware||typeof p.hardware!=='object'||Array.isArray(p.hardware)||!boundedString(p.runId)||p.runId!==p.scheduleRunId||!exactHex(p.automationIdentity)||!Array.isArray(p.records)||p.records.length!==1)return false;
+  const j=p.records[0];
+  if(!exactKeys(j,['status','reason'])||j.status!=='unscored'||j.reason!=='quick-screening-threshold-not-met')return false;
+  const life=store.findCoverageLifecycle(p.scheduleRunId),l=life?.payload;
+  if(!l||l.scheduled!==true||l.benchmarkMode!=='agent'||l.runId!==p.runId||l.model!==p.model||!eq(l.hardware,p.hardware)||!Array.isArray(l.reportIds)||new Set(l.reportIds).size!==l.reportIds.length||!l.reportIds.includes(row.id))return false;
+  const proof=guardedCompletionProof(life,store,{artifactSha:sha,automationIdentity:p.automationIdentity,benchmarkMode:'agent'}),q=proof&&store.get(proof.reportId),qp=q?.payload;
+  if(!qp||q.kind!=='agent'||!validOrdinaryLegacyProjection(qp)||qp.scheduled!==true||qp.benchmarkMode!=='agent'||qp.model!==p.model||!eq(qp.hardware,p.hardware)||!boundedString(qp.runId)||qp.runId===p.runId)return false;
+  // Unique report links are mandatory. An additional Quick or judge report
+  // in the same guarded lifecycle is ambiguous, not a canonical placeholder.
+  const linked=l.reportIds.map(id=>store.get(id));
+  return linked.every(Boolean)&&linked.filter(r=>r.kind==='agent'&&r.payload?.kind==='run'&&r.payload.level==='quick').length===1&&linked.filter(r=>r.kind==='plan'&&r.payload?.kind==='scheduled-ai-judge').length===1;
+ }catch{return false;}
+}
+
 // Independent follow-up archives may never have been copied into attempts.
 // No advanced report, trial or finalized cohort may be silently overlooked.
 // The known no-score quarantine lifecycle has no such rows.
@@ -93,7 +116,7 @@ export function proveNoAdvancedTargetReports(store,sha,{reserveRows=0}={}){
    const life=store.findCoverageLifecycle(p.scheduleRunId),proof=guardedCompletionProof(life,store,{artifactSha:sha,automationIdentity:p.automationIdentity,benchmarkMode:'agent'});
    ordinaryLegacyProjection=proof?.reportId===r.id;
   }
-  const advanced=advancedKinds.has(p.kind)||['run','trial'].includes(p.kind)&&(levels.has(p.level)||levels.has(p.fixtureProtocol)||levels.has(p.manifest?.fixtureProtocol))||p.domainScorecard&&!ordinaryLegacyProjection||p.professionalScorecard||p.practicalScorecard||p.coverageReport;
+  const advanced=advancedKinds.has(p.kind)&&!(p.kind==='scheduled-ai-judge'&&target(p)&&validSkippedJudge(r,store,sha))||['run','trial'].includes(p.kind)&&(levels.has(p.level)||levels.has(p.fixtureProtocol)||levels.has(p.manifest?.fixtureProtocol))||p.domainScorecard&&!ordinaryLegacyProjection||p.professionalScorecard||p.practicalScorecard||p.coverageReport;
   if(advanced&&target(p))throw Error('Independent advanced target report or observation protected');
   if(p.kind==='coverage-finalization'||p.kind==='practical-followup-finalization'){
    const linked=p.batchId?store.get(p.batchId):p.runId?store.get(p.runId):null;
