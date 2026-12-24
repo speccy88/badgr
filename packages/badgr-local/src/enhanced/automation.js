@@ -238,6 +238,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
   const useLocalOnly=lowDiskDiscovery&&!settings.localOnly;
   const data=await discover({huggingFace:!settings.localOnly&&!useLocalOnly,query:settings.query,sort:'auto',pipelineTag:'text-generation',formats:['gguf'],maxPages:settings.discoveryPages,pageSize:plan.budget.pageSize,maxRepos:settings.discoveryRepos,
     searchLanes:plan.selected,maxRetries:1,enrichBaseConfig:true,enrichGgufHeaders:true,maxHeaderProbes:2,qualityAwareHeaders:settings.mode==='automatic'&&settings.benchmarkMode==='agent'&&!manualModelId,
+    ...(settings.mode==='automatic'&&!manualModelId&&!settings.localOnly&&!useLocalOnly?{rotateHeaders:{previous:row?.payload.headerRotation??null,previousVariants:row?.payload.discoveryQuery===settings.query?row.payload.variants??[]:[],now:now(),excludeShas:[...new Set([...Object.values(state.attempts).filter(a=>a.status==='completed'&&(a.workloadScope===scope||a.scope===scope)).map(a=>a.sha256),...Object.entries(state.owned).filter(([,e])=>e.deletedAt&&e.ownerWeightReleaseCompletedId).map(([sha])=>sha)])]}}:{}),
     // Bound all range reads to at most 128 MiB across repo detail requests. Larger tokenizer
     // tables may still be incomplete; don't relax complete metadata/launch guards.
     maxHeaderBytes:Math.min(8*2**20,Math.floor(128*2**20/(2*settings.discoveryRepos))),headerTargetBytes,headerCeilingBytes,localRoots:await rootsFor(settings,home),maxFiles:2000,signal});
@@ -300,6 +301,7 @@ async function preview({home,store,refresh,signal,persist=true,deps={},settings=
    }else acquired.prefixHeader={status:prefixHeader.status,reason:prefixHeader.reason,bytesRead:prefixHeader.bytesRead??null,publisherShaVerified:false,provisional:true};
   }
   const view=candidateView(admissionVariant,h,runtime,settings,scope,state,settings.ssdMode==='ngram-dynamic'?Math.floor(settings.maxSsdGiB*GIB):ssdCache?.size??0,ssdBlocker,research,acquired,adaptiveRisk);
+  if(v.headerProbe?.status==='conflict'||v.metadataCarry===true&&v.headerProbe?.status!=='complete'){view.eligible=false;view.reason='Exact immutable publisher/GGUF metadata not admitted: '+(v.headerProbe?.reason??'pending-header-proof');}
   if(own?.cacheEviction?.phase==='intent'||own?.cacheEviction?.phase==='uncertain'){view.eligible=false;view.reason='Owned cache eviction intent requires identity reconciliation; no reacquisition';}
   if(own?.deletedAt&&own.cacheEviction?.phase==='completed'){
    const e=own.cacheEviction;

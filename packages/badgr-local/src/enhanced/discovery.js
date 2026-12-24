@@ -1,4 +1,5 @@
 import {nominalQuantizationBits} from './quality-hints.js';
+import {enrichRotatingHeaders,pinnedHeaderDescriptor} from './header-rotation.js';
 /** Metadata-only discovery. No model weights are downloaded or executable code imported.
  * HF Hub API and local cache support; custom providers supply normalized rows.
  */
@@ -89,22 +90,42 @@ function shapeFromHub(data,config){
 }
 export async function fetchRemoteGgufHeader(repo,revision,file,opts={}){
  if(!SAFE_SHA.test(revision)||!validFile(file)||!/\.gguf$/i.test(file))throw new Error('GGUF metadata probe requires immutable revision and safe file path');
- const limit=boundedInt(opts.maxHeaderBytes,1024*1024,8*1024*1024);
+ const expected=opts.expectedBytes;
+ const strict=expected!==undefined;
+ const limit=boundedInt(opts.maxHeaderBytes,1024*1024,(strict?64:8)*1024*1024);
+ if(strict&&(!Number.isSafeInteger(expected)||expected<=limit||limit<24))throw Error('Strict metadata prefix must be smaller than exact artifact');
+ const stop=AbortSignal.any([AbortSignal.timeout(20000),...(opts.signal?[opts.signal]:[])]);
  let url=HUB+'/'+encodedRepo(repo)+'/resolve/'+revision+'/'+file.split('/').map(encodeURIComponent).join('/');
  const fetchImpl=opts.fetchImpl??fetch;
  for(let i=0;i<5;i++){
   const parsed=new URL(url);
-  if(parsed.protocol!=='https:'||parsed.username||parsed.password||!(parsed.hostname==='huggingface.co'||parsed.hostname.endsWith('.huggingface.co')||parsed.hostname.endsWith('.hf.co')||parsed.hostname.endsWith('.xethub.hf.co')))throw new Error('untrusted artifact redirect');
-  const r=await fetchImpl(url,{headers:{Range:'bytes=0-'+(limit-1)},redirect:'manual',signal:AbortSignal.any([AbortSignal.timeout(20000),...(opts.signal?[opts.signal]:[])])});
+  if(parsed.protocol!=='https:'||parsed.username||parsed.password||parsed.port||!(parsed.hostname==='huggingface.co'||parsed.hostname.endsWith('.huggingface.co')||parsed.hostname.endsWith('.hf.co')||parsed.hostname.endsWith('.xethub.hf.co')))throw new Error('untrusted artifact redirect');
+  const r=await fetchImpl(url,{headers:{Range:'bytes=0-'+(limit-1),...(strict?{'Accept-Encoding':'identity'}:{})},redirect:'manual',signal:stop});
   if(r.status>=300&&r.status<400){const to=r.headers.get('location');await r.body?.cancel().catch(()=>{});if(!to)throw new Error('missing artifact location');url=new URL(to,url).href;continue;}
   const range=/^bytes 0-(\d+)\/(\d+|\*)$/.exec(r.headers.get('content-range')??'');
-  if(r.status!==206||!range||Number(range[1])+1>limit){await r.body?.cancel().catch(()=>{});throw new Error('server did not honor bounded Range request');}
+  if(r.status!==206||!range||Number(range[1])+1>limit||strict&&(Number(range[2])!==expected||Number(range[1])+1!==limit||!['','identity'].includes((r.headers.get('content-encoding')??'').toLowerCase()))){await r.body?.cancel().catch(()=>{});throw new Error('server did not honor bounded Range request');}
   const reader=r.body?.getReader();if(!reader)throw new Error('stream unavailable');let n=0,buf=[];
   try{while(true){const {done,value}=await reader.read();if(done)break;n+=value.byteLength;if(n>limit)throw new Error('GGUF header response exceeds bound');buf.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});}
   if(n!==Number(range[1])+1)throw new Error('truncated GGUF range');
-  return parseGgufBuffer(Buffer.concat(buf));
+  stop.throwIfAborted();return parseGgufBuffer(Buffer.concat(buf));
  }
  throw new Error('too many artifact redirects');
+}
+/** Metadata-only exact publisher check; never a checksum of full weights. A
+ * single absolute deadline covers immutable publisher metadata and redirects. */
+export async function fetchPinnedGgufHeader(v,{fetchImpl=fetch,signal,timeoutMs=20000,maxHeaderBytes=8*2**20}={}){
+ const d=pinnedHeaderDescriptor(v);
+ if(!d||!Number.isSafeInteger(maxHeaderBytes)||maxHeaderBytes<24||maxHeaderBytes>64*2**20||maxHeaderBytes>=d.bytes)throw Error('Exact public GGUF metadata prefix required');
+ if(!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>20000)throw Error('Invalid metadata timeout');
+ const expires=performance.now()+timeoutMs;
+ const deadline=AbortSignal.any([AbortSignal.timeout(timeoutMs),...(signal?[signal]:[])]);
+ const opts={fetchImpl,signal:deadline,maxRetries:0,maxBytes:8*2**20,maxHeaderBytes,expectedBytes:d.bytes};
+ deadline.throwIfAborted();
+ const info=(await getJSON(HUB+'/api/models/'+encodedRepo(d.repo)+'/revision/'+d.revision+'?blobs=true',opts)).data;
+ const rows=Array.isArray(info?.siblings)?info.siblings.filter(x=>(x.path??x.rfilename)===d.filename):[];
+ const f=rows.length===1?normalizeFile(rows[0]):null;
+ if(info?.sha!==d.revision||info?.id!==d.repo||info?.private!==false||info?.gated!==false||!f||typeof f.sha256!=='string'||f.sha256.toLowerCase()!==d.sha256||f.sizeBytes!==d.bytes||rows[0].lfs?.size!==undefined&&rows[0].lfs.size!==d.bytes)throw Error('Immutable publisher metadata differs from catalog');
+ deadline.throwIfAborted();const header=await fetchRemoteGgufHeader(d.repo,d.revision,d.filename,opts);deadline.throwIfAborted();if(performance.now()>expires)throw new Error('Metadata deadline exceeded',{cause:{name:'TimeoutError'}});return header;
 }
 /** Preserve the existing near-capacity slot and total probe budget. When
  * there is room for a second probe, an agent-quality discovery can review
@@ -338,12 +359,14 @@ export async function discoverModels(options={}){
  let cache=options.metadataCache??new Map();
  if(options.metadataCachePath){try{const st=await fs.stat(options.metadataCachePath);if(st.size<=16*1024*1024){const a=JSON.parse(await fs.readFile(options.metadataCachePath,'utf8'));if(Array.isArray(a))cache=new Map(a.filter(([k,v])=>typeof k==='string'&&k.startsWith(HUB)&&Number.isFinite(v?.at)).slice(-128));}}catch{}}
  options={...options,metadataCache:cache};
- const variants=[],errors=[],sources=[];
- if(options.huggingFace!==false){const h=await discoverHuggingFace(options);variants.push(...h.variants);errors.push(...h.errors);sources.push({source:'huggingface',pagination:h.pagination,incomplete:h.incomplete,repositories:h.discoveredRepositories});}
+ const variants=[],errors=[],sources=[];let headerRotation=null;
+ if(options.huggingFace!==false){const h=await discoverHuggingFace(options.rotateHeaders?{...options,enrichGgufHeaders:false}:options);
+ if(options.rotateHeaders){headerRotation=await enrichRotatingHeaders(h.variants,{...options.rotateHeaders,headerTargetBytes:options.headerTargetBytes,headerCeilingBytes:options.headerCeilingBytes,signal:options.signal,probe:(v,maxHeaderBytes)=>fetchPinnedGgufHeader(v,{fetchImpl:options.fetchImpl,signal:options.signal,maxHeaderBytes})});variants.push(...headerRotation.variants);}else variants.push(...h.variants);
+ errors.push(...h.errors);sources.push({source:'huggingface',pagination:h.pagination,incomplete:h.incomplete,repositories:h.discoveredRepositories});}
  if(options.localRoots?.length||options.mlxRoots?.length){const l=await discoverLocalModels([...new Set([...(options.localRoots??[]),...(options.mlxRoots??[])])],options);variants.push(...l.variants);errors.push(...l.errors);sources.push({source:'local',incomplete:l.incomplete});}
  if(options.ollamaRoots?.length){const l=await discoverOllamaManifests(options.ollamaRoots,options);variants.push(...l.variants);errors.push(...l.errors);sources.push({source:'ollama-manifest',incomplete:l.incomplete});}
  if(options.ollama){try{variants.push(...await discoverOllama(options));sources.push({source:'ollama',incomplete:false});}catch(e){errors.push({source:'ollama',error:e.message});}}
  for(const [name,p] of Object.entries(options.providers??{})){try{const rows=await p(options);if(!Array.isArray(rows))throw new Error('invalid provider response');variants.push(...rows.map(v=>({...v,source:name})));sources.push({source:name,incomplete:false});}catch(e){errors.push({source:name,error:e.message});}}
  if(options.metadataCachePath){try{const tmp=options.metadataCachePath+'.tmp-'+process.pid;await fs.mkdir(path.dirname(options.metadataCachePath),{recursive:true});const value=JSON.stringify([...cache]);if(Buffer.byteLength(value)<=16*1024*1024){await fs.writeFile(tmp,value,{mode:0o600});await fs.rename(tmp,options.metadataCachePath);}}catch(e){errors.push({source:'metadata-cache',error:e.code??'cache write failed'});}}
- return {schemaVersion:1,createdAt:new Date().toISOString(),variants,groups:groupVariants(variants),sources,errors,incomplete:errors.length>0||sources.some(s=>s.incomplete)};
+ return {schemaVersion:1,createdAt:new Date().toISOString(),variants,groups:groupVariants(variants),sources,errors,...(headerRotation?{headerRotation:headerRotation.receipt}:{}),incomplete:errors.length>0||sources.some(s=>s.incomplete)};
 }
