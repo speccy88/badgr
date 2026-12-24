@@ -58,10 +58,12 @@ done <<'PINS'
 79015464 9961b3484b6b71314063709a4f9529654f96782ad39e72bf1e00f070db8210d3 cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-12.8.93-archive.tar.xz
 1354240 8d566b5fe745c46842dc16945cf36686227536decd2302c372be86da37faca68 cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-12.8.90-archive.tar.xz
 928524 0740e9e01e4f15e17c5ab8d68bba4f8ec0eb6b84edccba4ac45112d2d2174e4b cuda_cccl/linux-x86_64/cuda_cccl-linux-x86_64-12.8.90-archive.tar.xz
+124456 d68109dcbf59691909c05b01213e5c3d19b4b27f7e7c18e42c6adc0a7f4f6f31 cuda_nvml_dev/linux-x86_64/cuda_nvml_dev-linux-x86_64-12.8.90-archive.tar.xz
 938651324 21718957c2cf000bacd69d36c95708a2319199e39e056f8b4f0f68e3b9f323bb libcublas/linux-x86_64/libcublas-linux-x86_64-12.8.4.1-archive.tar.xz
 PINS
 test -x "$toolkit/bin/nvcc"
 test -f "$toolkit/include/cuda_runtime.h"
+test -f "$toolkit/include/nvml.h"
 test -f "$toolkit/include/cublas_v2.h"
 test -f "$toolkit/lib/libcublas.so"
 test -f "$toolkit/lib/libcublasLt.so"
@@ -93,6 +95,7 @@ cmake -S "$src" -B "$build" -G Ninja \
   -DGGML_CUDA=ON -DGGML_CUDA_NCCL=OFF -DGGML_CUDA_FA_ALL_QUANTS=OFF \
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=ON \
   -DLLAMA_BUILD_SERVER=ON -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_UI=OFF \
+  -DLLAMA_USE_PREBUILT_UI=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
   -DLLAMA_OPENSSL=OFF
 # Validate actual compiler arguments before compiling; do not trust just CMake flags.
 python3 - "$build/compile_commands.json" <<'PY'
