@@ -35,6 +35,7 @@ const HELP=`Usage: badgr enhance <command> [options]
   plan --config FILE --dry-run  Build a bounded new-model review queue; no downloads
   schedule --dry-run            Print instructions only; never install a recurring task
   scheduled-run --config FILE [--dry-run]  Explicit guarded installed-GGUF workflow
+  vision-export --config FILE   Print separate finalized public vision observation (finalizationId)
   sync-serve --config FILE      Start authenticated result-only coordinator
   sync-push --config FILE       Push summary records to private coordinator
   framework-probe --config FILE Inspect optional agent framework
@@ -96,7 +97,7 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','tune','agent','plan','scheduled-run','sync-serve','sync-push','framework-probe','calibrate']);
+const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','tune','agent','plan','scheduled-run','vision-export','sync-serve','sync-push','framework-probe','calibrate']);
 const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
@@ -267,6 +268,12 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     const {runScheduledWorkflow}=await import('./scheduled-workflow.js');
     const r=await runScheduledWorkflow({config:c,home:dir,store,signal:abort.signal,dryRun:o['dry-run']===true});print(r);
     if(r.guardStops?.length||r.results?.some(row=>row.status!=='completed')||r.stopped)return abort.signal.aborted?130:1;break;
+  }
+  case 'vision-export':{
+    if(typeof c.finalizationId!=='string'||Object.keys(c).some(k=>k!=='finalizationId'))throw Error('Expected one exact vision finalizationId');
+    const {publicVisionObservation}=await import('./vision-public.js');const f=store.get(c.finalizationId);
+    if(f?.kind!=='plan'||f.payload?.kind!=='vision-finalization')throw Error('Verified vision finalization record unavailable');
+    print(publicVisionObservation({finalization:f,scoreRow:store.get(f.payload.scorecardId),lifecycle:store.get(f.payload.lifecycleId)}));break;
   }
   case 'sync-serve':{
     const {createResultCoordinator}=await import('./worker-sync.js');

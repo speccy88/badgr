@@ -4,6 +4,9 @@ import {childEnvironment} from './child-environment.js';
 import {parseLlamaDevices,parseLlamaVersion} from './hardware.js';
 import {validateEngineProfile,installedEngineCapabilities,strictCudaDeviceArgs,strictCudaResidency} from './engine-profile.js';
 import {prepareSsdOptimization} from './ssd-optimization.js';
+import {normalizeVisionProjector,visionLaunchArgs,visionProjectorResidency,visionModelCapability,visionDecoderPin,isVisionEncodeTrace} from './vision-runtime.js';
+import {buildVisionRequest,assertVisionRequest} from './vision-protocol.js';
+import {verifiedLfm3Capability,detectLfm3Capability} from './lfm3-capability.js';
 /**
  * Badgr enhanced local inference runtime interface.
  * Standalone adapters never download weights, execute repository code, or
@@ -190,12 +193,13 @@ export class OpenAIBackend {
       if(parameters.thinking!==undefined){if(typeof parameters.thinking!=='boolean')fail('invalid_config','thinking must be boolean.');body.chat_template_kwargs={enable_thinking:parameters.thinking};}
     }
     if (this.includeUsage) body.stream_options = {include_usage:true};
-    let content='', reasoning='', finishReason=null, usage=usageOf(), first=null, promptMs=null, decodeMs=null, timingSource=null,promptEvalTokens=null,outputEvalTokens=null;
+    let content='', reasoning='', finishReason=null, usage=usageOf(), first=null, promptMs=null, decodeMs=null, timingSource=null,promptEvalTokens=null,outputEvalTokens=null,responseModel=null;
     const tools = new Map();
     const start = performance.now();
     const response = await request(this.fetch,this.v1+'/chat/completions',{method:'POST',headers:this.authHeaders,body,timeoutMs:req.timeoutMs,signal:req.signal});
     for await (const data of streamObjects(response,'sse')) {
       if (data.error) fail('inference_error','The runtime reported an error during generation.');
+      if(this.visionProjector&&typeof data.model==='string'){if(responseModel!==null&&responseModel!==data.model)fail('protocol_error','Vision response model changed');responseModel=data.model;}
       const choice = data.choices?.[0];
       const delta = choice?.delta ?? {};
       const r = delta.reasoning_content ?? delta.reasoning ?? '';
@@ -217,7 +221,7 @@ export class OpenAIBackend {
     const elapsed = performance.now()-start;
     usage.promptTokens ??= promptEvalTokens; usage.outputTokens ??= outputEvalTokens;
     const metric = metricsOf({elapsed,first,usage,promptMs,decodeMs,timingsSource:timingSource,promptEvalTokens,outputEvalTokens});
-    return {text:content,reasoning,toolCalls:[...tools.values()],usage,metrics:metric,finishReason,residency:this.owner?.residency ?? 'unknown'};
+    return {text:content,reasoning,toolCalls:[...tools.values()],usage,metrics:metric,finishReason,residency:this.owner?.residency ?? 'unknown',...(this.visionProjector?{responseModel}:{})};
   }
   async stats() { return {residency:this.owner?.residency ?? 'unknown',pid:this.owner?.child?.pid ?? null}; }
 }
@@ -394,6 +398,8 @@ export class ManagedServerBackend extends OpenAIBackend {
     this.engineVersion=undefined;this.optimizationStage=null;this.lastOptimization=null;
     this.dory2ArtifactReceipt=options.dory2ArtifactReceipt;this.dory2Capability=null;this.dory2Config=null;this.dory2Logs='';this.dory2Overflow=false;this.dory2Ready=false;
     this.onChildSpawn=typeof options.onChildSpawn==='function'?options.onChildSpawn:null;
+    this.visionProjector=null;this.visionProof=null;this.visionCapability=null;this.visionEncodeCount=0;this.visionLogTail='';this.visionRejected=false;
+    if(options.visionProjector!==undefined){try{this.visionProjector=normalizeVisionProjector(options.visionProjector);visionDecoderPin(options.visionCandidate);if(!this.strictGpu||!this.onChildSpawn||this.optimization.mode!=='none'||!verifiedLfm3Capability(options.visionCapability)||options.visionCandidate.modelPath!==this.modelPath)throw Error('Vision requires exact guarded owned CUDA launch');this.visionCapability=options.visionCapability;}catch(e){fail('invalid_config',e.message);}}
   }
   async probe() {
     this.help??=await inspectExecutable(this.binary,{execImpl:this.execImpl});
@@ -434,6 +440,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     }
     const typedDory=Object.hasOwn(config,'doryLoops')||Object.hasOwn(config,'doryKvMode');
     this.dory2Capability=null;this.dory2Config=null;this.dory2Logs='';this.dory2Overflow=false;this.dory2Ready=false;
+    if(typedDory&&this.visionProjector)fail('invalid_config','Dory2 and native vision are separate exclusive launch modes');
     if(typedDory){
       if(!this.strictGpu||this.acceleration!=='cuda'||this.optimization.mode!=='none'||!exactDory2InitialConfig(config)||!await revalidateDory2ArtifactReceipt(this.dory2ArtifactReceipt,this.modelPath))fail('unsupported_runtime','Dory2 requires exact scheduled full-SHA artifact receipt, strict CUDA and approved configuration');
       const execText=async(file,args)=>{const r=await this.execImpl(file,args,{timeout:5000,maxBuffer:256000,env:childEnvironment()});return String(r.stdout??'')+'\n'+String(r.stderr??'');};
@@ -441,11 +448,15 @@ export class ManagedServerBackend extends OpenAIBackend {
       if(!verifiedDory2Capability(this.dory2Capability))fail('unsupported_runtime','Fresh exact Dory2 native engine/dependency proof unavailable');
       this.dory2Config={doryLoops:config.doryLoops,doryKvMode:config.doryKvMode};
     }
+    let visionArgs=[];
+    if(this.visionProjector){
+      try{visionArgs=visionLaunchArgs(this.help,strictArgs,this.visionProjector,config);const proof=await detectLfm3Capability({binary:this.binary,version:this.engineVersion,platform:process.platform,architecture:process.arch,cuda:true,exec:async(file,args)=>{const r=await this.execImpl(file,args,{timeout:8000,maxBuffer:256000,env:childEnvironment()});return String(r.stdout??'');}});if(!verifiedLfm3Capability(proof))throw Error('Official native vision runtime re-verification failed');}catch(e){fail('unsupported_runtime',e.message);}
+    }
     const knobs=buildLaunchArgs(this.kind,this.help,config,{dory2Capability:this.dory2Capability});
     await this.unload();
     const port=await freePort();
     this.baseURL='http://127.0.0.1:'+port;
-    this.logs='';this.residency='unknown';
+    this.logs='';this.residency='unknown';this.visionProof=null;this.visionEncodeCount=0;this.visionLogTail='';this.visionRejected=false;
     let args;
     if(this.kind==='mlx'){
       for(const f of ['--model','--host','--port']) if(!hasFlag(this.help,f))fail('unsupported_runtime','MLX executable does not expose '+f);
@@ -467,7 +478,7 @@ export class ManagedServerBackend extends OpenAIBackend {
       if(this.acceleration==='cpu')args.push('--device','none','--no-kv-offload','--no-op-offload');
       if(this.strictGpu)args.push(...strictArgs);
       if(hasFlag(this.help,'--offline'))args.push('--offline');
-      args.push(...knobs);this.authHeaders={authorization:'Bearer '+key};
+      args.push(...knobs,...visionArgs);this.authHeaders={authorization:'Bearer '+key};
     }
     this.lastOptimization=null;
     if(this.optimization.mode!=='none'){
@@ -478,7 +489,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     const launch=this.optimizationStage?.wrap(binary,args)??{binary,args};
     // Managed launch configuration cannot be silently overridden by inherited runtime argument variables.
     const environment=childEnvironment();
-    for(const key of Object.keys(environment))if(/^LLAMA_ARG_/i.test(key)||key==='GGML_CUDA_ENABLE_UNIFIED_MEMORY')delete environment[key];
+    for(const key of Object.keys(environment))if(/^LLAMA_ARG_/i.test(key)||/^(GGML_CUDA_ENABLE_UNIFIED_MEMORY|MTMD_BACKEND_DEVICE)$/i.test(key))delete environment[key];
     if(this.kind==='mlx'){environment.HF_HUB_OFFLINE='1';environment.TRANSFORMERS_OFFLINE='1';}
     if(this.dory2Config&&(!await revalidateDory2ArtifactReceipt(this.dory2ArtifactReceipt,this.modelPath)||signal?.aborted))fail('unsupported_runtime','Dory2 exact artifact identity changed or launch cancelled');
     try{this.child=this.spawnImpl(launch.binary,launch.args,{stdio:['ignore','pipe','pipe'],windowsHide:true,env:environment,...(this.optimizationStage?{cwd:this.optimizationStage.cwd}:{})});}
@@ -487,7 +498,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     this.exitHook=()=>{try{child.kill('SIGKILL');}catch{}};process.once('exit',this.exitHook);
     let spawnError=false;
     child.once('error',()=>{spawnError=true;});
-    const append=c=>{if(this.dory2Config){const part=String(c);if(this.dory2Logs.length+part.length>2*1024*1024)this.dory2Overflow=true;else if(!this.dory2Overflow)this.dory2Logs+=part;}this.logs=(this.logs+String(c)).slice(-256000);const reported=parseResidency(this.logs);if(reported!=='unknown'||!this.strictGpu)this.residency=reported;if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected')this.residency='unsafe-host-fallback';if(this.acceleration==='cpu'&&this.residency==='cpu-weights-reported')this.residency='cpu-configured-weights-reported';};
+    const append=c=>{if(this.dory2Config){const part=String(c);if(this.dory2Logs.length+part.length>2*1024*1024)this.dory2Overflow=true;else if(!this.dory2Overflow)this.dory2Logs+=part;}if(this.visionProjector){const lines=(this.visionLogTail+String(c)).split(/\r?\n/);this.visionLogTail=lines.pop().slice(-4096);for(const line of lines)if(isVisionEncodeTrace(line))this.visionEncodeCount++;}this.logs=(this.logs+String(c)).slice(-256000);const reported=parseResidency(this.logs);if(reported!=='unknown'||!this.strictGpu)this.residency=reported;if(this.strictGpu&&(strictCudaResidency(this.logs).state==='rejected'||this.visionProjector&&visionProjectorResidency(this.logs).state==='rejected')){if(this.visionProjector)this.visionRejected=true;this.residency='unsafe-host-fallback';}if(this.visionRejected)this.residency='unsafe-host-fallback';if(this.acceleration==='cpu'&&this.residency==='cpu-weights-reported')this.residency='cpu-configured-weights-reported';};
     child.stdout?.on('data',append); child.stderr?.on('data',append);
     try{
       this.onChildSpawn?.(child);
@@ -499,6 +510,7 @@ export class ManagedServerBackend extends OpenAIBackend {
         if(spawnError||child.exitCode!==null||child.signalCode!==null)fail('launch_failed','Managed runtime exited before readiness.');
         if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected')fail('unsafe_residency',strictCudaResidency(this.logs).reason);
         if(this.dory2Config&&(this.dory2Overflow||dory2NativeLoadEvidence(this.dory2Logs,this.dory2Config).state==='rejected'))fail('unsafe_residency','Dory2 recurrent CUDA residency rejected or bounded log evidence exhausted');
+        if(this.visionProjector&&(this.visionRejected||visionProjectorResidency(this.logs).state==='rejected'))fail('unsafe_residency','Projector or decoder fallback observed');
         try{
           const list=await OpenAIBackend.prototype.probe.call(this);
           if((list.models.length||this.kind==='mlx') && !spawnError && child.exitCode===null){
@@ -512,8 +524,15 @@ export class ManagedServerBackend extends OpenAIBackend {
             if(this.strictGpu){const proof=strictCudaResidency(this.logs);if(proof.state==='rejected')fail('unsafe_residency',proof.reason);if(proof.state!=='verified'){await sleep(250);continue;}this.residency='gpu-reported-full';}
             let dory2NativeEvidence=null;
             if(this.dory2Config){const evidence=dory2NativeLoadEvidence(this.dory2Logs,this.dory2Config);if(this.dory2Overflow||evidence.state==='rejected')fail('unsafe_residency','Dory2 recurrent CUDA residency rejected');if(evidence.state!=='verified'){await sleep(250);continue;}this.dory2Ready=true;dory2NativeEvidence={...evidence,capability:this.dory2Capability};}
+            if(this.visionProjector){
+              const projector=visionProjectorResidency(this.logs);if(projector.state==='rejected')fail('unsafe_residency',projector.reason);if(projector.state!=='verified'){await sleep(250);continue;}
+              if(this.model!==this.requestedModel)fail('unsafe_residency','Managed vision alias did not match exactly');
+              const roster=await jsonRequest(this.fetch,this.v1+'/models',{headers:this.authHeaders,timeoutMs:5000});
+              let modalities;try{modalities=visionModelCapability(roster.data?.find(x=>x.id===this.requestedModel),this.requestedModel);}catch(e){fail('unsafe_residency',e.message);}
+              this.visionProof={decoderEvidence:strictCudaResidency(this.logs),projectorEvidence:projector,modalities,alias:this.model};
+            }
             this.owner=this;
-            return {...(dory2NativeEvidence?{dory2NativeEvidence}:{}),engine:{...this.engine,version:this.engineVersion},strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??null,managed:true,loadMs:performance.now()-start,residency:this.residency,model:this.model,config:{...config},command:{binary:this.binary,args:args.map((v,i)=>args[i-1]==='--api-key'?'<runtime-generated-key>':v)}};
+            return {...(dory2NativeEvidence?{dory2NativeEvidence}:{}),engine:{...this.engine,version:this.engineVersion},strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??null,managed:true,loadMs:performance.now()-start,residency:this.residency,model:this.model,config:{...config},...(this.visionProof?{visionProof:this.visionProof}:{}),command:{binary:this.binary,args:args.map((v,i)=>args[i-1]==='--api-key'?'<runtime-generated-key>':v)}};
           }
         }catch(e){if(['launch_failed','unsafe_residency','resource_limit'].includes(e.code))throw e;}
         await sleep(250);
@@ -523,8 +542,18 @@ export class ManagedServerBackend extends OpenAIBackend {
   }
   async unload(){const c=this.child;await stopChild(c);this.child=null;this.owner=null;if(this.exitHook){process.removeListener('exit',this.exitHook);this.exitHook=null;}if(this.optimizationStage){this.lastOptimization=await this.optimizationStage.close();if(c?.signalCode==='SIGXFSZ'||(c?.exitCode!==null&&c?.exitCode!==undefined&&c.exitCode!==0))this.lastOptimization={...this.lastOptimization,valid:false,reason:'Owned optimization process exited abnormally; cache save not confirmed'};this.optimizationStage=null;}return {ok:this.lastOptimization?.valid!==false,optimization:this.lastOptimization};}
   dory2Evidence(){if(!this.dory2Config)return null;if(this.dory2Overflow)return {state:'rejected',reason:'Dory2 bounded native log evidence exhausted'};const evidence=dory2NativeLoadEvidence(this.dory2Logs,this.dory2Config);return this.dory2Ready&&evidence.state!=='verified'?{state:'rejected',reason:'Dory2 effective loop/cache or CUDA recurrent residency proof lost'}:evidence;}
-  async stats(){const dory=this.dory2Evidence();return {residency:this.residency,pid:this.child?.pid??null,loaded:!!this.child,strictGpu:this.strictGpu,strictCudaEvidence:this.strictGpu?(dory??strictCudaResidency(this.logs)):null,...(dory?{dory2NativeEvidence:dory}:{}),engine:{...this.engine,version:this.engineVersion},optimization:this.optimizationStage?.info()??this.lastOptimization,source:'llama.cpp startup logs when available'};}
-  async generate(req){if(!this.child||this.child.exitCode!==null)fail('not_loaded','Managed runtime must be loaded first.');if(this.optimizationStage?.alarm())fail('resource_limit',this.optimizationStage.alarm());if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected'||this.dory2Config&&this.dory2Evidence()?.state!=='verified'){await this.unload();fail('unsafe_residency','Host residency or fallback reported during strict CUDA generation');}return super.generate(req);}
+  async stats(){const dory=this.dory2Evidence();return {residency:this.residency,pid:this.child?.pid??null,loaded:!!this.child,strictGpu:this.strictGpu,strictCudaEvidence:this.strictGpu?(dory??(this.visionRejected?{state:'rejected',reason:'Latched decoder/projector fallback evidence'}:this.visionProjector&&visionProjectorResidency(this.logs).state==='rejected'?visionProjectorResidency(this.logs):this.visionProof&&strictCudaResidency(this.logs).state==='unknown'?this.visionProof.decoderEvidence:strictCudaResidency(this.logs))):null,...(dory?{dory2NativeEvidence:dory}:{}),...(this.visionProof?{visionProof:this.visionProof}:{}),engine:{...this.engine,version:this.engineVersion},optimization:this.optimizationStage?.info()??this.lastOptimization,source:'llama.cpp startup logs when available'};}
+  async generateVision(caseId,{timeoutMs,signal}={}){
+    if(!this.child||this.child.exitCode!==null||!this.visionProjector||!this.visionProof)fail('not_loaded','Owned verified vision runtime required');
+    if(this.visionRejected||visionProjectorResidency(this.logs).state==='rejected'||strictCudaResidency(this.logs).state==='rejected'){await this.unload();fail('unsafe_residency','Projector or decoder fallback reported');}
+    const request=buildVisionRequest(caseId);assertVisionRequest(caseId,request);
+    const before=this.visionEncodeCount;const r=await super.generate({...request,timeoutMs,signal});await sleep(50);
+    if(this.visionRejected||visionProjectorResidency(this.logs).state==='rejected'||strictCudaResidency(this.logs).state==='rejected'){await this.unload();fail('unsafe_residency','Projector or decoder fallback reported during image inference');}
+    if(r.responseModel!==this.visionProof.alias)fail('protocol_error','Vision response model identity unavailable or changed');
+    if(this.visionEncodeCount<=before)fail('protocol_error','Native image encode trace was not observed for this fixture');
+    return {...r,actualInference:true,mediaEncodingVerified:true,mediaEncodeBatches:this.visionEncodeCount-before};
+  }
+  async generate(req){if(this.visionProjector)fail('invalid_config','Vision runtime only accepts exact image fixtures through generateVision');if(!this.child||this.child.exitCode!==null)fail('not_loaded','Managed runtime must be loaded first.');if(this.optimizationStage?.alarm())fail('resource_limit',this.optimizationStage.alarm());if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected'||this.dory2Config&&this.dory2Evidence()?.state!=='verified'){await this.unload();fail('unsafe_residency','Host residency or fallback reported during strict CUDA generation');}return super.generate(req);}
 }
 
 /** Wrap upstream Badgr LlamaCppRuntime without changing its existing workflow. */
