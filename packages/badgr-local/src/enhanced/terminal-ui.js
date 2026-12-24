@@ -508,6 +508,8 @@ export const automationPreferenceFields=Object.freeze([
  {key:'domainCases',label:'Domain case cap (9/18/27)',type:'int',min:9,max:27},
  {key:'domainMinutes',label:'Domain stage max minutes',type:'int',min:1,max:60},
  {key:'domainResume',label:'Exact domain coverage resume',type:'bool'},
+ {key:'domainBackfill',label:'Missing historical domains (retained)',type:'bool'},
+ {key:'domainBackfillReacquire',label:'Missing historical domains (reacquire, Linux)',type:'bool',help:'Default off. Requires domain backfill and public downloads, preserves current capacity/cache/retention guards.'},
  {key:'promotionMode',label:'Held-out promotion',type:'enum',choices:['off','heldout'],help:'Strong quick agent results may run distinct held-out cases; never mix workloads.'},
  {key:'promotionProtocol',label:'Held-out benchmark protocol',type:'enum',choices:['badgr.synthetic.v1','practical-heldout-v2'],help:'Practical v2 requires 6 or 12 cases; set case cap first. Separate workload identity.'},
  {key:'practicalFollowup',label:'Retained-only practical follow-up',type:'bool',help:'Future exactly proven retained v1 baselines only; no redownload or historical retest.'},

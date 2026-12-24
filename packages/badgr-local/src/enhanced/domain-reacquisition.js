@@ -2,17 +2,19 @@
 // Source-only admission planner for a future opt-in domain reacquisition lane.
 // No network acquisition, scheduler invocation, cache mutation or publication.
 import fs from 'node:fs/promises';
+import {constants} from 'node:fs';
+import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {stableHash} from './store.js';
 import {guardedDomainBaseline} from './domain-backfill.js';
 import {hardwareProfile} from './coverage-resume.js';
-import {validSourceProof} from './coverage-finalization.js';
+import {validSourceProof,verifyFinalizationChain} from './coverage-finalization.js';
 import {downloadHfGguf} from './hf-download.js';
 import {acquisitionCheck} from './acquisition-policy.js';
-import {canonicalPathEqual} from './file-identity.js';
+import {canonicalPathEqual,exactStat,sameFullMetadata,metadataIdentity} from './file-identity.js';
 const HEX=/^[a-f0-9]{64}$/,REV=/^[a-f0-9]{40}$/,GIB=2**30,MIB=2**20;
 const eq=(a,b)=>stableHash(a??null)===stableHash(b??null);
-const noDomainHistory=(rows,sha,protocol)=>!rows.some(r=>r.payload?.artifactId==='sha256:'+sha&&(r.payload.level===protocol||r.payload.fixtureProtocol===protocol||r.payload.manifest?.fixtureProtocol===protocol||r.payload.domainBackfill?.fixtureProtocol===protocol));
+const noDomainHistory=(rows,sha,protocol)=>!rows.some(r=>r.payload?.artifactId==='sha256:'+sha&&(r.payload.level===protocol||r.payload.fixtureProtocol===protocol||r.payload.manifest?.fixtureProtocol===protocol||r.payload.domainBackfill?.fixtureProtocol===protocol||r.payload.kind==='domain-reacquisition-intent-v1'&&r.payload.fixtureProtocol===protocol));
 const noop=reason=>({status:'deferred',reason,measured:false,runtimeStarted:false,plan:null});
 function descriptor(v){
  const f=v?.files?.[0];
@@ -55,14 +57,14 @@ export async function planDomainReacquisition({settings:p,state,store,candidates
  for(const [key,a] of attempts)try{
   if(a.status!=='completed'||a.workloadScope!==scope||!HEX.test(a.sha256??'')||a.configuration?.studyKind||!Array.isArray(a.archiveIds)||a.archiveIds.length>100||!noDomainHistory(rows,a.sha256,protocol))continue;
   const sha=a.sha256,own=state.owned?.[sha];
-  if(!own?.deletedAt||own.sha256!==sha||!Number.isFinite(Date.parse(own.deletedAt))||['intent','uncertain'].includes(own.cacheEviction?.phase)||attempts.some(([_,other])=>other.sha256===sha&&['running','acquiring','failed'].includes(other.status))||Object.values(ledger).some(r=>r.artifactSha===sha&&r.fixtureProtocol===protocol)||Object.values(state.coverageReuse??{}).some(r=>r.artifactSha===sha&&r.backfillProtocol===protocol))continue;
-  if(own.cacheEviction){const e=store.get(own.cacheEviction.completedId),intent=store.get(own.cacheEviction.intentId);if(own.cacheEviction.phase!=='completed'||e?.payload?.status!=='path-absent-verified'||e.payload.artifactId!=='sha256:'+sha||e.payload.intentId!==intent?.id||intent?.payload?.artifactId!=='sha256:'+sha||intent.payload.publisherShaVerified!==true)continue;}
+  if(state.stagedStudy?.active?.sha256===sha||!own?.deletedAt||own.sha256!==sha||!Number.isFinite(Date.parse(own.deletedAt))||['intent','uncertain'].includes(own.cacheEviction?.phase)||attempts.some(([_,other])=>other.sha256===sha&&['running','acquiring','failed'].includes(other.status))||Object.values(ledger).some(r=>r.artifactSha===sha&&r.fixtureProtocol===protocol)||Object.values(state.coverageReuse??{}).some(r=>r.artifactSha===sha&&r.backfillProtocol===protocol))continue;
   const oldDescriptor=descriptor(own.sourceVariant);
+  if(own.cacheEviction){const e=store.get(own.cacheEviction.completedId),intent=store.get(own.cacheEviction.intentId),i=intent?.payload;if(own.cacheEviction.phase!=='completed'||e?.payload?.kind!=='owned-cache-eviction-completed'||e.payload.status!=='path-absent-verified'||e.payload.artifactId!=='sha256:'+sha||e.payload.intentId!==intent?.id||i?.kind!=='owned-cache-eviction-intent'||i.artifactId!=='sha256:'+sha||i.publisherShaVerified!==true||i.category!==own.cacheEviction.category||i.repo!==oldDescriptor.repo||i.revision!==oldDescriptor.revision||i.filename!==oldDescriptor.filename||i.bytes!==oldDescriptor.sizeBytes)continue;}
   const life=store.findCompletedAutomation(key);
   if(!life||!a.archiveIds.includes(life.id))continue;
   const {execution:m,quick}=guardedDomainBaseline(store,life.id);
   if(m.artifactSha256!==sha||m.adapter.kind!==runtime||m.budget.context!==p.contextTokens||life.payload.memorySafety.ceilingBytes!==Math.floor(p.maxMemoryGiB*GIB)||!eq(m.hardware,hardwareProfile(hardware,runtime)))continue;
-  const candidate=candidates.find(c=>c.sha256===sha&&!c.installed&&(!c.acquired?.owned&&!c.acquired?.resumeBytes&&!c.acquired?.backoff)&&c.fit?.allowed===true&&c.hostLoading?.allowed===true&&!c.resourceRotation?.active&&c.modelRole?.standaloneEligible!==false&&(c.eligible||['Already tested for this hardware/runtime/benchmark identity','No untested compatible configuration available in bounded research mode'].includes(c.reason)));
+  const candidate=candidates.find(c=>c.sha256===sha&&!c.installed&&(!c.acquired?.owned&&!c.acquired?.resumeBytes&&!c.acquired?.backoff)&&c.fit?.allowed===true&&c.hostLoading?.allowed===true&&!c.resourceRotation?.active&&c.modelRole?.standaloneEligible!==false&&(c.eligible||['Already tested for this hardware/runtime/benchmark identity','No untested compatible configuration available in bounded research mode','Historical domain-only candidate (ordinary acquisition prohibited)'].includes(c.reason)));
   if(!candidate||!eq(descriptor(candidate.variant),oldDescriptor)||own.size!==oldDescriptor.sizeBytes||candidate.bytes!==oldDescriptor.sizeBytes||candidate.bytes>Math.floor(Math.min(p.maxModelGiB,p.maxDownloadGiB)*GIB)||candidate.bytes>remainingTransferBytes||['gguf-resumable-prefix','gguf-owned-header'].includes(candidate.variant.shape?.metadataSource))continue;
   const d=oldDescriptor;
   // The historical config must still be among supported and safe native plans,
@@ -75,10 +77,11 @@ export async function planDomainReacquisition({settings:p,state,store,candidates
   // Conservative planning allowance, not measured link throughput. The future
   // downloader must still have an independent timeout before the domain job.
   const transferAllowanceMs=Math.ceil(d.sizeBytes/(2*MIB)*1000)+30000;
-  if(domainMs<requiredDomainMs||remainingMs<requiredDomainMs+transferAllowanceMs)continue;
+  if(domainMs<requiredDomainMs||transferAllowanceMs>6*3600000||remainingMs<requiredDomainMs+transferAllowanceMs)continue;
   const absence=await proveAbsent({managed,owned:own,descriptor:d,maxDownloadBytes:Math.floor(p.maxDownloadGiB*GIB),maxTransferBytes:remainingTransferBytes,minDiskBytes:disk.diskReserveBytes});
   if(absence?.status!=='verified-absent'||!canonicalPathEqual(absence.output,own.file)||!Number.isSafeInteger(absence.freeBytes)||absence.freeBytes<d.sizeBytes+disk.diskReserveBytes)continue;
   const retention=p.retention==='keep-all'||p.retention==='keep-best'&&state.best?.sha256===sha?'retain-under-current-policy':'finalized-domain-success-requires-existing-owned-retention-cleanup';
+  if(retention!=='retain-under-current-policy'&&p.ownedCachePolicy!=='evict-reacquirable')continue;
   if(!['keep-all','keep-best','delete-after-test'].includes(p.retention))continue;
   const id=stableHash({protocol:'domain-reacquisition-v1',sha,revision:d.revision,fixtureProtocol:protocol,baseline:life.id,scope,launch:m.launchConfig});
   const summary=quick.payload.summary;
@@ -118,5 +121,46 @@ export function validateReacquisitionTransfer({plan,entry,download,fileProof,now
 }
 export function unresolvedReacquisition(entry,reason,now=Date.now()){
  if(!entry||!['reserved','acquiring','acquired'].includes(entry.phase)||typeof reason!=='string'||!reason||reason.length>200)throw Error('Invalid unresolved reacquisition transition');
- return {...entry,phase:'unresolved',finishedAt:now,reason,measured:false};
+ return {...entry,phase:'unresolved',finishedAt:now,reason,measured:null,runtimeStarted:null};
+}
+
+// Always applied, even if the opt-in is later disabled: an interrupted intent
+// must never be mistaken for a normal local model or reusable partial.
+export function domainReacquisitionBlocks(state,store){
+ const ledger=state.domainReacquisitions??{},blocked=new Set();
+ const validComplete=r=>{try{
+  if(r.phase!=='completed'||!r.settlementId)return false;
+  const settled=store.get(r.settlementId)?.payload,life=store.get(r.lifecycleId),batch=store.get(settled?.batchId);
+  if(settled?.kind!=='domain-reacquisition-settled'||settled.planId!==r.planId||settled.intentId!==r.intentId||settled.artifactId!=='sha256:'+r.artifactSha||settled.lifecycleId!==r.lifecycleId||settled.lifecycleDigest!==stableHash(life)||settled.batchDigest!==stableHash(batch)||!life.payload.reportIds.includes(batch.id)||batch.payload.newMeasured!==r.domainMeasured||r.domainMeasured<1||settled.retained!==r.retained)return false;
+  const history=verifyFinalizationChain(store,batch.payload.cohortId);
+  if(!history.ordered.some(f=>f.payload.batchId===batch.id&&f.payload.lifecycleId===life.id))return false;
+  if(!r.retained){const cleanup=store.get(settled.retentionCompletedId)?.payload;if(cleanup?.kind!=='domain-reacquisition-retention-completed'||cleanup.planId!==r.planId||cleanup.artifactId!==settled.artifactId||cleanup.status!=='path-absent-verified')return false;}
+  return true;
+ }catch{return false}};
+ const completed=new Set(Object.values(ledger).filter(validComplete).map(r=>r.planId));
+ for(const r of Object.values(ledger))if(!completed.has(r.planId))blocked.add(r.artifactSha);
+ const rows=store.list({kind:'plan',payloadKind:'domain-reacquisition-intent-v1',limit:1001});
+ if(rows.length>1000)return {blocked,unknown:true};
+ for(const r of rows){const p=r.payload;if(p?.kind!=='domain-reacquisition-intent-v1')continue;const sha=p.artifactId?.slice(7),entry=ledger[p.planId];if(HEX.test(sha??'')&&(!entry||entry.intentId!==r.id||!completed.has(entry.planId)))blocked.add(sha);}
+ return {blocked,unknown:false};
+}
+
+export async function verifyNewDomainArtifact({managed,plan,download,signal}){
+ if(process.platform!=='linux'||!constants.O_NOFOLLOW||!canonicalPathEqual(download.output,plan.expectedOutput))throw Error('Native exact reacquisition file verification unavailable');
+ const root=await fs.realpath(managed),rel=path.relative(root,path.dirname(plan.expectedOutput));
+ if(!rel||rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('Artifact outside managed tree');
+ let current=root;const safeDir=st=>st.isDirectory()&&!st.isSymbolicLink()&&st.uid===process.getuid()&&(st.mode&0o022)===0;
+ if(!safeDir(await fs.lstat(root)))throw Error('Nonprivate managed root');
+ for(const part of rel.split(path.sep)){current=path.join(current,part);if(!safeDir(await fs.lstat(current))||!canonicalPathEqual(await fs.realpath(current),current))throw Error('Nonprivate managed directory');}
+ const file=plan.expectedOutput,safe=st=>st.isFile()&&!st.isSymbolicLink()&&st.nlink===1&&st.uid===process.getuid()&&(st.mode&0o022)===0&&st.size===plan.transferBytes;
+ const before=await exactStat(o=>fs.lstat(file,o));if(!safe(before)||!canonicalPathEqual(await fs.realpath(file),file))throw Error('Unsafe reacquired file');
+ const fd=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW);
+ try{
+  const opened=await exactStat(o=>fd.stat(o));if(!safe(opened)||!sameFullMetadata(opened,before))throw Error('Reacquired file changed before read');
+  const hash=createHash('sha256'),buffer=Buffer.alloc(MIB);let n=0;
+  while(n<opened.size){if(signal?.aborted)throw Error('Reacquisition fingerprint cancelled');const r=await fd.read(buffer,0,Math.min(MIB,opened.size-n),n);if(!r.bytesRead)throw Error('Reacquired file truncated');hash.update(buffer.subarray(0,r.bytesRead));n+=r.bytesRead;}
+  const after=await exactStat(o=>fd.stat(o)),named=await exactStat(o=>fs.lstat(file,o)),sha=hash.digest('hex');
+  if(!safe(after)||!safe(named)||!sameFullMetadata(opened,after)||!sameFullMetadata(opened,named)||sha!==plan.artifactSha||!canonicalPathEqual(await fs.realpath(file),file))throw Error('Reacquired file changed or checksum mismatch');
+  return {path:file,sha256:sha,...metadataIdentity(opened),regular:true,symlink:false,singleLink:true};
+ }finally{await fd.close();}
 }

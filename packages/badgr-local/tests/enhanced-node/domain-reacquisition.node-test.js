@@ -2,7 +2,7 @@ import {test} from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';
 import {stableHash} from '../../src/enhanced/store.js';
 import {downloadHfGguf} from '../../src/enhanced/hf-download.js';
-import {planDomainReacquisition,proveDomainArtifactAbsent,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition} from '../../src/enhanced/domain-reacquisition.js';
+import {planDomainReacquisition,proveDomainArtifactAbsent,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition,domainReacquisitionBlocks} from '../../src/enhanced/domain-reacquisition.js';
 const GIB=2**30,sha='a'.repeat(64),rev='b'.repeat(40),runtime='llama.cpp-cpu',scope='d'.repeat(64);
 const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:sha,gitBlob:rev}],sourceProof={protocol:'verified-git-closure-v1',commit:rev,files,closureDigest:stableHash(files)};
 const hardware={source:'detected',platform:'linux',release:'test',architecture:'x64',cpu:{model:'fixture',logicalCores:2},memory:{totalBytes:8*GIB,unified:false},gpus:[],runtimes:{[runtime]:{version:'test'}}};
@@ -10,7 +10,7 @@ const now=Date.parse('2031-01-01');
 function fixture(){
  const state={attempts:{},owned:{},coverageReuse:{},domainReacquisitions:{}},rows=[],candidates=[];
  const cfg={launchConfig:{gpuLayers:0},eligible:true,fit:{allowed:true,policy:'safe-fit',maxMemoryBytes:8*GIB}};
- const settings={domainBackfillReacquire:true,domainBackfill:true,domainResume:true,domainStudy:true,domainStudyPolicy:'all-completed',benchmarkMode:'agent',ssdMode:'off',allowDownloads:true,localOnly:false,domainTier:'screen',contextTokens:4096,fitPolicy:'safe-fit',maxMemoryGiB:8,maxModelGiB:8,maxDownloadGiB:8,maxPendingDownloads:2,domainMinutes:15,maxJobMinutes:15,retention:'delete-after-test'};
+ const settings={domainBackfillReacquire:true,domainBackfill:true,domainResume:true,domainStudy:true,domainStudyPolicy:'all-completed',benchmarkMode:'agent',ssdMode:'off',allowDownloads:true,localOnly:false,domainTier:'screen',contextTokens:4096,fitPolicy:'safe-fit',maxMemoryGiB:8,maxModelGiB:8,maxDownloadGiB:8,maxPendingDownloads:2,domainMinutes:15,maxJobMinutes:15,retention:'delete-after-test',ownedCachePolicy:'evict-reacquirable'};
  const add=(name,quality,size=GIB/4)=>{
   const hash=name.repeat(64),key='baseline-'+name,common={scheduled:true,artifactId:'sha256:'+hash,scheduleRunId:'schedule-'+name,automationIdentity:key};
   const variant={source:'huggingface',repo:'fixture/'+name,revision:rev,format:'gguf',complete:true,weightBytes:size,files:[{path:'model.gguf',sha256:hash,sizeBytes:size}],shape:{metadataSource:'publisher-header'}};
@@ -26,7 +26,7 @@ function fixture(){
 }
 test('default disabled, retained work preferred; best historical measured quality selected only for separately missing domain plan',async()=>{
  const f=fixture();f.settings.domainBackfillReacquire=false;assert.equal((await planDomainReacquisition(f)).plan,null);
- f.settings.domainBackfillReacquire=true;assert.equal((await planDomainReacquisition({...f,retainedChoice:{}})).plan,null);
+ f.settings.domainBackfillReacquire=true;const noCleanup=fixture();noCleanup.settings.ownedCachePolicy='retain';assert.equal((await planDomainReacquisition(noCleanup)).plan,null);assert.equal((await planDomainReacquisition({...f,retainedChoice:{}})).plan,null);
  const before=stableHash(f.state),r=await planDomainReacquisition(f);assert.equal(r.status,'reviewable-plan');assert.equal(r.eligiblePlans,2);assert.equal(r.plan.artifactSha,'c'.repeat(64));assert.equal(r.plan.measured,false);assert.equal(r.plan.runtimeStarted,false);assert.equal(r.plan.retention,'finalized-domain-success-requires-existing-owned-retention-cleanup');assert.equal(r.plan.diskReserveBytes,2*GIB);assert.equal(stableHash(f.state),before);
 });
 test('historical mismatches, stale local metadata, domain prior, unresolved/duplicate state and retained artifact are never reacquired',async()=>{
@@ -65,4 +65,11 @@ test('durable exact intent, transfer bounds, independent fingerprint and termina
  for(const mutation of [{download:{...download,reused:true}},{download:{...download,resumedBytes:1}},{download:{...download,calculatedSha256:'wrong'}},{fileProof:{...fileProof,singleLink:false}},{fileProof:{...fileProof,symlink:true}},{fileProof:{...fileProof,path:'/other'}},{now:plan.expiresAt}])assert.throws(()=>validateReacquisitionTransfer({...args,...mutation}));
  const failed=unresolvedReacquisition(contract.entry,'interrupted-transfer',now);f.state.domainReacquisitions[plan.id]=failed;
  assert.equal((await planDomainReacquisition(f)).plan,null);assert.throws(()=>prepareReacquisitionIntent({plan,state:f.state,store:f.store,now}));
+});
+
+test('orphan archive intent blocks ordinary path even without state or after feature opt-out',()=>{
+ const f=fixture(),id='fixture-plan',intent={id:'fixture-intent',payload:{kind:'domain-reacquisition-intent-v1',artifactId:'sha256:'+sha,planId:id}};
+ f.rows.push(intent);assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha));
+ f.state.domainReacquisitions[id]={phase:'completed',artifactSha:sha,intentId:'wrong'};assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha));
+ f.state.domainReacquisitions[id].intentId=intent.id;assert(domainReacquisitionBlocks(f.state,f.store).blocked.has(sha)); // a completed string is not finalized evidence
 });
