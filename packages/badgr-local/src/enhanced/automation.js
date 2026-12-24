@@ -7,7 +7,8 @@ import {PRACTICAL_PROTOCOL,practicalCaseHash} from './fixtures/practical-holdout
 import {practicalPlan} from './practical-quality.js';
 import {diagnosticExplorationHint} from './failure-patterns.js';
 import {selectCoverageReuse,reserveCoverageReuse,settleCoverageReuse} from './coverage-reuse-queue.js';
-import {verifyRunnerSource} from './coverage-finalization.js';
+import {completionEnabled,completionKeyUnused,heldCoverageArtifact,holdOpenPayload,activateCompletionHold,validatedCompletionHold,completionReleaseReason,releaseCompletionHold,inspectCompletionOrphan,restoreClosedCompletion} from './coverage-completion-hold.js';
+import {verifyRunnerSource,validSourceProof,verifyFinalizationChain} from './coverage-finalization.js';
 import {stagedEnabled,queueIdentity,stagedQueue,protectsArtifact,enqueuePromotion,finishPromotion,nextStageCell,reserveStageCell,settleStageCell} from './staged-study.js';
 import {exactStat,metadataIdentity,sameMetadata,sameFullMetadata,canonicalPathEqual,normalWindowsPath} from './file-identity.js';
 import {hostLoadEvidence,applyHostLoadRanking,preserveHostLoadOrder,verifyAdaptiveContentionRisk} from './host-load-ranking.js';
@@ -396,9 +397,9 @@ export function getAutomationStatus({home,store,now=Date.now}){
  const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
  const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
   const p=r.payload;
-  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,hostLoadingDeferrals:p.hostLoadingDeferrals??[],hostLoadingSummary:p.hostLoadingSummary??null,adaptiveHostContention:p.adaptiveHostContention??null,cacheEvictionActions:p.cacheEvictionActions??[],domainReacquisition:p.domainReacquisition??null,historicalDomainCadence:p.historicalDomainCadence??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete,diskBlocked:p.diskBlocked??null,diskDispatchDeferral:p.diskDispatchDeferral??null,catalogReuse:p.catalogReuse??null};
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,hostLoadingDeferrals:p.hostLoadingDeferrals??[],hostLoadingSummary:p.hostLoadingSummary??null,adaptiveHostContention:p.adaptiveHostContention??null,cacheEvictionActions:p.cacheEvictionActions??[],domainReacquisition:p.domainReacquisition??null,historicalDomainCadence:p.historicalDomainCadence??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete,diskBlocked:p.diskBlocked??null,diskDispatchDeferral:p.diskDispatchDeferral??null,coverageCompletion:p.coverageCompletion??null,catalogReuse:p.catalogReuse??null};
  })??[];
- return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,stagedStudy:stagedQueue(s.stagedStudy),studies:studySummaries(s.attempts),aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
+ return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,stagedStudy:stagedQueue(s.stagedStudy),coverageCompletion:s.coverageCompletion?.active?{artifactId:'sha256:'+s.coverageCompletion.active.artifactSha,cohortId:s.coverageCompletion.active.cohortId,initialKnown:s.coverageCompletion.active.known,expected:s.coverageCompletion.active.expected,expires:s.coverageCompletion.active.expires,status:s.coverageReuse?.[s.coverageCompletion.active.cohortId]?.status??'held'}:null,studies:studySummaries(s.attempts),aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
 }
 async function sandboxChoice(p){
  if(p.sandboxImage!=='auto')return p.sandboxImage;
@@ -603,12 +604,59 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     }
    };
    const coverageAvailable=()=>!Object.values(s.coverageReuse??{}).some(r=>r.status==='unknown-cleanup')&&Object.keys(s.coverageReuse??{}).length<1000&&Math.max(0,p.maxRunMinutes*60000-(now()-started))>=45000&&!deadline.aborted;
+   let holdSource=null,holdSourceChecked=false,completionRecoveryBlocked=false;
+   const coverageProtected=sha=>completionRecoveryBlocked||heldCoverageArtifact(s,sha);
+   const currentHoldSource=async()=>{
+    if(!holdSourceChecked){holdSourceChecked=true;try{const source=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});if(validSourceProof(source))holdSource=source;}catch{}}
+    return holdSource;
+   };
+   const refreshCompletionHold=async()=>{
+    if(!s.coverageCompletion?.active)return;
+    const active=validatedCompletionHold(s,store);
+    if(!active){base.coverageCompletion={status:'retained-invalid-hold-proof',measured:false,runtimeStarted:false};return;}
+    const source=await currentHoldSource();let reason=completionReleaseReason(active,s,{enabled:completionEnabled(p),scope:previewed.runtime&&typeof previewed.hardware.runtimes?.[previewed.runtime]?.version==='string'?previewed.scope:active.scope,sourceDigest:source?stableHash(source):null,now:now(),protocol:p.domainTier==='professional'?'professional-work-v1':'domain-scorecard-v1',studyPolicy:p.domainStudyPolicy});
+    // A crash or a separately finalized exact cohort can leave no terminal
+    // scheduler marker. Release only on complete immutable chain evidence,
+    // and never while a runtime/cleanup reservation remains unresolved.
+    const ledger=s.coverageReuse?.[active.cohortId];
+    if(!reason&&!ledger?.pending&&ledger?.status!=='unknown-cleanup')try{if(verifyFinalizationChain(store,active.cohortId).known.size===active.expected)reason='cohort-completed';}catch{}
+    if(reason){
+     const archiveId=add(store,'plan',{kind:'coverage-completion-release-v1',holdId:active.archiveId,holdDigest:active.archiveDigest,cohortId:active.cohortId,artifactId:'sha256:'+active.artifactSha,reason,measured:false,runtimeStarted:false});
+     releaseCompletionHold(s,reason,archiveId,now());save();
+     base.coverageCompletion={status:'released',cohortId:active.cohortId,artifactId:'sha256:'+active.artifactSha,reason,archiveId,measured:false,runtimeStarted:false};return;
+    }
+    base.coverageCompletion={status:'held',cohortId:active.cohortId,artifactId:'sha256:'+active.artifactSha,initialKnown:active.known,expected:active.expected,expires:active.expires,archiveId:active.archiveId,measured:false,runtimeStarted:false};
+   };
+   const reuseArgs=(sourceProof,remainingMs)=>({settings:p,state:s,store,candidates:previewed.candidates.filter(c=>!c.domainReacquisitionBlocked&&!c.domainReacquisitionOnly),scope:previewed.scope,hardware:previewed.hardware,runtime:previewed.runtime,sourceProof,configurations:configFor,retained,verifyOwned:(c,entry)=>exactOwnedArtifact(c.variant,entry,managed),now:now(),remainingMs});
+   const ensureCompletionHold=async(candidates)=>{
+    if(manual||study||completionRecoveryBlocked||!completionEnabled(p)||s.coverageCompletion?.active||deadline.aborted||Object.values(s.coverageReuse??{}).some(r=>r.status==='unknown-cleanup'||r.pending))return;
+    const eligible=candidates.filter(c=>c&&!c.installed&&!c.domainReacquisitionBlocked&&!c.domainReacquisitionOnly&&completionKeyUnused(s,c.sha256,previewed.scope));
+    if(!eligible.length)return;
+    const source=await currentHoldSource();if(!source)return;
+    const choice=await selectCoverageReuse({...reuseArgs(source,p.maxRunMinutes*60000),candidates:eligible,retained:()=>true,rankChoices:true,allowBackoff:true});
+    if(!choice||choice.budgetMs<45000||deadline.aborted||liveDomainReacqBlocked(choice.artifactSha))return;
+    const row=envelope('plan',holdOpenPayload(choice,{scope:previewed.scope,sourceDigest:stableHash(source),now:now(),studyPolicy:p.domainStudyPolicy}));store.add(row);
+    activateCompletionHold(s,row);save();base.coverageCompletion={status:'opened',cohortId:choice.cohortId,artifactId:'sha256:'+choice.artifactSha,initialKnown:choice.known,expected:choice.expected,expires:choice.expires,quality:choice.quality,archiveId:row.id,measured:false,runtimeStarted:false};
+   };
    const chooseRetainedCoverage=async()=>{
     if(!coverageAvailable())return null;
     const sourceProof=await (deps.verifyRunnerSource??verifyRunnerSource)({signal:deadline});
-    const reuseArgs={settings:p,state:s,store,candidates:previewed.candidates.filter(c=>!c.domainReacquisitionBlocked&&!c.domainReacquisitionOnly),scope:previewed.scope,hardware:previewed.hardware,runtime:previewed.runtime,sourceProof,configurations:configFor,retained,verifyOwned:(c,entry)=>exactOwnedArtifact(c.variant,entry,managed),now:now(),remainingMs:Math.max(0,p.maxRunMinutes*60000-(now()-started))};
-    return await selectCoverageReuse(reuseArgs)??await selectDomainBackfill(reuseArgs);
+    const args=reuseArgs(sourceProof,Math.max(0,p.maxRunMinutes*60000-(now()-started)));
+    const hold=validatedCompletionHold(s,store);
+    if(hold&&completionEnabled(p)&&hold.scope===previewed.scope&&validSourceProof(sourceProof)&&hold.sourceDigest===stableHash(sourceProof)&&hold.expires>now()){
+     const selected=await selectCoverageReuse({...args,candidates:args.candidates.filter(c=>c.sha256===hold.artifactSha),retained:sha=>sha===hold.artifactSha?hold.expires:false,preferredCohort:hold.cohortId});
+     if(selected)return {...selected,completionHold:true};
+    }
+    // One hold never authorizes other cohorts on the same artifact.
+    const ordinary={...args,candidates:args.candidates.filter(c=>!heldCoverageArtifact(s,c.sha256))};
+    return await selectCoverageReuse(ordinary)??await selectDomainBackfill(ordinary);
    };
+   if(completionEnabled(p)&&!s.coverageCompletion?.active){
+    const recovery=inspectCompletionOrphan(s,store);
+    if(recovery.status==='ambiguous'){completionRecoveryBlocked=true;base.coverageCompletion={status:'retained-ambiguous-hold-archive',measured:false,runtimeStarted:false};}
+    else if(recovery.closed?.length||recovery.row){restoreClosedCompletion(s,recovery.closed??[]);if(recovery.row)activateCompletionHold(s,recovery.row);save();}
+   }
+   await refreshCompletionHold();
    const prepareHistoricalReacquisition=async(image=null)=>{
     let choice=null,reacquisition=null;
      if(!choice&&p.domainBackfillReacquire&&process.platform!=='linux')base.domainReacquisition={status:'deferred',reason:'Independent guarded domain reacquisition currently requires Linux',measured:false};
@@ -676,7 +724,9 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    const cleanTerminalOwned=async()=>{
     if(historicalSlotUsed||domainReacqDispatched)return 0;
     if(study&&p.retention==='keep-best')return false;
-    if(!research||p.retention==='keep-all'||deadline.aborted)return 0;
+    if(p.retention==='keep-all'||deadline.aborted)return 0;
+    const released=Object.values(s.coverageCompletion?.used??{}).filter(h=>h.status==='released'&&h.scope===previewed.scope);
+    if(!research&&!released.length)return 0;
     if(!study)s.best=bestCurrent();
     if(p.retention==='keep-best'&&!s.best)return 0;
     // Coordinate with the scheduler's owned-runtime lock as well as the
@@ -687,16 +737,28 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     catch{return 0;}
     try{
      const managed=path.join(home,'managed-models');
-     let phaseBlocked=null;
+     let phaseBlocked=null;const terminal=[];
      for(const [sha,entry] of Object.entries(s.owned)){
       if(deadline.aborted)break;
-      if(entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||protectsArtifact(queue,sha)||p.retention==='keep-best'&&sha===s.best?.sha256)continue;
+      if(entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||protectsArtifact(queue,sha)||coverageProtected(sha)||p.retention==='keep-best'&&sha===s.best?.sha256)continue;
       phaseBlocked??=domainReacquisitionFilter(s,store);if(phaseBlocked(sha))continue;
       // Manual cycles may clean only their own selected exact artifact.
       const c=previewed.candidates.find(x=>!x.installed&&x.sha256===sha&&(!manual||x.id===modelId));
       if(!c)continue;
-      const report=assessTerminalResearchGroup({configurations:configFor(c),planVerified:c.configurationPlanVerified===true,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,now:now(),allowTerminalFailures:p.deleteTerminalFailures===true,ownedDescriptor:entry.sourceVariant});
+      let report;
+      if(research)report=assessTerminalResearchGroup({configurations:configFor(c),planVerified:c.configurationPlanVerified===true,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,now:now(),allowTerminalFailures:p.deleteTerminalFailures===true,ownedDescriptor:entry.sourceVariant});
+      else{
+       const prior=released.find(h=>h.artifactSha===sha),guarded=prior&&guardedCompletionProof(store.findCompletedAutomation(prior.baselineKey),store,{artifactSha:sha,automationIdentity:prior.baselineKey,benchmarkMode:p.benchmarkMode});
+       if(!guarded)continue;
+       report={terminal:true,reason:'released-completion-hold-guarded-ordinary-baseline',guardedCompleted:1,configurations:[],archiveIds:guarded.archiveIds,failureEvidence:[],supersededTransfers:[]};
+      }
       if(!report.terminal){retentionReports.set(sha,{sha256:sha,status:'retained',reason:report.reason});continue;}
+      terminal.push({sha,entry,c,report});
+     }
+     await ensureCompletionHold(terminal.map(x=>x.c));
+     for(const {sha,entry,report} of terminal){
+      if(deadline.aborted)break;
+      if(coverageProtected(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'bounded-exact-partial-domain-completion-hold'});continue;}
       try{
        // Persist the exact archive-backed categorical decision first. This
        // record is an intent, not a claim that the file was actually deleted.
@@ -719,7 +781,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    // cycle. Selection is not authorization: the retained/transfer planner
    // independently verifies current fit, archive, source, disk, time and locks.
    // If no exact admissible plan exists, run ordinary work as usual.
-   if(!manual&&!study&&p.domainStudy&&p.domainResume&&p.domainBackfill&&!deadline.aborted){
+   if(!manual&&!study&&p.domainStudy&&p.domainResume&&(p.domainBackfill||validatedCompletionHold(s,store))&&!deadline.aborted){
     const cadence=nextHistoricalCadence({state:s,store,now:now()});
     if(cadence.allowed){
      const row=envelope('plan',cadence.payload);store.add(row);s.historicalDomainCadence=cadencePointer(row);save();
@@ -727,7 +789,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(cadence.payload.historicalSlot){
       cadencePreselected=true;
       try{
-       reconcileCoverage();
+       reconcileCoverage();await refreshCompletionHold();
        if(coverageAvailable()){
         const choice=await chooseRetainedCoverage();
         if(choice&&choice.budgetMs>=45000&&!deadline.aborted&&await freshDispatchHeadroom()&&!deadline.aborted){preselected={choice,reacquisition:null};historicalSlotUsed=true;decision='historical-retained-slot';reason='exact-retained-coverage-admitted';}
@@ -797,7 +859,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      let phaseBlocked=null;
      for(const c of previewed.candidates){
       const sha=c.sha256,entry=s.owned[sha];
-      if(!entry||entry.deletedAt||entry.cacheEvictionEligible!==true||entry.cacheEviction||!c.acquired?.owned||c.installed||sha===target.sha256||protectedBest.has(sha)||protectsArtifact(queue,sha)||c.acquired?.backoff||c.acquired?.resumeBytes>0||deadline.aborted)continue;
+      if(!entry||entry.deletedAt||entry.cacheEvictionEligible!==true||entry.cacheEviction||!c.acquired?.owned||c.installed||sha===target.sha256||protectedBest.has(sha)||protectsArtifact(queue,sha)||coverageProtected(sha)||c.acquired?.backoff||c.acquired?.resumeBytes>0||deadline.aborted)continue;
       phaseBlocked??=domainReacquisitionFilter(s,store);if(phaseBlocked(sha))continue;
       const attempts=Object.values(s.attempts).filter(a=>a.sha256===sha);
       if(attempts.some(a=>['running','acquiring','failed'].includes(a.status)||a.partialPreserved===true||a.resourceDeferred===true||a.retryAt&&Date.parse(a.retryAt)>now()))continue;
@@ -1080,7 +1142,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(!research&&(p.retention==='delete-after-test'||p.retention==='keep-best'&&s.best)){
       const completeGroup=()=>true;
       const remove=p.retention==='delete-after-test'?(completeGroup(fp.sha256)?[fp.sha256]:[]):Object.keys(s.owned).filter(sha=>sha!==s.best?.sha256&&completeGroup(sha)&&Object.values(s.attempts).some(a=>a.sha256===sha&&(a.scope===previewed.scope||a.workloadScope===previewed.scope)&&a.status==='completed'));
-      for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||liveDomainReacqBlocked(sha))continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
+      await ensureCompletionHold(previewed.candidates.filter(c=>remove.includes(c.sha256)));
+      for(const sha of remove){const entry=s.owned[sha];if(!entry||entry.deletedAt||['intent','uncertain'].includes(entry.cacheEviction?.phase)||coverageProtected(sha)||liveDomainReacqBlocked(sha))continue;try{if(await (deps.deleteOwned??deleteOwned)(entry,managed,deadline)){entry.deletedAt=nowISO(now);save();}}catch(e){result.retentionWarning=e.message;failed=true;}}
      }
     }catch(e){failed=true;result.status='failed';result.reason=e.message;
      if(Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;result.downloadedBytes=e.downloadedBytes;result.resumedBytes=e.resumedBytes??0;result.partialPreserved=e.partialPreserved===true;
@@ -1095,7 +1158,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    // admission; normal cycles retain existing post-ordinary reuse behavior.
    if(preselected?.reacquisition&&deadline.aborted){const id=preselected.reacquisition.plan.id;s.domainReacquisitions[id]=unresolvedReacquisition(s.domainReacquisitions[id],'Cancelled before guarded domain reservation',now());save();base.domainReacquisition={status:'unresolved',reason:'Cancelled before guarded domain reservation',measured:null};failed=true;preselected=null;}
    if(!manual&&!study&&p.domainStudy&&p.domainResume&&!deadline.aborted){
-    reconcileCoverage();
+    reconcileCoverage();await refreshCompletionHold();
     if(preselected?.choice||!historicalSlotUsed&&coverageAvailable()){
      let choice=preselected?.choice??await chooseRetainedCoverage(),reacquisition=preselected?.reacquisition??null;
      if(!choice&&!historicalSlotUsed&&!cadencePreselected){const prepared=await prepareHistoricalReacquisition(image);choice=prepared.choice;reacquisition=prepared.reacquisition;}
@@ -1121,7 +1184,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
         }
        }
       }catch(e){reuseExecutionFailure=String(e.message).slice(0,200);lifecycle=store.findLatestScheduledAutomation(key);}
-      const settled=settleCoverageReuse(s,choice.cohortId,{now:now(),lifecycle,store,executed});save();
+      const settled=settleCoverageReuse(s,choice.cohortId,{now:now(),lifecycle,store,executed,...(choice.completionHold?{partialRetryMs:p.intervalHours*HOUR}:{})});save();await refreshCompletionHold();
       base.coverageReuse={status:settled?.status??'blocked',priorMeasured:choice.known,expected:choice.expected,lifecycleId:lifecycle?.id??null};
       if(reacquisition){
        const {plan,selected}=reacquisition,current=s.domainReacquisitions[plan.id];let cleanupLock=null;
@@ -1234,7 +1297,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   // No measured result is synthesized. Keep a bounded receipt rather than
   // re-embedding a large rejected catalog on every storage-blocked cycle.
   const compact=diskBlocked&&!base.results.length&&!base.admissionDecisions?.length&&!base.retentionActions?.length&&!base.cacheEvictionActions?.some(x=>x.status!=='no-reclaim')&&!base.domainReacquisition&&!base.aiDecision&&!base.policyDecision;
-  const receipt=compact?{schema:1,status:result.status,reason:result.reason,measured:false,runtimeStarted:false,startedAt:result.startedAt,finishedAt:result.finishedAt,nextDueAt:result.nextDueAt,runtime:result.runtime,benchmarkMode:result.benchmarkMode,catalogId:result.catalogId,catalogReuse:base.catalogReuse,diskBlocked,diskDispatchDeferral:base.diskDispatchDeferral??null,downloadedBytes:0,results:[],historicalDomainCadence:base.historicalDomainCadence??null,acquisition:base.acquisition,acquisitionAfter:base.acquisitionAfter,hostLoadingSummary:base.hostLoadingSummary,best:result.best}:result;
+  const receipt=compact?{schema:1,status:result.status,reason:result.reason,measured:false,runtimeStarted:false,startedAt:result.startedAt,finishedAt:result.finishedAt,nextDueAt:result.nextDueAt,runtime:result.runtime,benchmarkMode:result.benchmarkMode,catalogId:result.catalogId,catalogReuse:base.catalogReuse,coverageCompletion:base.coverageCompletion??null,diskBlocked,diskDispatchDeferral:base.diskDispatchDeferral??null,downloadedBytes:0,results:[],historicalDomainCadence:base.historicalDomainCadence??null,acquisition:base.acquisition,acquisitionAfter:base.acquisitionAfter,hostLoadingSummary:base.hostLoadingSummary,best:result.best}:result;
   const cycleId=add(store,'plan',{kind:'automation-cycle',...receipt});s.lastCycleId=cycleId;save();
   return {...result,archiveId:cycleId};
  }finally{release();}

@@ -580,7 +580,7 @@ test('verified canonical managed public counterpart suppresses only exact local 
  const changed=await previewAutomation({home,store,refresh:true,deps});assert.ok(changed.candidates.some(c=>c.id==='exact-local'));assert.equal(changed.suppressedManagedAliases.length,0);
 }));
 
-test('automatic domain resume after ordinary admission reuses retained canonical artifact once without acquisition or baseline replay',()=>exchange(async(home,store)=>{
+async function coverageResumeFixture({hold=false,balanced=false,releaseMode='complete',fairness=false,initialBest=false}={}){return exchange(async(home,store)=>{
  const {coverageManifest,runCoverageBatch,hardwareProfile}=await import('../../src/enhanced/coverage-resume.js');
  const {finalizeCoverageBatch}=await import('../../src/enhanced/coverage-finalization.js');
  const {stableHash}=await import('../../src/enhanced/store.js');
@@ -588,41 +588,84 @@ test('automatic domain resume after ordinary admission reuses retained canonical
  const hardware={...hw,source:'detected',release:'fixture',cpu:{...hw.cpu,logicalCores:4},memory:{...hw.memory,unified:false}};
  const files=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:X,gitBlob:rev}],sourceProof={protocol:'verified-git-closure-v1',commit:rev,files,closureDigest:stableHash(files)};
  const sandbox={verified:true,adapter:'rootless-podman',imageId:'sha256:'+X,memoryMiB:256,cpus:1,maxPids:64};
- const guard={kind:runtime,breach:null,cleanup:{confirmed:true},killRequested:false,swapoutDelta:0,devicePeakBytes:100,peakRssBytes:100,ceilingBytes:200,hostReserveBytes:50,gpuReserveBytes:0,minHostAvailableBytes:100,processSamples:4,sampleIntervalMs:200,residency:'cpu'};
- let downloads=0,ordinary=0,reuse=0,seen=[],identity;
- configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'keep-all',maxCandidates:1,domainStudy:true,domainResume:true,domainCases:9,domainMinutes:10,promotionMode:'heldout',promotionCases:9}});
- const variant=model('a',buffers.a);
- const deps={detect:async()=>hardware,discover:async()=>({variants:[variant],errors:[],incomplete:false}),verifyRunnerSource:async()=>sourceProof,sandboxChoice:async()=>'fixture-image',verifySandbox:async()=>sandbox,
-  download:async options=>{downloads++;const p=await downloadHfGguf({...options,dryRun:true});mkdirSync(dirname(p.output),{recursive:true});writeFileSync(p.output,buffers.a,{flag:'wx'});return {output:p.output,downloadedBytes:buffers.a.length,reused:false};},
+ const guard={kind:runtime,breach:null,cleanup:{attempted:true,confirmed:true},killRequested:false,swapoutDelta:0,devicePeakBytes:100,peakRssBytes:100,ceilingBytes:200,hostReserveBytes:50,gpuReserveBytes:0,minHostAvailableBytes:100,processSamples:4,sampleIntervalMs:200,residency:'cpu'};
+ let downloads=0,ordinary=0,reuse=0,otherOrdinary=0,otherDownloads=0,seen=[],identity,t=Date.now(),source=sourceProof;
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:initialBest?'keep-best':hold?'delete-after-test':'keep-all',intervalHours:.05,...(balanced?{researchMode:'balanced',researchKnobs:'batch',maxResearchConfigs:1}:{}),maxCandidates:1,domainStudy:true,domainResume:true,domainCases:9,domainMinutes:10,...(hold?{domainStudyPolicy:'all-completed'}:{}),promotionMode:'heldout',promotionCases:9}});
+ const variant=model('a',buffers.a),other=model('b',buffers.b);let variants=initialBest?[other]:[variant];
+ const deps={detect:async()=>hardware,discover:async()=>({variants,errors:[],incomplete:false}),verifyRunnerSource:async()=>source,researchHelp:async()=> '--n-gpu-layers N\n--batch-size N\n--ubatch-size N',sandboxChoice:async()=>'fixture-image',verifySandbox:async()=>sandbox,
+  download:async options=>{const data=options.filename===other.files[0].path?buffers.b:buffers.a;if(data===buffers.b)otherDownloads++;else downloads++;const p=await downloadHfGguf({...options,dryRun:true});mkdirSync(dirname(p.output),{recursive:true});writeFileSync(p.output,data,{flag:'wx'});return {output:p.output,downloadedBytes:data.length,reused:false};},
   execute:async({config})=>{
-   const c=config.candidates[0],adapter={kind:runtime,model:c.modelName},artifactId='sha256:'+c.sha256,scheduleRunId='fixture-'+(ordinary+reuse+1);
+   const c=config.candidates[0],adapter={kind:runtime,model:c.modelName},artifactId='sha256:'+c.sha256,scheduleRunId='fixture-'+(ordinary+reuse+otherOrdinary+1);
    const record=(kind,payload)=>{const r=envelope(kind,{...payload,scheduled:true,scheduleRunId,artifactId,automationIdentity:config.automationIdentity});store.add(r);return r.id};
    const reportIds=[];
+   if(c.id==='b'){
+    assert(!config.coverageOnly);otherOrdinary++;
+    reportIds.push(record('agent',{kind:'run',level:'quick',requestedCases:4,completedCases:4,summary:{measured:4,attempted:4,strictSuccessRate:1,correctTasksPerMinute:10,infrastructureFailures:0,disabled:0,cancelled:0,timeouts:0}}));
+    const lifecycleId=record('plan',{kind:'scheduled-result',completed:true,failure:null,reportIds,memorySafety:guard,engineEvidence:{version:'fixture-v1'},hardware});
+    return {executed:1,results:[{status:'completed',resultId:lifecycleId}]};
+   }
    if(!config.coverageOnly){
     ordinary++;
     assert.equal(config.domainStudy.resume,true);
-    for(const [level,n] of [['quick',4],['standard-heldout-screening',9]])reportIds.push(record('agent',{kind:'run',level,requestedCases:n,completedCases:n,caseIds:Array.from({length:n},(_,i)=>level+i),summary:{measured:n,attempted:n,strictSuccessRate:1,correctTasksPerMinute:10,infrastructureFailures:0,disabled:0,cancelled:0,timeouts:0}}));
+    for(const [level,n] of [['quick',4],['standard-heldout-screening',9]])reportIds.push(record('agent',{kind:'run',level,requestedCases:n,completedCases:n,caseIds:Array.from({length:n},(_,i)=>level+i),summary:{measured:n,attempted:n,strictSuccessRate:hold?0:1,correctTasksPerMinute:hold?0:10,infrastructureFailures:0,disabled:0,cancelled:0,timeouts:0}}));
     identity=coverageManifest({protocol:'domain-scorecard-v1',artifactSha256:c.sha256,revision:c.revision,instance:X,engine:{executable:X,version:'fixture-v1',libraries:[]},hardware:hardwareProfile(hardware,runtime),launchConfig:c.backend.config,actualConfig:{...c.backend.config,contextTokens:config.benchmark.contextTokens},args:['-m','fixture'],sandbox,budget:{context:config.benchmark.contextTokens,maxTokens:768,timeoutMs:60000,requestTimeoutMs:30000},adapter,runnerHashes:Object.fromEntries(['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js'].map(k=>[k,X])),residency:'cpu',runnerSourceProof:sourceProof});
    }else{
     reuse++;assert.equal(config.coverageExpectedCohort,identity.cohortId);assert.equal(c.modelPath.includes('managed-models'),true);assert.equal(config.domainStudy.resume,true);
     assert.equal(downloads,1);
+    if(releaseMode==='failed'){const life=record('plan',{kind:'scheduled-result',completed:false,failure:'exact-cohort mismatch',reportIds:[],memorySafety:guard,engineEvidence:{version:'fixture-v1'},hardware});return{executed:1,results:[{status:'failed',resultId:life}]};}
    }
    const result=await runCoverageBatch({identity,store,adapter,sandbox,batchCap:9,maxStudyMs:300000,record,suite:async({cases})=>{
     // The ordinary job stops after one observation; reuse only fills untouched IDs.
-    const attempted=config.coverageOnly?cases:cases.slice(0,1);
+    const attempted=config.coverageOnly||hold?cases:cases.slice(0,1);
     for(const item of attempted){assert(!seen.includes(item.id));seen.push(item.id);}
-    return {results:attempted.map(item=>({id:item.id,version:item.version,category:item.category,mode:item.mode,seed:item.seed,budget:identity.manifest.budget,model:adapter.model,adapter:adapter.kind,framework:'reference',frameworkVersion:null,fixtureHash:hash(Buffer.from(JSON.stringify(item.fixture))),isolation:item.mode==='agent'?sandbox:null,status:'completed',strictSuccess:true,elapsedSeconds:2}))};
+    return {results:attempted.map(item=>({id:item.id,version:item.version,category:item.category,mode:item.mode,seed:item.seed,budget:identity.manifest.budget,model:adapter.model,adapter:adapter.kind,framework:'reference',frameworkVersion:null,fixtureHash:hash(Buffer.from(JSON.stringify(item.fixture))),isolation:item.mode==='agent'?sandbox:null,status:hold?'model_failure':'completed',strictSuccess:!hold,elapsedSeconds:2}))};
    }});
    const batchId=record('plan',result);reportIds.push(batchId);
    const lifecycleId=record('plan',{kind:'scheduled-result',completed:true,failure:null,reportIds,memorySafety:guard,engineEvidence:{version:'fixture-v1'},hardware});
    const finalization=await finalizeCoverageBatch({store,batchId,lifecycleId,verifySource:async()=>sourceProof});assert(finalization);record('plan',finalization);
    return {executed:1,results:[{status:'completed',resultId:lifecycleId}]};
   }};
- const r=await runAutomation({home,store,deps});
+ if(initialBest){const leading=await runAutomation({home,store,deps,now:()=>t});assert.equal(leading.status,'completed',why(leading));assert.equal(otherOrdinary,1);assert.equal(leading.best.sha256,hash(buffers.b));variants=[variant];t+=6*60000;}
+ const r=await runAutomation({home,store,deps,now:()=>t});
+ if(hold){
+  const readState=()=>JSON.parse(fs.readFileSync(join(home,'automation-state.json'))),sha=hash(buffers.a),first=readState();
+  assert.equal(r.status,'completed',why(r));assert.equal(downloads,1);assert.equal(ordinary,1);assert(first.coverageCompletion?.active,JSON.stringify(r.retentionActions));assert.equal(first.coverageCompletion.active.cohortId,identity.cohortId);assert.equal(first.coverageCompletion.active.known,9);assert.equal(first.coverageCompletion.active.quality.quickStrict,0);assert.equal(first.owned[sha].deletedAt,undefined);assert(fs.existsSync(first.owned[sha].file));
+  if(releaseMode==='stale'){source={...sourceProof,commit:'c'.repeat(40)};t+=6*60000;const stopped=await runAutomation({home,store,deps,now:()=>t});assert.equal(readState().coverageCompletion.active,null);assert.equal(stopped.coverageCompletion.reason,'runner-source-changed');assert.equal(seen.length,balanced?9:18);return;}
+  if(releaseMode==='failed'){t+=6*60000;const stopped=await runAutomation({home,store,deps,now:()=>t});assert.equal(readState().coverageCompletion.active,null);assert.equal(stopped.coverageCompletion.reason,'cohort-unmatched');assert.equal(seen.length,9);return;}
+  if(releaseMode==='expired'){t+=49*3600000;const stopped=await runAutomation({home,store,deps,now:()=>t});assert.equal(readState().coverageCompletion.active,null);assert.equal(stopped.coverageCompletion.reason,'completion-expired');return;}
+  const proofRecord=store.get(first.coverageCompletion.active.archiveId);assert.equal(proofRecord.payload.cohortId,identity.cohortId);
+  if(releaseMode==='orphan'){
+   // Simulate interruption after append of the exact new hold, before its
+   // state pointer was published. No runtime/acquisition is invented.
+   const orphanState=readState();delete orphanState.coverageCompletion;writeFileSync(join(home,'automation-state.json'),JSON.stringify(orphanState));
+  }
+  for(let i=0;i<7&&(readState().coverageCompletion?.active||releaseMode==='orphan'&&i===0);i++){
+   // After the first dedicated hold batch, the following cycle remains an
+   // ordinary opportunity. Introduce a new independent candidate then.
+   if(fairness&&reuse===1)variants=[other];
+   t+=6*60000;const cycle=await runAutomation({home,store,deps,now:()=>t});assert.equal(cycle.status,'completed',why(cycle));
+   if(fairness&&otherOrdinary){assert.equal(cycle.historicalDomainCadence.decision,'ordinary-slot');assert.equal(cycle.results[0].id,'b');}
+  }
+  if(fairness){assert.equal(otherOrdinary,1);assert.equal(otherDownloads,1);}
+  if(initialBest){assert.equal(otherOrdinary,1);assert.equal(otherDownloads,1);assert.equal(readState().best.sha256,hash(buffers.b));assert(!readState().owned[hash(buffers.b)].deletedAt);}
+
+  assert.equal(seen.length,27);assert.equal(new Set(seen).size,27);assert.equal(ordinary,1);assert.equal(downloads,1);assert.equal(reuse,2);assert.equal(readState().coverageCompletion.active,null);
+  t+=6*60000;await runAutomation({home,store,deps,now:()=>t});assert(readState().owned[sha].deletedAt);assert.equal(fs.existsSync(first.owned[sha].file),false);assert.equal(Object.keys(readState().coverageCompletion.used).length,1);assert.equal(store.list({kind:'plan',payloadKind:'coverage-completion-hold-v1'}).length,1);return;
+ }
  assert.equal(r.status,'completed',r.reason);assert.equal(downloads,1);assert.equal(ordinary,1);assert.equal(reuse,1);assert.equal(seen.length,10);assert.equal(r.coverageReuse.status,'partial');
  const next=await runAutomation({home,store,deps,force:true});
  assert.equal(next.status,'completed',next.reason);assert.equal(downloads,1);assert.equal(ordinary,1);assert.equal(reuse,1); // one-hour reuse backoff
-}));
+});}
+
+test('automatic domain resume after ordinary admission reuses retained canonical artifact once without acquisition or baseline replay',()=>coverageResumeFixture());
+test('delete-after-test exact partial hold completes 27 unique observed cases and then releases ordinary artifact',()=>coverageResumeFixture({hold:true}));
+test('balanced terminal group exact partial hold completes without repeated ordinary configuration',()=>coverageResumeFixture({hold:true,balanced:true}));
+test('active exact hold does not starve ordinary discovery between dedicated slots',()=>coverageResumeFixture({hold:true,balanced:true,fairness:true}));
+test('keep-best retains leading artifact while weaker terminal partial receives one bounded hold',()=>coverageResumeFixture({hold:true,balanced:true,initialBest:true}));
+test('stale runner source releases hold without cross-cohort reuse',()=>coverageResumeFixture({hold:true,balanced:true,releaseMode:'stale'}));
+test('expired hold releases without inventing missing scorecard cases',()=>coverageResumeFixture({hold:true,balanced:true,releaseMode:'expired'}));
+test('terminal exact-cohort failed reuse releases hold without pretending full coverage',()=>coverageResumeFixture({hold:true,balanced:true,releaseMode:'failed'}));
+test('restart recovers archive-first orphan exact hold and never repeats its opportunity',()=>coverageResumeFixture({hold:true,balanced:true,releaseMode:'orphan'}));
 
 test('EAGLE3 architecture is static draft-only; no standalone download and no fabricated benchmark',()=>exchange(async(home,store)=>{
  configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',benchmarkMode:'inference'}});

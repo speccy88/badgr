@@ -51,3 +51,16 @@ test('all-completed permits exact finalized retained low-score quick cohort with
  assert(await selectCoverageReuse(f.args));
  for(const mutate of [r=>r.quick.payload.summary.attempted=3,r=>r.quick.payload.summary.cancelled=1,r=>r.quick.payload.summary.infrastructureFailures=1,r=>r.args.verifyChain=()=>{throw Error('unfinalized')}]){const g=fixture();g.settings.domainStudyPolicy='all-completed';g.quick.payload.summary.attempted=4;mutate(g);assert.equal(await selectCoverageReuse(g.args),null);}
 });
+test('ranked retention-only inspection favors independently guarded Quick quality and due dispatch still obeys exact cohort/backoff',async()=>{
+ const a=fixture(),b=fixture();a.settings.domainStudyPolicy='all-completed';b.settings.domainStudyPolicy='all-completed';
+ const Y='e'.repeat(64);a.quick.payload.summary.attempted=4;a.quick.payload.summary.strictSuccessRate=0;a.quick.payload.summary.correctTasksPerMinute=0;b.quick.payload.summary.attempted=4;
+ b.candidate.sha256=Y;b.manifest.artifactSha256=Y;b.cohortId=stableHash(b.manifest);b.life.payload.artifactId='sha256:'+Y;b.life.payload.reportIds=['bq','bh','bb'];
+ a.state.attempts.second={...b.state.attempts.key,sha256:Y};a.state.owned[Y]={file:'/other',sha256:Y};a.args.candidates=[a.candidate,b.candidate];a.args.store={findCompletedAutomation:key=>key==='second'?b.life:a.life,get:id=>({q:a.quick,h:a.held,b:{id:'b',payload:{kind:'coverage-batch',cohortId:a.cohortId,manifest:a.manifest}},bq:b.quick,bh:b.held,bb:{id:'bb',payload:{kind:'coverage-batch',cohortId:b.cohortId,manifest:b.manifest}}}[id])};
+ a.args.verifyChain=(_store,id)=>({known:new Set(['a']),ordered:[{payload:{batchId:id===b.cohortId?'bb':'b'}}]});
+ const strongest=await selectCoverageReuse({...a.args,rankChoices:true});assert.equal(strongest.artifactSha,Y);
+ a.state.coverageReuse[b.cohortId]={calls:1,nextRetryAt:now+60000};
+ const held=await selectCoverageReuse({...a.args,rankChoices:true,allowBackoff:true});assert.equal(held.artifactSha,Y); // inspect only
+ assert.throws(()=>reserveCoverageReuse(a.state,held,now),/reservation/);
+ assert.equal(await selectCoverageReuse({...a.args,preferredCohort:b.cohortId}),null); // dispatch cannot bypass backoff
+ assert.equal((await selectCoverageReuse({...a.args,rankChoices:true})).artifactSha,X);
+});
