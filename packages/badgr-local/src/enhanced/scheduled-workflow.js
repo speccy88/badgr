@@ -24,6 +24,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {envelope,stableHash} from './store.js';
 import {runScheduled} from './schedule-runner.js';
 import {detectHardware,parseLinuxMem,parseMacVm} from './hardware.js';
+import {lfm3ArtifactModality} from './lfm3-capability.js';
 import {readGgufMetadata,fromGguf} from './gguf.js';
 import {standaloneModelRole} from './compatibility.js';
 import {hostLoadingAdmission} from './host-loading-admission.js';
@@ -66,7 +67,8 @@ function candidate(c){
  if(c.backend.kind==='llama.cpp-cpu'&&options.config.gpuLayers!==undefined&&options.config.gpuLayers!==0)throw Error('CPU run must not offload to GPU');
  const sha256=c.sha256.toLowerCase(),artifactId='sha256:'+sha256;
  const key=artifactId+':'+stableHash({kind:options.kind,binary:options.binary,config:options.config,engineProfile:options.engineProfile??null,optimization:options.optimization??null}).slice(0,32);
- return {id:c.id,key,artifactId,sha256,revision:/^[a-f0-9]{40}$/.test(c.revision??'')?c.revision:null,modelPath:c.modelPath,modelName:c.modelName,backend:options};
+ const modality=lfm3ArtifactModality(sha256,c.revision),modelName=modality==='text-only-decoder'?c.modelName.slice(0,180)+' (text-only decoder)':c.modelName;
+ return {id:c.id,key,artifactId,sha256,revision:/^[a-f0-9]{40}$/.test(c.revision??'')?c.revision:null,modelPath:c.modelPath,modelName,backend:options};
 }
 function studySettings(value,contextTokens){
  if(value===undefined)return null;
@@ -168,6 +170,7 @@ async function preflightDefault(c,info,config,s,home,{store,now=Date.now}={}){
  const metadata=await readGgufMetadata(info.actual,{maxBytes:64*2**20}),shape=fromGguf(metadata);
  const modelRole=standaloneModelRole(shape);
  if(modelRole.standaloneEligible===false)return {allowed:false,reason:modelRole.reason,modelRole};
+ if(shape.architecture==='dory2')return {allowed:false,reason:'Dory2 requires distinct verified recurrent runtime and loop-aware fit proof'};
  const hw=await detectHardware({diskPath:home,llamaBinary:c.backend.binary});
  if(!s.allowBattery&&await onAc()!==true)return {allowed:false,reason:'Battery operation or unknown AC state'};
  const load=os.loadavg()[0]/Math.max(1,os.availableParallelism());
@@ -181,11 +184,11 @@ async function preflightDefault(c,info,config,s,home,{store,now=Date.now}={}){
  if(cacheBudget>s.maxMemoryBytes)return {allowed:false,reason:'SSD lookup cache budget exceeds configured host memory ceiling'};
  let modelBudget=info.size*1.2+GIB; // safe-fit conservative coarse gate
  let fit=null;
- if(s.fitPolicy==='maximum-capacity'){
+ if(s.fitPolicy==='maximum-capacity'||['lfm3','dory2'].includes(shape.architecture)){
   // Use the actual local artifact, not catalog guesses; repeated after SHA verification.
   const launch=c.backend.config;
   if(c.backend.kind!=='llama.cpp-cpu'&&launch.gpuLayers!==undefined&&launch.gpuLayers<shape.layers+1)return {allowed:false,reason:'Maximum capacity supports full GPU offload only; choose sufficient gpuLayers'};
-  fit=evaluateFitPolicy({format:'gguf',complete:metadata.complete,weightBytes:info.size,shape},hw,{runtime:c.backend.kind,contextTokens:s.contextTokens,fitPolicy:s.fitPolicy,minRamBytes:s.minRamBytes,minVramBytes:s.minVramBytes,cacheTypeK:launch.cacheTypeK??'f16',cacheTypeV:launch.cacheTypeV??'f16',microbatch:launch.microbatchSize??512});
+  fit=evaluateFitPolicy({format:'gguf',complete:metadata.complete,weightBytes:info.size,artifactSha:c.sha256,revision:c.revision,shape},hw,{runtime:c.backend.kind,contextTokens:s.contextTokens,fitPolicy:s.fitPolicy,minRamBytes:s.minRamBytes,minVramBytes:s.minVramBytes,maxMemoryBytes:s.maxMemoryBytes,cacheTypeK:launch.cacheTypeK??'f16',cacheTypeV:launch.cacheTypeV??'f16',microbatch:launch.microbatchSize??512});
   if(!fit.allowed)return {allowed:false,deferable:['Insufficient host RAM headroom','Outside guarded GPU headroom','Outside guarded RAM headroom'].includes(fit.reason),reason:fit.reason};
   modelBudget=fit.requiredBytes;
  }

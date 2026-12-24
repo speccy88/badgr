@@ -1,3 +1,4 @@
+import {pinnedLfm3Artifact,verifiedLfm3Capability} from './lfm3-capability.js';
 /** Conservative, advisory memory estimates. No success claim until launch/telemetry tests.
  * Inspired by Hermes Agent local-runtime's separation of weights, context and budget; independent implementation.
  */
@@ -8,8 +9,28 @@ const known=(n)=>Number.isFinite(n)&&n>=0;
 const finiteArray=(v,i)=>Array.isArray(v)?v[i]:v;
 const runtimeFormats={'llama.cpp':['gguf'],'llama.cpp-cpu':['gguf'],'llama.cpp-cuda':['gguf'],'llama.cpp-metal':['gguf'],'llama.cpp-vulkan':['gguf'],'llama.cpp-rocm':['gguf'],mlx:['mlx'],'mlx-lm':['mlx'],ollama:['ollama','gguf'],vllm:['safetensors'],'openai-compatible':[]};
 const bits={'f16':2,'bf16':2,'f32':4,'q8_0':34/32,'q4_0':18/32};
+// Official LFM3 24-layer layout from the exact complete GGUF header.
+// b13688 src/models/lfm3.cpp marks KV-head zero as shortconv recurrent;
+// src/llama-hparams.cpp:n_embd_r = n_embd*(shortconv_l_cache-1), and
+// llama-model.cpp allocates hybrid recurrent R/S as F32. All attention
+// layers are conservatively budgeted at full context; no SWA saving assumed.
+function lfm3KvEstimate(s,{contextTokens,concurrency,cacheTypeK,cacheTypeV}){
+ const fail=reason=>({bytes:null,reason});
+ if(!Number.isSafeInteger(contextTokens)||contextTokens<=0||concurrency!==1||cacheTypeK!=='f16'||cacheTypeV!=='f16')return fail('LFM3 exact guarded accounting currently requires one sequence and F16 attention cache');
+ const expectedHeads=[0,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0,4,0],expectedSwa=Array.from({length:24},(_,i)=>[4,8,12,16,20].includes(i));
+ const expectedTypes=expectedHeads.map((n,i)=>n===0?'recurrent':expectedSwa[i]?'sliding':'full');
+ if(s.metadataComplete!==true||!['gguf-header','gguf-owned-header','gguf-resumable-prefix'].includes(s.metadataSource)||s.layers!==24||s.hiddenSize!==2048||s.attentionHeads!==16||s.keyHeadDim!==128||s.valueHeadDim!==128||s.vocabSize!==128000||s.shortconvCacheLength!==7||s.slidingWindow!==256||!Array.isArray(s.kvHeads)||s.kvHeads.length!==24||!s.kvHeads.every((n,i)=>n===expectedHeads[i])||!Array.isArray(s.slidingWindowPattern)||s.slidingWindowPattern.length!==24||!s.slidingWindowPattern.every((n,i)=>[0,1,true,false].includes(n)&&Boolean(n)===expectedSwa[i])||!Array.isArray(s.layerTypes)||s.layerTypes.length!==24||!s.layerTypes.every((t,i)=>t===expectedTypes[i]))return fail('LFM3 requires complete exact authoritative hybrid GGUF layout and shortconv cache');
+ const alignedTokens=Math.ceil(contextTokens/256)*256,attentionBytes=11*alignedTokens*4*(128*2+128*2);
+ const recurrentStateBytes=13*2048*(7-1)*4;
+ // Reserve one extra complete recurrent state and a separate 64MiB hybrid
+ // alignment/scratch allowance; generic runtime/weights/logit overhead remains.
+ const recurrentReserveBytes=recurrentStateBytes,hybridScratchBytes=64*MIB;
+ return {bytes:attentionBytes+recurrentStateBytes+recurrentReserveBytes+hybridScratchBytes,attentionBytes,recurrentStateBytes,recurrentReserveBytes,hybridScratchBytes,fullLayers:11,slidingLayers:0,recurrentLayers:13,assumptions:['Verified LFM3 physical 6 full + 5 SWA + 13 shortconv layout','Conservative full-context attention upper bound including SWA layers, 256-token alignment','Shortconv F32 state, one extra complete recurrent state reserve, 64 MiB hybrid scratch reserve; not measured allocation']};
+}
 export function kvEstimate(model,{contextTokens=8192,concurrency=1,cacheType='f16',cacheTypeK=cacheType,cacheTypeV=cacheType,respectSlidingWindow=false}={}) {
   const s=model.shape??model;
+  if(s.architecture==='lfm3')return lfm3KvEstimate(s,{contextTokens,concurrency,cacheTypeK,cacheTypeV});
+  if(s.architecture==='dory2')return {bytes:null,reason:'Dory2 looped GDP/attention accounting and explicit runtime identity unavailable'};
   if((s.architecture??'').match(/(?:mamba|rwkv|recurrent|jamba|retnet|hybrid)/i)&&!Array.isArray(s.layerTypes)&&!Array.isArray(s.kvHeads))return {bytes:null,reason:'hybrid/recurrent architecture requires explicit layer shapes'};
   if(!Number.isSafeInteger(contextTokens)||contextTokens<=0||!Number.isSafeInteger(concurrency)||concurrency<=0||!bits[cacheTypeK]||!bits[cacheTypeV])return {bytes:null,reason:'invalid context, concurrency or cache type'};
   if(!Number.isInteger(s.layers)||s.layers<1||s.layers>4096)return {bytes:null,reason:'layer count unavailable'};
@@ -78,6 +99,8 @@ function runtimeStatus(model,hardware,options){
   if(r?.available!==true)return {state:'unknown',reason:'installed runtime status unknown'};
   const architecture=model.shape?.architecture??model.architecture;
   if(!architecture)return {state:'unknown',reason:'architecture unavailable'};
+  if(architecture==='dory2')return {state:'unsupported',reason:'Dory2 requires distinct verified recurrent runtime and loop-aware fit proof'};
+  if(architecture==='lfm3'){const artifact=pinnedLfm3Artifact(model);if(runtime!=='llama.cpp-cuda'||!artifact||!verifiedLfm3Capability(r.lfm3ArchitectureEvidence))return {state:'unsupported',reason:'LFM3 requires exact pinned official artifact and verified official b13688 CUDA runtime'};return {state:'supported',reason:'Exact official LFM3 text runtime capability; guarded launch still required',architectureEvidence:{...r.lfm3ArchitectureEvidence,artifact}};}
   if(r.supportedArchitectures?.length&&!r.supportedArchitectures.includes(architecture))return {state:'unsupported',reason:'not in runtime architecture capabilities'};
   const verified=options.verifiedRuntime===true||r.supportedArchitectures?.includes(architecture)===true;
   return {state:verified?'supported':'unknown',reason:verified?'runtime architecture capability declared; launch still required':'installed runtime found; architecture support unverified'};
@@ -110,7 +133,7 @@ export function estimateCompatibility(model,hardware,options={}){
   const overheadRange=number(weights)?{lowerBytes:Math.ceil(256*MIB+weights*.02+(number(s.vocabSize)?s.vocabSize*4:0)),upperBytes:Math.ceil(1536*MIB+weights*.10+logits),source:'uncalibrated-scenario-range'}:null;
   // Deliberately clearly labelled estimate; 1 GiB baseline plus 5% of model weights.
   const overhead=options.runtimeOverheadBytes??(number(weights)?GIB+Math.ceil(weights*.05)+logits:null);
-  const output={source:'estimated',runtime,contextTokens,concurrency,weightsBytes:weights,kvBytes:kv.bytes,overheadBytes:overhead,
+  const output={source:'estimated',runtime,contextTokens,concurrency,weightsBytes:weights,kvBytes:kv.bytes,...(s.architecture==='lfm3'?{hybridMemoryEvidence:kv}:{}),overheadBytes:overhead,
     totalBytes:null,overheadRange,budget,placement:'insufficient-information',status:'insufficient-information',reasons:[],speed:{promptTokensPerSecond:null,generationTokensPerSecond:null,source:'unavailable'}};
   if(runtime.state==='unsupported'){output.status='unsupported-runtime';output.reasons.push(runtime.reason);return output;}
   if(number(s.contextLength)&&contextTokens>s.contextLength){output.status='unsupported-context';output.reasons.push('requested context exceeds declared native context');return output;}
