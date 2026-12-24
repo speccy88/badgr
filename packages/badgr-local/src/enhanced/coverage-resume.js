@@ -140,7 +140,7 @@ export async function collectQuickExecutionProof({seed,...args}){
  const {protocol,fixtureProtocol,caseFingerprints,...execution}=manifest;
  return {...execution,quickRawHashes:Object.fromEntries(buildCases('quick',seed).map(c=>[c.id,rawHash(c)]))};
 }
-function validTrial(identity,c,t){
+export function validCoverageTrial(identity,c,t){
  const m=identity.manifest;
  return !!(t&&t.id===c.id&&t.version===c.version&&t.category===c.category&&t.mode===c.mode&&t.seed===c.seed&&t.model===m.adapter.model&&t.adapter===m.adapter.kind&&t.framework==='reference'&&t.frameworkVersion===null&&t.fixtureHash===rawHash(c.fixture)&&(!c.priorMessages||t.priorMessagesHash===rawHash(c.priorMessages))&&stableHash(t.budget??null)===stableHash({...DEFAULT_BUDGET,...c.budget,...m.budget})&&(c.mode!=='agent'||stableHash(t.isolation??null)===stableHash(m.sandbox))&&measured.has(t.status)&&typeof t.strictSuccess==='boolean'&&(t.status==='completed')===t.strictSuccess&&Number.isFinite(t.elapsedSeconds)&&t.elapsedSeconds>0);
 }
@@ -164,7 +164,7 @@ export function recoverCoverage({store,identity}){
    if(!c||ids.has(ref.caseId)||ref.caseFingerprint!==stableHash(c))throw Error('Conflicting fixture archive; no repeated work');
    ids.add(ref.caseId);
    const rec=store.get(ref.trialId),q=rec?.payload,t=q?.trial;
-   if(rec?.kind!=='agent'||q?.kind!=='coverage-trial'||q.cohortId!==identity.cohortId||q.scheduleRunId!==p.scheduleRunId||q.artifactId!==p.artifactId||!validTrial(identity,c,t))throw Error('Coverage archive evidence unavailable/corrupt');
+   if(rec?.kind!=='agent'||q?.kind!=='coverage-trial'||q.cohortId!==identity.cohortId||q.scheduleRunId!==p.scheduleRunId||q.artifactId!==p.artifactId||!validCoverageTrial(identity,c,t))throw Error('Coverage archive evidence unavailable/corrupt');
    if(known.has(c.id))throw Error('Duplicate measured case in same cohort; no repeated work or ranking');
    known.set(c.id,{trialId:rec.id,batchId:row.id,caseId:c.id,caseFingerprint:ref.caseFingerprint,trial:t});
   }
@@ -195,7 +195,7 @@ export async function runCoverageBatch({identity,store,adapter,sandbox,batchCap,
    const matches=(result.results??[]).filter(t=>t.id===c.id);
    if(matches.length!==1)continue;
    const t=matches[0];actual.push(c.id);
-   if(!validTrial(identity,c,t))continue;
+   if(!validCoverageTrial(identity,c,t))continue;
    const ref={caseId:c.id,caseFingerprint:stableHash(c),trialId:record('agent',{kind:'coverage-trial',cohortId:identity.cohortId,fixtureProtocol:identity.manifest.fixtureProtocol,trial:t})};
    refs.push(ref);known.set(c.id,{...ref,trial:t});
   }

@@ -13,8 +13,15 @@ import {metadataIdentity} from '../../src/enhanced/file-identity.js';
 import {atomicPrivateJson,stableHash} from '../../src/enhanced/store.js';
 import {configurationScope,researchArtifactKey} from '../../src/enhanced/config-research.js';
 import {failedCohortProof} from '../../src/enhanced/failed-cohort-retirement-proof.js';
+import {coverageManifest,hardwareProfile,summarizeCoverage} from '../../src/enhanced/coverage-resume.js';
+import {buildDomainCases,selectDomainCases,summarizeDomainScorecard} from '../../src/enhanced/domain-scorecard.js';
+import {DEFAULT_BUDGET,buildCases} from '../../src/enhanced/fixtures/suites.js';
+const rawHash=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+const sandbox={verified:true,adapter:'rootless-podman',imageId:'sha256:'+'a'.repeat(64),memoryMiB:256,cpus:1,maxPids:64};
+const runnerFiles=[{path:'packages/badgr-local/src/enhanced/agent.js',sha256:'a'.repeat(64),gitBlob:'b'.repeat(40)}],runnerProof={protocol:'verified-git-closure-v1',commit:'b'.repeat(40),files:runnerFiles,closureDigest:stableHash(runnerFiles)};
+const rawTrial=(c,m,status='model_failure')=>({id:c.id,version:c.version,category:c.category,mode:c.mode,seed:c.seed,budget:{...DEFAULT_BUDGET,...c.budget,...m.budget},model:m.adapter.model,adapter:m.adapter.kind,framework:'reference',frameworkVersion:null,fixtureHash:rawHash(c.fixture),...(c.priorMessages?{priorMessagesHash:rawHash(c.priorMessages)}:{}),isolation:c.mode==='agent'?m.sandbox:null,status,strictSuccess:status==='completed',elapsedSeconds:2});
 const DEFAULT_SHA='a'.repeat(64),sha=DEFAULT_SHA,now=Date.parse('2026-12-24T08:00:00Z'),G=2**30;
-const hardware={platform:'linux',runtimes:{'llama.cpp-cuda':{version:'fixture'}}},runtime='llama.cpp-cuda',settings={researchMode:'balanced',researchKnobs:'all',ssdMode:'off',benchmarkMode:'agent',maxResearchConfigs:2,maxMemoryGiB:8,binary:'fixture',fitPolicy:'maximum-capacity'};
+const hardware={source:'detected',platform:'linux',release:'fixture',architecture:'x64',cpu:{model:'fixture',logicalCores:2},memory:{totalBytes:8*G,unified:false},gpus:[{name:'fixture GPU',vendor:'nvidia',totalBytes:8*G,driverVersion:'fixture',pcieGeneration:2,pcieWidth:16}],runtimes:{'llama.cpp-cuda':{version:'fixture'}}},runtime='llama.cpp-cuda',settings={researchMode:'balanced',researchKnobs:'all',ssdMode:'off',benchmarkMode:'agent',maxResearchConfigs:2,maxMemoryGiB:8,contextTokens:4096,binary:'fixture',fitPolicy:'maximum-capacity'};
 const scope=nativeScope(hardware,runtime,settings),scopeFor=h=>nativeScope(h,runtime,settings);
 function fixture(sha=DEFAULT_SHA,ownedOverride=null,settingsOverride=null){
  const localSettings=settingsOverride??settings;
@@ -25,13 +32,17 @@ function fixture(sha=DEFAULT_SHA,ownedOverride=null,settingsOverride=null){
  const preview={settings:localSettings,hardware,runtime,scope,candidates:[{sha256:sha,installed:false,acquired:{owned:true,resumeBytes:0},configurationPlanVerified:true,configurations:cfgs}]};
  const create=(cfg,i)=>{
   const s=configurationScope(scope,{binary:localSettings.binary,version:'fixture',fitPolicy:localSettings.fitPolicy,configuration:cfg}),key=researchArtifactKey(s,sha),common={scheduled:true,artifactId:'sha256:'+sha,scheduleRunId:'schedule-'+i,automationIdentity:key,benchmarkMode:'agent',model:'fixture/model',hardware};
-  const life={id:'life-'+i,kind:'plan',at:new Date(now-1000).toISOString(),payload:{...common,kind:'scheduled-result',runId:common.scheduleRunId,stage:i?'coverage-resume':'load',completed:false,failure:'guard failure',reportIds:[],memorySafety:{kind:runtime,ceilingBytes:8*G,cleanup:{attempted:true,confirmed:true},processSamples:6,peakSwapBytes:0,baselineSwapouts:50,swapoutDelta:1,killRequested:true,killAccepted:true,residency:i?'gpu-reported-full':null,strictCudaEvidence:{state:'verified'},breach:{code:'host_swap_pressure',phase:i?'inference':'loading'}}}};
+  const life={id:'life-'+i,kind:'plan',at:new Date(now-1000).toISOString(),payload:{...common,kind:'scheduled-result',runId:common.scheduleRunId,stage:i?'coverage-resume':'load',completed:false,failure:'guard failure',reportIds:[],engineEvidence:{version:'fixture'},memorySafety:{kind:runtime,ceilingBytes:8*G,cleanup:{attempted:true,confirmed:true},processSamples:6,peakSwapBytes:0,baselineSwapouts:50,swapoutDelta:1,killRequested:true,killAccepted:true,residency:i?'gpu-reported-full':null,strictCudaEvidence:{state:'verified'},breach:{code:'host_swap_pressure',phase:i?'inference':'loading'}}}};
   state.attempts[key]={sha256:sha,scope:s,workloadScope:scope,configuration:cfg,status:'failed',attempt:1,archiveIds:[life.id],retryAt:new Date(now-1).toISOString()};
   rows.push(life);return {life,common,key};
  };
  const a=create(cfgs[0],0),b=create(cfgs[1],1);
- const manifest={artifactSha256:sha,protocol:'coverage-resume-v1',fixtureProtocol:'domain-scorecard-v1'},cohortId=stableHash(manifest),trial={id:'coverage-trial',kind:'agent',payload:{...b.common,kind:'coverage-trial',cohortId,fixtureProtocol:manifest.fixtureProtocol,trial:{id:'case-a',status:'completed',score:1}}};
- const batch={id:'coverage-batch',kind:'plan',payload:{...b.common,kind:'coverage-batch',cohortId,manifest,status:'partial',priorMeasured:0,newMeasured:1,coverageReport:{complete:false,expected:27,measured:1},trialRefs:[{caseId:'case-a',caseFingerprint:'c'.repeat(64),trialId:trial.id}]}};
+ const launchConfig={...cfgs[1].launchConfig,contextTokens:localSettings.contextTokens,microbatchSize:512,cacheTypeV:'f16'};
+ const {manifest,cohortId}=coverageManifest({protocol:'domain-scorecard-v1',artifactSha256:sha,revision:own.sourceVariant.revision,instance:'a'.repeat(64),engine:{executable:'a'.repeat(64),version:'fixture',libraries:[]},hardware:hardwareProfile(hardware,runtime),launchConfig,actualConfig:launchConfig,args:['-m','model','--port','123'],sandbox,budget:{context:4096,maxTokens:768},adapter:{kind:runtime,model:'fixture/model'},runnerHashes:Object.fromEntries(['agent.js','runtime.js','scheduled-workflow.js','coverage-resume.js','domain-scorecard.js','professional-work.js','fixtures/suites.js'].map(k=>[k,'a'.repeat(64)])),residency:'gpu-reported-full',runnerSourceProof:runnerProof});
+ const universe=buildDomainCases(),c=universe[0],t=rawTrial(c,manifest);
+ const trial={id:'coverage-trial',kind:'agent',payload:{...b.common,kind:'coverage-trial',cohortId,fixtureProtocol:manifest.fixtureProtocol,trial:t}};
+ const ref={caseId:c.id,caseFingerprint:stableHash(c),trialId:trial.id};
+ const batch={id:'coverage-batch',kind:'plan',payload:{...b.common,kind:'coverage-batch',cohortId,manifest,status:'partial',priorMeasured:0,newMeasured:1,missingBefore:27,plannedCaseIds:[c.id],attemptedCaseIds:[c.id],coverageReport:summarizeCoverage({identity:{manifest,cohortId},cases:universe,known:new Map([[c.id,{...ref,trial:t}]])}),trialRefs:[ref]}};
  const unavailable={id:'unavailable',kind:'plan',payload:{...b.common,kind:'coverage-finalization-unavailable',batchId:batch.id,lifecycleId:b.life.id,reason:'source-or-guard-proof-unavailable'}};
  b.life.payload.reportIds.push(batch.id);rows.push(batch,trial,unavailable);
  const store={get:id=>rows.find(r=>r.id===id),list:({kind,payloadKind}={})=>rows.filter(r=>(!kind||r.kind===kind)&&(!payloadKind||r.payload.kind===payloadKind)),listScheduledAutomation:key=>rows.filter(r=>r.payload.kind==='scheduled-result'&&r.payload.automationIdentity===key),findLatestScheduledAutomation:key=>store.listScheduledAutomation(key)[0],findCompletedAutomation:key=>store.listScheduledAutomation(key).find(r=>r.payload.completed),findCoverageLifecycle:id=>{const a=rows.filter(r=>r.payload.kind==='scheduled-result'&&r.payload.scheduleRunId===id);return a.length===1?a[0]:null;},listCoverageFinalizations:id=>rows.filter(r=>r.payload.kind==='coverage-finalization'&&r.payload.cohortId===id),retirementHistoryEvidence:()=>rows.map(r=>({id:r.id,target:r.payload.artifactId==='sha256:'+sha,finalization:r.payload.kind==='coverage-finalization'}))};
@@ -57,6 +68,11 @@ test('failed cohort retirement proof refuses pending retry, unknown cleanup, hol
   f=>f.rows.splice(f.rows.indexOf(f.unavailable),1),
   f=>f.trial.payload.trial.id='different',
   f=>f.batch.payload.priorMeasured=1,
+  f=>f.batch.payload.manifest.revision='b'.repeat(40),
+  f=>f.batch.payload.trialRefs[0].caseFingerprint='b'.repeat(64),
+  f=>f.batch.payload.attemptedCaseIds.push(f.batch.payload.attemptedCaseIds[0]),
+  f=>f.trial.payload.trial.status='cancelled',
+  f=>f.batch.payload.coverageReport.measured=2,
   f=>f.store.retirementHistoryEvidence=()=>Array.from({length:9998},(_,i)=>({id:String(i)}))
  ]){const f=fixture();mutate(f);assert.throws(f.verify);}
 });
@@ -100,10 +116,13 @@ test('late independent advanced evidence after publication causes unresolved int
 }));
 
 test('direct domain partial report and raw trial remain archived, never claim no trials',()=>{
- const f=fixture(),r={id:'domain-run',kind:'agent',payload:{...f.b.common,kind:'run',level:'domain-scorecard-v1',runId:'domain-run-id',summary:{measured:4},domainScorecard:{protocol:'domain-scorecard-v1',scope:'dedicated',complete:false}}};
- const t={id:'domain-trial',kind:'agent',payload:{...f.b.common,kind:'trial',level:r.payload.level,runId:r.payload.runId,trial:{id:'case-b',status:'completed'}}};
- f.rows.push(r,t);f.b.life.payload.reportIds.push(r.id);
- const p=f.verify();assert.equal(p.directDomainMeasuredCount,4);assert.equal(p.partialCoverageTrialCount,1);assert(p.records.some(x=>x.id===t.id));
+ const f=fixture(),m=f.batch.payload.manifest,cases=selectDomainCases(9),raw=cases.slice(0,5).map((c,i)=>rawTrial(c,m,i===4?'cancelled':'model_failure'));
+ const r={id:'domain-run',kind:'agent',payload:{...f.b.common,kind:'run',level:'domain-scorecard-v1',runId:'domain-run-id',summary:{measured:4,attempted:5,strictSuccessRate:0},requestedCases:9,completedCases:5,caseIds:cases.map(c=>c.id),profileConfig:{launchConfig:m.launchConfig,budget:m.budget},domainScorecard:summarizeDomainScorecard({cases,results:raw,budget:m.budget,maxCases:9})}};
+ const ts=raw.map((trial,i)=>({id:'domain-trial-'+i,kind:'agent',payload:{...f.b.common,kind:'trial',level:r.payload.level,runId:r.payload.runId,trial}}));
+ f.rows.push(r,...ts);f.b.life.payload.reportIds.push(r.id);
+ const p=f.verify();assert.equal(p.directDomainMeasuredCount,4);assert.equal(p.partialCoverageTrialCount,1);assert(p.records.some(x=>x.id===ts[0].id));
+ r.payload.summary.measured=5;assert.throws(f.verify,/claimed measurement differs/);r.payload.summary.measured=4;
+ f.rows.splice(f.rows.indexOf(ts[0]),1);assert.throws(f.verify,/raw trial roster/);f.rows.push(ts[0]);
  r.payload.domainScorecard.complete=true;assert.throws(f.verify,/not incomplete/);
 });
 test('changed settings, executable or owner after review cannot authorize retirement; late cancellation preserves file',{skip:process.platform!=='linux'},()=>diskFixture(async({f,args,output,bytes,stateFile})=>{
@@ -116,3 +135,14 @@ test('changed settings, executable or owner after review cannot authorize retire
  await assert.rejects(reviewFailedCohortRetirement({...args,confirmDigest:next.digest,signal:cancel.signal}),/intent unresolved/);
  assert.deepEqual(await fs.readFile(output),bytes);assert(failedCohortRetirementBlocks(JSON.parse(await fs.readFile(stateFile)),f.store).unsettled);
 }));
+
+test('failed ordinary performance and Quick raw records are preserved; partial legacy projection is not a complete domain score',()=>{
+ const f=fixture(),m=f.batch.payload.manifest,cs=buildCases('quick',42),raw=cs.map(c=>rawTrial(c,m));
+ const q={id:'quick-run',kind:'agent',payload:{...f.b.common,kind:'run',level:'quick',runId:'quick-run-id',profileConfig:{seed:42,launchConfig:m.launchConfig,budget:m.budget},requestedCases:4,completedCases:4,caseIds:cs.map(c=>c.id),summary:{measured:4,attempted:4,strictSuccessRate:0},domainScorecard:summarizeDomainScorecard({scope:'legacy-partial',cases:cs,results:raw,budget:m.budget})}};
+ f.rows.push(q,...raw.map((trial,i)=>({id:'quick-trial-'+i,kind:'agent',payload:{...f.b.common,kind:'trial',level:'quick',runId:q.payload.runId,trial}})));f.b.life.payload.reportIds.push(q.id);
+ const p={id:'perf-run',kind:'performance',payload:{...f.b.common,kind:'run',runId:f.b.common.scheduleRunId,profileConfig:{launchConfig:m.launchConfig},trials:[{caseId:'a',status:'ok'},{caseId:'b',status:'infrastructure_error'}],summary:{completed:1}}};
+ f.rows.push(p,...p.payload.trials.map((trial,i)=>({id:'perf-trial-'+i,kind:'performance',payload:{...f.b.common,kind:'trial',runId:p.payload.runId,trial:{...trial}}})));f.b.life.payload.reportIds.push(p.id);
+ assert(f.verify().records.some(x=>x.id===q.id));assert(f.verify().records.some(x=>x.id===p.id));
+ q.payload.summary.measured=3;assert.throws(f.verify,/Quick summary differs/);q.payload.summary.measured=4;
+ p.payload.trials[0].status='changed';assert.throws(f.verify,/Raw performance observation roster/);
+});
