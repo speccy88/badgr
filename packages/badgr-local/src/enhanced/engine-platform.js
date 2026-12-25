@@ -8,7 +8,8 @@ import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
 import {engineRegistry,installedEngineCapabilities} from './engine-profile.js';
 import {inventoryEngineInstallations} from './engine-inventory.js';
-import {supportedLaunchKnobs,createBackend} from './runtime.js';
+import {supportedLaunchKnobs} from './runtime.js';
+import {attachedProbeEndpoint,probeAttachedMetadata} from './attached-engine-probe.js';
 import {parseLlamaDevices,parseLlamaVersion} from './hardware.js';
 import {lockedHash,verifyHashProofs} from './coverage-resume.js';
 import {stableHash} from './store.js';
@@ -122,24 +123,15 @@ export async function probeEngineAdapter(engineId,{binary,expectedSha256,signal,
  * here: all owned launch/inference/unload authority stays in the existing
  * scheduled workflow or a separately reviewed native adapter with its guard.
  * A reachable endpoint is not exact engine/device identity. */
-export function createAttachedEngineAdapter(engineId,{baseURL,kind,fetchImpl,model,apiKey,catalog=null}={}){
+export function createAttachedEngineAdapter(engineId,{baseURL,kind,apiKey,catalog=null}={}){
  const a=listEngineAdapters({catalog}).find(x=>x.engineId===engineId);
  if(!a||a.adapterKind!=='attached'||!a.backendKinds.includes(kind??a.backendKinds[0]))throw Error('No supported attached adapter');
- if(typeof baseURL!=='string'||!baseURL)throw Error('Explicit loopback endpoint required');
- const fetchBounded=async(url,options)=>{
-  const response=await (fetchImpl??globalThis.fetch)(url,{...options,redirect:'error'});
-  if(!response.ok)return response;
-  if(!response.body)throw Error('Missing endpoint response');
-  const reader=response.body.getReader(),parts=[];let size=0;
-  try{for(;;){const x=await reader.read();if(x.done)break;if(!(x.value instanceof Uint8Array)||size+x.value.byteLength>2*2**20)throw Error('Endpoint metadata exceeds byte limit');size+=x.value.byteLength;parts.push(x.value);}}
-  catch(e){await reader.cancel().catch(()=>{});throw e;}finally{reader.releaseLock();}
-  return new Response(Buffer.concat(parts.map(x=>Buffer.from(x))),{status:response.status,headers:{'content-type':'application/json'}});
- };
- const runtime=createBackend({kind:kind??a.backendKinds[0],baseURL,fetchImpl:fetchBounded,model,apiKey,allowUnload:false});
- return Object.freeze({engineId,adapterKind:'attached',async probe(){const value=await runtime.probe();
-  return {engineId,projectId:engineId,implementationFamily:'unknown',execution:{ownership:'borrowed-protocol-only',measurementScope:'none-metadata-only'},provenance:'loopback-protocol-response',adapterKind:'attached',availability:'probe-verified',identity:{version:typeof value.version==='string'&&/^[0-9A-Za-z.+_-]{1,80}$/.test(value.version)?value.version:null,executableDigest:null,probeDigest:null},
-   capabilities:{formats:unknown(),backends:unknown(),optimizations:unknown()},protocol:{reachable:value.reachable===true,modelCount:Array.isArray(value.models)?value.models.length:0,transport:a.protocol},
-   admission:{state:'blocked',reason:'attached-protocol-is-not-owned-native-execution-proof'}};
+ attachedProbeEndpoint(baseURL);
+ return Object.freeze({engineId,adapterKind:'attached',async probe({signal}={}){
+  const value=await probeAttachedMetadata(baseURL,{ollama:engineId==='ollama',signal,apiKey});
+  return {engineId,projectId:engineId,implementationFamily:'unknown',execution:{ownership:'borrowed-protocol-only',measurementScope:'none-metadata-only'},provenance:'loopback-protocol-response',adapterKind:'attached',availability:value.ok?'probe-verified':'probe-failed',identity:{version:value.ok?value.version:null,executableDigest:null,probeDigest:null},
+   capabilities:{formats:unknown(),backends:unknown(),optimizations:unknown()},protocol:{reachable:value.ok,modelCount:value.ok?value.modelCount:null,transport:a.protocol},
+   admission:{state:'blocked',reason:value.ok?'attached-protocol-is-not-owned-native-execution-proof':value.reason}};
  }});
 }
 

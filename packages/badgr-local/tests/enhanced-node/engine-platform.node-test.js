@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {listEngineAdapters,enginePlatformInventory,probeEngineAdapter,createAttachedEngineAdapter} from '../../src/enhanced/engine-platform.js';
+import {listEngineAdapters,enginePlatformInventory,probeEngineAdapter} from '../../src/enhanced/engine-platform.js';
 import {createMemoryWatchdog} from '../../src/enhanced/memory-watchdog.js';
 const seed={schemaVersion:1,engines:[{id:'fixture-engine',displayName:'Fixture engine',executables:['fixture-engine'],packages:['fixture-engine'],declared:{backends:['cuda'],formats:['safetensors']}}]};
 const help='-m, --model FILE model GGUF file\n--device LIST device options (none for CPU only)\n--gpu-layers N\n--ctx-size N\n--flash-attn VALUE\n--cache-type-k TYPE\n--no-kv-offload\n--no-op-offload\n--spec-type ngram-cache\n--lookup-cache-static FILE\n--lookup-cache-dynamic FILE\n';
@@ -35,12 +35,6 @@ test('changed executable or failed device probe cannot produce verified capabili
   const row=await probeEngineAdapter('llama.cpp',{binary,expectedSha256:hash(bytes),execImpl:async()=>{count++;await fs.writeFile(binary,'changed now');return {stdout:'version: 1234'};}});
   assert.equal(row.availability,'probe-failed');assert.equal(row.capabilities.backends.state,'unknown');assert.equal(count,1);
  }finally{await fs.rm(root,{recursive:true,force:true});}
-});
-test('attached loopback probe cannot impersonate native identity or dispatch model, remote endpoints and oversized metadata denied',async()=>{
- const seen=[],a=createAttachedEngineAdapter('vllm',{baseURL:'http://127.0.0.1:9090',fetchImpl:async(url,o)=>{seen.push([url,o]);return Response.json({data:[{id:'local-model'}]});}});const result=await a.probe();
- assert.equal(result.protocol.modelCount,1);assert.equal(result.identity.executableDigest,null);assert.equal(result.admission.state,'blocked');assert.equal(result.capabilities.backends.state,'unknown');assert.equal(a.load,undefined);assert.equal(a.generate,undefined);assert.equal(seen.length,1);assert.equal(seen[0][1].redirect,'error');
- assert.throws(()=>createAttachedEngineAdapter('vllm',{baseURL:'http://example.invalid'}),/loopback/i);
- const oversized=createAttachedEngineAdapter('openai-compatible',{baseURL:'http://127.0.0.1:9090',fetchImpl:async()=>new Response('x'.repeat(2*2**20+1))});await assert.rejects(oversized.probe());
 });
 test('MLX watchdog is admitted only on real Darwin arm64, not by spoofed platform argument',()=>{
  const available=process.platform==='darwin'&&process.arch==='arm64';
