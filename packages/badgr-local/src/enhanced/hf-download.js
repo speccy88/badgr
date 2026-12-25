@@ -17,12 +17,14 @@ async function inspect(file,size,signal){
  if(n!==size||magic.toString('ascii')!=='GGUF')throw Error('Artifact size or GGUF format check failed');
  return hash.digest('hex');
 }
+// Same exact ordinary downloader path policy, shared with non-mutating admission.
+export function isOrdinarySingleFileGguf(filename){return typeof filename==='string'&&filename.length<=1000&&filename.split('/').every(s=>s&&s!=='.'&&s!=='..'&&/^[A-Za-z0-9_. -]+$/.test(s))&&filename.endsWith('.gguf')&&!/-\d{5}-of-\d{5}\.gguf$/i.test(filename);}
 /** Download one explicitly selected immutable public GGUF within operator caps. No repository code,
  * Python files, split shards, auxiliary weights, network credentials or overwrites. Dry-run creates nothing.
  * A missing publisher SHA must be separately opted into; computed SHA is never called source verification. */
 export async function downloadHfGguf({repo,revision,filename,sizeBytes,sha256,destinationRoot,maxDownloadBytes,maxTransferBytes=maxDownloadBytes,minDiskBytes=2*GIB,allowMissingChecksum=false,enabled=false,dryRun=true,timeoutMs=1800000,resume=false,fetchImpl=fetch,signal,assertManagedMutation}={}){
  if(typeof repo!=='string'||repo.length>200||!REPO.test(repo)||repo.includes('..')||typeof revision!=='string'||!REV.test(revision))throw Error('Immutable HF repository and revision required');
- if(typeof filename!=='string'||filename.length>1000||!filename.split('/').every(s=>s&&s!=='.'&&s!=='..'&&/^[A-Za-z0-9_. -]+$/.test(s))||!filename.endsWith('.gguf')||/-\d{5}-of-\d{5}\.gguf$/i.test(filename))throw Error('Select exactly one ordinary single-file GGUF');
+ if(!isOrdinarySingleFileGguf(filename))throw Error('Select exactly one ordinary single-file GGUF');
  bounded(sizeBytes,4,512*GIB,'expected file size');bounded(maxDownloadBytes,0,512*GIB,'download byte limit');bounded(maxTransferBytes,0,maxDownloadBytes,'transfer byte limit');bounded(minDiskBytes,0,1024*GIB,'disk reserve');bounded(timeoutMs,1000,6*3600000,'timeout');
  if(sizeBytes>maxDownloadBytes)throw Error('Artifact exceeds configured download budget');
  if(sha256!==undefined&&sha256!==null&&(typeof sha256!=='string'||!HASH.test(sha256)))throw Error('Invalid publisher SHA-256');

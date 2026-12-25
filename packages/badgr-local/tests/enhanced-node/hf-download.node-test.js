@@ -131,3 +131,9 @@ test('remaining transfer budget, not full artifact size, controls resumed networ
  const r=await downloadHfGguf({...input,maxTransferBytes:remaining,fetchImpl:async()=>{calls++;return rangeResponse(9,content.subarray(9))}});
  assert.equal(calls,1);assert.equal(r.downloadedBytes,remaining);assert.equal(r.resumedBytes,9);assert.deepEqual(await fs.readFile(output),content);
 }));
+
+test('ordinary acquisition filename policy preserves exact downloader restrictions',async()=>{
+ const {isOrdinarySingleFileGguf}=await import('../../src/enhanced/hf-download.js');
+ for(const x of ['Qwen3-8B-f16-imatrix:Q2_K.gguf','../good.gguf','/good.gguf','a\\b.gguf','a//b.gguf','./a.gguf','model-00001-of-00002.gguf','model.GGUF','a'.repeat(1000)+'.gguf',null])assert.equal(isOrdinarySingleFileGguf(x),false,String(x));
+ for(const x of ['model-Q4_K_M.gguf','nested/model Q4.gguf','a_b-1.gguf'])assert.equal(isOrdinarySingleFileGguf(x),true);
+});

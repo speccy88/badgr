@@ -37,7 +37,7 @@ export {selectionEvidence} from './exploration.js';
 import {evaluateFitPolicy,FIT_POLICIES} from './fit-policy.js';
 import {standaloneModelRole} from './compatibility.js';
 import {observationFor,advanceAdmission,planCachePressure,ADMISSION_LIMIT,materialKeyFor} from './admission-evidence.js';
-import {downloadHfGguf} from './hf-download.js';
+import {downloadHfGguf,isOrdinarySingleFileGguf} from './hf-download.js';
 import {choosePressureEvictions,verifyCacheEvictionArtifact,guardedCompletionProof,CACHE_EVICTION_MARGIN} from './owned-cache-eviction.js';
 import {runScheduledWorkflow} from './scheduled-workflow.js';
 import {PodmanSandbox,redact} from './agent.js';
@@ -119,6 +119,8 @@ const artifactKey=(scope,sha)=>stableHash({scope,sha:sha.toLowerCase()});
 function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=null,acquired=null,adaptiveRisk=null){
  const f=v.files?.[0],installed=v.installed===true&&v.source==='local',bytes=v.weightBytes;
  const sha=HASH.test(f?.sha256??'')?f.sha256.toLowerCase():null;
+ const unsupportedFilename=!installed&&v.source==='huggingface'&&v.format==='gguf'&&v.complete===true&&v.files?.length===1&&!isOrdinarySingleFileGguf(f?.path);
+ const filenameRejection=unsupportedFilename&&sha&&REV.test(v.revision??'')&&v.private!==true&&v.gated!==true&&typeof f?.path==='string'&&f.path.length<=1000&&Number.isSafeInteger(bytes)&&bytes>=4&&bytes===f.sizeBytes?{schema:1,category:'static-ordinary-gguf-filename-unsupported',policy:'ordinary-single-file-gguf-v1',artifactId:'sha256:'+sha,revision:v.revision,filename:f.path,measured:false,runtimeStarted:false}:null;
  let reason='';
  const baselineFit=evaluateFitPolicy(v,h,{runtime:r,contextTokens:p.contextTokens,fitPolicy:p.fitPolicy,maxMemoryBytes:Math.floor(p.maxMemoryGiB*GIB)});
  let configurations=null,researchChoice=null;
@@ -135,6 +137,7 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=n
  const modelRole=standaloneModelRole(v);
  if(modelRole.standaloneEligible===false)reason=modelRole.reason;
  else if(v.format!=='gguf'||v.complete!==true||v.files?.length!==1||!f?.path?.endsWith('.gguf'))reason='Requires a complete single-file GGUF';
+ else if(unsupportedFilename)reason='Immutable GGUF filename unsupported by ordinary single-file acquisition policy';
  else if(/(?:^|[-_.\/])(?:imatrix|mmproj|projector|tokenizer|vocab|adapter|lora)(?:[-_.\/]|$)/i.test(f.path))reason='Auxiliary file, not language-model weights';
  else if(!installed&&Number.isFinite(declared)&&declared>0&&bytes/declared<.10)reason='Artifact is too small for declared model parameter count';
  else if(!Number.isSafeInteger(bytes)||bytes>Math.floor(p.maxModelGiB*GIB)||bytes<Math.max(4,p.minModelGiB*GIB))reason='Outside model size budget';
@@ -155,7 +158,7 @@ function candidateView(v,h,r,p,scope,state,ssdBytes=0,ssdBlocker=null,research=n
  // Never change ranks, retry prior configuration or claim a root cause.
  const diagnosticPrior=sha&&chosen?.eligible===true&&!reason?Object.values(state.attempts).find(a=>a.sha256===sha&&a.workloadScope===scope&&a.status==='completed'&&a.configuration?.id&&a.configuration.id!==chosen.id&&diagnosticExplorationHint(a.failurePatterns,{admittedAlternative:true})):null;
  const diagnosticHint=diagnosticPrior?{...diagnosticExplorationHint(diagnosticPrior.failurePatterns,{admittedAlternative:true}),priorConfiguration:diagnosticPrior.configuration.id,admittedConfiguration:chosen.id}:null;
- return {selection,modelRole,hostLoading,id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v,...(diagnosticHint?{diagnosticHint}:{}),...(acquired?{acquired}:{}),...(research?{configurations,researchChoice,baselineFit,configurationPlanVerified:typeof research.help==='string'&&/--(?:ctx-size|n-gpu-layers|gpu-layers)\b/.test(research.help)&&typeof h.runtimes?.[r]?.version==='string'&&h.runtimes[r].version.trim().length>0}:{})};
+ return {selection,modelRole,hostLoading,...(filenameRejection?{filenameRejection}:{}),id:v.id,model:installed?path.basename(f?.path??v.id):v.repo??v.id,quantization:v.quantization??null,bytes,source:v.source,installed,sha256:sha,estimate,fit,eligible:!reason,reason:reason||null,variant:v,...(diagnosticHint?{diagnosticHint}:{}),...(acquired?{acquired}:{}),...(research?{configurations,researchChoice,baselineFit,configurationPlanVerified:typeof research.help==='string'&&/--(?:ctx-size|n-gpu-layers|gpu-layers)\b/.test(research.help)&&typeof h.runtimes?.[r]?.version==='string'&&h.runtimes[r].version.trim().length>0}:{})};
 }
 async function managedFreeBytes(home,deps,observed){
  try{
@@ -567,6 +570,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    // the owned bytes for reconciliation rather than deleting on a guess.
    base.hostLoadingDeferrals=candidates.filter(c=>c.hostLoading?.applicable&&c.hostLoading.allowed===false&&c.reason===c.hostLoading.reason).map(c=>({artifactId:c.sha256?'sha256:'+c.sha256:null,model:c.model,revision:c.variant.revision??null,retention:c.acquired?.owned?'retained-owned':'not-acquired',measured:false,runtimeStarted:false,evidence:c.hostLoading}));
    base.hostLoadingSummary={eligibleCandidates:previewed.candidates.filter(c=>c.eligible).length,eligibleExamples:previewed.candidates.filter(c=>c.eligible).slice(0,8).map(c=>({id:c.id,model:c.model,bytes:c.bytes})),loadingDeferrals:base.hostLoadingDeferrals.length,retryCondition:'Rediscover with fresh host telemetry; adaptive caution expires after bounded evidence age.',adaptiveRiskExpiresAt:previewed.adaptiveRisk?.expiresAt??null};
+   base.staticFilenameRejections=candidates.filter(c=>c.filenameRejection).slice(0,128).map(c=>({...c.filenameRejection,model:c.model}));
    base.staticModelRoleRejections=candidates.filter(c=>c.modelRole?.standaloneEligible===false).map(c=>({schema:1,artifactId:c.sha256?'sha256:'+c.sha256:null,revision:c.variant.revision??null,model:c.model,category:'static-standalone-role-incompatible',measured:false,runtimeStarted:false,role:c.modelRole,retention:c.acquired?.owned?'retained-existing-policy':'not-acquired'}));
    base.staticMetadataRejections=candidates.filter(c=>c.acquired?.owned&&c.acquired.ownedHeader?.reason==='pinned-header-shape-conflict').map(c=>({
     schema:1,artifactId:'sha256:'+c.sha256,revision:c.variant.revision,model:c.model,category:'static-metadata-conflict',

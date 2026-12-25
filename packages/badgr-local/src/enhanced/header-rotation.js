@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Metadata-only bounded queue. A complete prefix is not a weight checksum or a fit verdict.
 import {stableHash} from './store.js';
+import {isOrdinarySingleFileGguf} from './hf-download.js';
 import {fromGguf} from './gguf.js';
 import {comparePinnedShape} from './resumable-header.js';
 import {nominalQuantizationBits} from './quality-hints.js';
@@ -9,7 +10,7 @@ const MIB=2**20, LIMIT=128*MIB, MAX_ENTRIES=512, MAX_CACHE_BYTES=2*MIB, TTL=30*8
 const PREFIXES=[4,8,16,32,64].map(x=>x*MIB),hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const safeRepo=v=>typeof v==='string'&&/^[\w.-]+\/[\w.-]+$/.test(v)&&!v.includes('..')&&v.length<=180;
 const safeFile=v=>typeof v==='string'&&v.length<=512&&!v.startsWith('/')&&!v.includes('\\')&&!v.split('/').some(x=>!x||x==='.'||x==='..')&&/\.gguf$/i.test(v)&&!/-\d{5}-of-\d{5}\.gguf$/i.test(v)&&!/(?:^|[-_.\/])(?:mmproj|projector|adapter|lora|controlvector|imatrix|importance-matrix|tokenizer|vocab|mtp|draft|dspark|dflash|embed|reranker)(?:[-_.\/]|$)/i.test(v);
-export function pinnedHeaderDescriptor(v){const f=v?.files?.[0];if(v?.source!=='huggingface'||v.format!=='gguf'||v.complete!==true||v.gated===true||v.private===true||v.split===true||v.files?.length!==1||!safeRepo(v.repo)||!(/^[a-f0-9]{40,64}$/i.test(v.revision??''))||!safeFile(f?.path)||!Number.isSafeInteger(v.weightBytes)||v.weightBytes<=PREFIXES[0]||f.sizeBytes!==v.weightBytes||!(/^[a-f0-9]{64}$/i.test(f.sha256??''))||v.stem!==f.path||v.id!==v.repo+'@'+v.revision+':'+v.stem)return null;return {repo:v.repo,revision:v.revision,filename:f.path,sha256:f.sha256.toLowerCase(),bytes:v.weightBytes};}
+export function pinnedHeaderDescriptor(v){const f=v?.files?.[0];if(v?.source!=='huggingface'||v.format!=='gguf'||v.complete!==true||v.gated===true||v.private===true||v.split===true||v.files?.length!==1||!safeRepo(v.repo)||!(/^[a-f0-9]{40,64}$/i.test(v.revision??''))||!safeFile(f?.path)||!isOrdinarySingleFileGguf(f?.path)||!Number.isSafeInteger(v.weightBytes)||v.weightBytes<=PREFIXES[0]||f.sizeBytes!==v.weightBytes||!(/^[a-f0-9]{64}$/i.test(f.sha256??''))||v.stem!==f.path||v.id!==v.repo+'@'+v.revision+':'+v.stem)return null;return {repo:v.repo,revision:v.revision,filename:f.path,sha256:f.sha256.toLowerCase(),bytes:v.weightBytes};}
 const key=d=>stableHash(d),validDesc=d=>d&&safeRepo(d.repo)&&/^[a-f0-9]{40,64}$/i.test(d.revision??'')&&safeFile(d.filename)&&hex(d.sha256)&&Number.isSafeInteger(d.bytes)&&d.bytes>PREFIXES[0];
 const shapeKeys=a=>Object.keys(fromGguf({kv:{'general.architecture':a},complete:true})).sort().join(',');
 const primitive=v=>v===null||typeof v==='boolean'||typeof v==='string'&&v.length<=512||typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=Number.MAX_SAFE_INTEGER;

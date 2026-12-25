@@ -1340,3 +1340,21 @@ test('late orphan during actual immediate owned-file identity check vetoes unlin
  deps.execute=async o=>{const ret=await execute(o);target=await native(await fsp.realpath(output),{bigint:true});armed=true;return ret;};
  try{const result=await runAutomation({home,store,deps});assert(inserted,JSON.stringify({armed,lockedIdentityChecks,outputExists:fs.existsSync(output),status:result.status,reason:result.reason,results:result.results.map(x=>({status:x.status,reason:x.reason,retentionWarning:x.retentionWarning})),retentionActions:result.retentionActions}));assert.deepEqual(fs.readFileSync(output),buffers.a);}finally{mock.mock.restore();}
 }));
+
+test('static unsupported immutable GGUF filename cannot consume ordinary acquisition slot or repeat as failed model',()=>exchange(async(home,store)=>{
+ configureAutomation({home,updates:{enabled:true,allowDownloads:true,retention:'delete-after-test',maxCandidates:1}});
+ const badBuffer=Buffer.concat([Buffer.from('GGUF'),Buffer.alloc(128)]),badSha=hash(badBuffer);
+ const bad={...model('bad',badBuffer),repo:'geoffmunn/Qwen3-8B-f16',revision:'c'.repeat(40),totalParameters:100,files:[{path:'Qwen3-8B-f16-imatrix:Q2_K.gguf',sizeBytes:badBuffer.length,sha256:badSha}]};
+ const a=model('a',buffers.a),b=model('b',buffers.b);
+ const {deps,counters}=fixtureDeps(store,[bad,a,b]);
+ const pre=await previewAutomation({home,store,refresh:true,deps});
+ const c=pre.candidates.find(x=>x.id==='bad');assert.equal(c.eligible,false);assert.match(c.reason,/filename unsupported/);
+ assert.equal(c.filenameRejection.category,'static-ordinary-gguf-filename-unsupported');assert.equal(c.filenameRejection.measured,false);
+ assert.ok(pre.candidates.filter(x=>x.eligible).length>=2);
+ const first=await runAutomation({home,store,deps,force:true});assert.equal(first.status,'completed',why(first));assert.equal(first.results.length,1);assert.notEqual(first.results[0].id,'bad');
+ assert.equal(first.staticFilenameRejections[0].artifactId,'sha256:'+badSha);assert.equal(first.staticFilenameRejections[0].runtimeStarted,false);
+ const second=await runAutomation({home,store,deps,force:true});assert.equal(second.status,'completed',why(second));assert.equal(second.results.length,1);assert.notEqual(second.results[0].id,'bad');
+ assert.notEqual(first.results[0].id,second.results[0].id);assert.equal(counters().downloads,2);assert.equal(counters().executions,2);
+ const state=JSON.parse(fs.readFileSync(join(home,'automation-state.json'),'utf8'));assert.ok(!Object.values(state.attempts).some(x=>x.sha256===badSha));
+ assert.equal(store.list({kind:'plan',limit:100}).filter(x=>x.payload.kind==='scheduled-result').length,2);
+}));
