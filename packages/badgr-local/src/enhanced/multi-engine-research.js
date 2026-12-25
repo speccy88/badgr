@@ -33,8 +33,8 @@ function configOK(c,h){
 }
 function artifactOK(a){return keys(a,'sha256,revision,format,quantization,weightBytes,metadataDigest')&&hex(a.sha256)&&typeof a.revision==='string'&&/^[a-f0-9]{40,64}$/.test(a.revision)&&['gguf','mlx','ollama','safetensors','exl3','stq'].includes(a.format)&&typeof a.quantization==='string'&&/^[A-Za-z0-9_.+-]{1,48}$/.test(a.quantization)&&positive(a.weightBytes)&&hex(a.metadataDigest)}
 function workloadOK(w){
- const fields=w?.stage==='promotion'?'stage,protocol,fixtureDigest,seed,repetitions,maxOutputTokens,comparisonMode,cacheState,warmupTrials,warmupFixtureDigest,runnerSourceDigest,screeningIdentity':'stage,protocol,fixtureDigest,seed,repetitions,maxOutputTokens,comparisonMode,cacheState,warmupTrials,warmupFixtureDigest,runnerSourceDigest';
- return keys(w,fields)&&['screening','promotion'].includes(w.stage)&&typeof w.protocol==='string'&&/^[a-zA-Z0-9._-]{1,80}$/.test(w.protocol)&&hex(w.fixtureDigest)&&num(w.seed)&&num(w.repetitions)&&w.repetitions>=1&&w.repetitions<=64&&num(w.maxOutputTokens)&&w.maxOutputTokens>=1&&w.maxOutputTokens<=8192&&['controlled','best-achievable'].includes(w.comparisonMode)&&['cold','warm'].includes(w.cacheState)&&num(w.warmupTrials)&&w.warmupTrials<=16&&hex(w.runnerSourceDigest)&&(w.cacheState==='cold'?w.warmupTrials===0&&w.warmupFixtureDigest===null:w.warmupTrials>=1&&hex(w.warmupFixtureDigest))&&(w.stage==='screening'||hex(w.screeningIdentity));
+ const fields=w?.stage==='promotion'?'kind,stage,protocol,fixtureDigest,seed,repetitions,maxOutputTokens,comparisonMode,cacheState,warmupTrials,warmupFixtureDigest,runnerSourceDigest,screeningIdentity':'kind,stage,protocol,fixtureDigest,seed,repetitions,maxOutputTokens,comparisonMode,cacheState,warmupTrials,warmupFixtureDigest,runnerSourceDigest';
+ return keys(w,fields)&&['inference','quality'].includes(w.kind)&&['screening','promotion'].includes(w.stage)&&typeof w.protocol==='string'&&/^[a-zA-Z0-9._-]{1,80}$/.test(w.protocol)&&hex(w.fixtureDigest)&&num(w.seed)&&num(w.repetitions)&&w.repetitions>=1&&w.repetitions<=64&&num(w.maxOutputTokens)&&w.maxOutputTokens>=1&&w.maxOutputTokens<=8192&&['controlled','best-achievable'].includes(w.comparisonMode)&&['cold','warm','runtime-warmed'].includes(w.cacheState)&&num(w.warmupTrials)&&w.warmupTrials<=16&&hex(w.runnerSourceDigest)&&(w.cacheState==='cold'?w.warmupTrials===0&&w.warmupFixtureDigest===null:w.warmupTrials>=1&&hex(w.warmupFixtureDigest))&&(w.stage==='screening'||hex(w.screeningIdentity));
 }
 function engineIdentity(r){return r&&typeof r.engineId==='string'&&/^[a-z0-9.-]{1,48}$/.test(r.engineId)&&r.identity&&text(r.identity.version)&&hex(r.identity.executableDigest)&&hex(r.identity.probeDigest)?{engineId:r.engineId,version:r.identity.version,executableDigest:r.identity.executableDigest,probeDigest:r.identity.probeDigest}:null}
 function cap(record,key,value){const c=record?.capabilities?.[key];return c?.state==='verified'&&Array.isArray(c.values)&&c.values.length<=128&&c.values.includes(value)&&Array.isArray(c.evidence)&&c.evidence.length>0}
@@ -50,7 +50,7 @@ export function candidateIdentity(candidate,record,hardware){
  const comparison={schema:'engine-research-comparison-v1',hardwareDigest:hardware.digest,artifact:c.artifact,workload,contextTokens:config.parameters.contextTokens,sampling:Object.fromEntries(sampling.map(k=>[k,config.parameters[k]??null]))};
  const controlKey=stableHash({...comparison,engine:e,backend:c.backend});
  const key=stableHash({...common,workload});
- return {key,experimentKey,comparisonKey:stableHash(comparison),controlKey,stage:c.workload.stage,baseline:c.configuration.baseline,engine:e,artifactSha256:c.artifact.sha256};
+ return {key,experimentKey,comparisonKey:stableHash(comparison),controlKey,stage:c.workload.stage,workloadKind:c.workload.kind,baseline:c.configuration.baseline,engine:e,artifactSha256:c.artifact.sha256};
 }
 function candidateAdmission(c,id,r,h,p,now){
  if(r.adapterKind!=='managed'||r.availability!=='probe-verified'||r.admission?.state!=='unverified')return 'engine-adapter-unverified-or-blocked';
@@ -67,30 +67,30 @@ function candidateAdmission(c,id,r,h,p,now){
  return null;
 }
 function historyOK(x){
- if(!x||!hex(x.key)||!hex(x.experimentKey)||!hex(x.comparisonKey)||!hex(x.controlKey)||typeof x.engineId!=='string'||!/^[a-z0-9.-]{1,48}$/.test(x.engineId)||!['screening','promotion'].includes(x.stage)||typeof x.baseline!=='boolean'||!['completed','failed','invalid','interrupted','active','deferred'].includes(x.status)||!num(x.observedAt)||!keys(x.archive,'id,digest,guardDigest,cleanup,comparable')||!text(x.archive.id)||!hex(x.archive.digest)||!hex(x.archive.guardDigest)||!['confirmed','no-child','unknown'].includes(x.archive.cleanup)||typeof x.archive.comparable!=='boolean')return false;
- if(x.status==='completed')return x.archive.cleanup==='confirmed'&&x.archive.comparable===true&&metricsOK(x.metrics);
+ if(!x||!hex(x.key)||!hex(x.experimentKey)||!hex(x.comparisonKey)||!hex(x.controlKey)||typeof x.engineId!=='string'||!/^[a-z0-9.-]{1,48}$/.test(x.engineId)||!['screening','promotion'].includes(x.stage)||!['inference','quality'].includes(x.workloadKind)||typeof x.baseline!=='boolean'||!['completed','failed','invalid','interrupted','active','deferred'].includes(x.status)||!num(x.observedAt)||!keys(x.archive,'id,digest,guardDigest,cleanup,comparable')||!text(x.archive.id)||!hex(x.archive.digest)||!hex(x.archive.guardDigest)||!['confirmed','no-child','unknown'].includes(x.archive.cleanup)||typeof x.archive.comparable!=='boolean')return false;
+ if(x.status==='completed')return x.archive.cleanup==='confirmed'&&x.archive.comparable===true&&metricsOK(x.metrics,x.workloadKind);
  if(x.metrics!==null||x.archive.comparable!==false)return false;
  if(x.status==='deferred')return x.archive.cleanup==='no-child'&&x.runtimeStarted===false&&num(x.retryAt)&&x.retryAt>=x.observedAt&&hex(x.priorEvidenceDigest);
  return true;
 }
-function metricsOK(m){return keys(m,'correct,measured,expected,tokensPerSecond,ttftMs,peakMemoryBytes,elapsedMs')&&num(m.correct)&&positive(m.measured)&&m.measured===m.expected&&m.correct<=m.measured&&finite(m.tokensPerSecond)&&m.tokensPerSecond>0&&finite(m.ttftMs)&&m.ttftMs>=0&&positive(m.peakMemoryBytes)&&positive(m.elapsedMs);}
-const rate=x=>x.metrics.correct/x.metrics.measured;
+function metricsOK(m,kind){return keys(m,'correct,measured,expected,tokensPerSecond,ttftMs,peakMemoryBytes,elapsedMs')&&(kind==='inference'?m.correct===null:num(m.correct)&&m.correct<=m.measured)&&positive(m.measured)&&m.measured===m.expected&&finite(m.tokensPerSecond)&&m.tokensPerSecond>0&&finite(m.ttftMs)&&m.ttftMs>=0&&positive(m.peakMemoryBytes)&&positive(m.elapsedMs);}
+const rate=x=>x.workloadKind==='inference'?null:x.metrics.correct/x.metrics.measured;
 function goodHistory(history){const count=new Map();for(const x of history)count.set(x.key,(count.get(x.key)??0)+1);return history.filter(x=>x.status==='completed'&&historyOK(x)&&count.get(x.key)===1);}
-const qualityOrder=(a,b)=>rate(b)-rate(a)||b.metrics.tokensPerSecond-a.metrics.tokensPerSecond||a.metrics.ttftMs-b.metrics.ttftMs||a.metrics.peakMemoryBytes-b.metrics.peakMemoryBytes||a.key.localeCompare(b.key);
-function dominates(a,b){return rate(a)>=rate(b)&&a.metrics.tokensPerSecond>=b.metrics.tokensPerSecond&&a.metrics.ttftMs<=b.metrics.ttftMs&&a.metrics.peakMemoryBytes<=b.metrics.peakMemoryBytes&&(rate(a)>rate(b)||a.metrics.tokensPerSecond>b.metrics.tokensPerSecond||a.metrics.ttftMs<b.metrics.ttftMs||a.metrics.peakMemoryBytes<b.metrics.peakMemoryBytes)}
+const qualityOrder=(a,b)=>(rate(b)??0)-(rate(a)??0)||b.metrics.tokensPerSecond-a.metrics.tokensPerSecond||a.metrics.ttftMs-b.metrics.ttftMs||a.metrics.peakMemoryBytes-b.metrics.peakMemoryBytes||a.key.localeCompare(b.key);
+function dominates(a,b){if(a.workloadKind!==b.workloadKind)return false;return (rate(a)??0)>=(rate(b)??0)&&a.metrics.tokensPerSecond>=b.metrics.tokensPerSecond&&a.metrics.ttftMs<=b.metrics.ttftMs&&a.metrics.peakMemoryBytes<=b.metrics.peakMemoryBytes&&((rate(a)??0)>(rate(b)??0)||a.metrics.tokensPerSecond>b.metrics.tokensPerSecond||a.metrics.ttftMs<b.metrics.ttftMs||a.metrics.peakMemoryBytes<b.metrics.peakMemoryBytes)}
 // Matched workload/hardware/artifact/semantics only. Missing or partial
 // observations excluded; no score normalization or statistical claim.
 export function enginePareto(history=[]){
  req(Array.isArray(history)&&history.length<=MAX_HISTORY&&history.every(historyOK),'invalid-history');
  const groups=new Map();for(const r of goodHistory(history)){if(!groups.has(r.comparisonKey))groups.set(r.comparisonKey,[]);groups.get(r.comparisonKey).push(r);}
- return [...groups].sort(([a],[b])=>a.localeCompare(b)).map(([comparisonKey,rows])=>rows.length>256||new Set(rows.map(r=>r.metrics.expected)).size!==1?{comparisonKey,observations:rows.length,status:'comparison-unverified-or-bound-exceeded',frontier:[]}:{comparisonKey,observations:rows.length,status:'matched-observed-frontier',frontier:rows.filter(a=>!rows.some(b=>a.key!==b.key&&dominates(b,a))).sort(qualityOrder).map(r=>({key:r.key,strictRate:rate(r),...r.metrics}))});
+ return [...groups].sort(([a],[b])=>a.localeCompare(b)).map(([comparisonKey,rows])=>rows.length>256||new Set(rows.map(r=>r.metrics.expected+':'+r.workloadKind)).size!==1?{comparisonKey,observations:rows.length,status:'comparison-unverified-or-bound-exceeded',frontier:[]}:{comparisonKey,observations:rows.length,status:rows[0].workloadKind==='inference'?'matched-performance-screen-frontier':'matched-observed-frontier',frontier:rows.filter(a=>!rows.some(b=>a.key!==b.key&&dominates(b,a))).sort(qualityOrder).map(r=>({key:r.key,strictRate:rate(r),...r.metrics}))});
 }
 export function engineRegressions(history=[]){
  req(Array.isArray(history)&&history.length<=MAX_HISTORY&&history.every(historyOK),'invalid-history');
  const rows=goodHistory(history),groups=new Map();for(const r of rows.filter(x=>x.baseline)){if(!groups.has(r.controlKey))groups.set(r.controlKey,[]);groups.get(r.controlKey).push(r);}
  return rows.filter(r=>!r.baseline).sort((a,b)=>a.key.localeCompare(b.key)).map(r=>{
-  const base=groups.get(r.controlKey)??[];if(base.length!==1||base[0].metrics.expected!==r.metrics.expected)return {key:r.key,status:'unmatched-or-ambiguous-control'};
-  const b=base[0];return {key:r.key,baselineKey:b.key,status:'matched-observed-delta',strictRateDelta:rate(r)-rate(b),tokensPerSecondRatio:r.metrics.tokensPerSecond/b.metrics.tokensPerSecond,ttftMsDelta:r.metrics.ttftMs-b.metrics.ttftMs,peakMemoryBytesDelta:r.metrics.peakMemoryBytes-b.metrics.peakMemoryBytes,statisticalSignificance:'not-established'};
+  const base=groups.get(r.controlKey)??[];if(base.length!==1||base[0].metrics.expected!==r.metrics.expected||base[0].workloadKind!==r.workloadKind)return {key:r.key,status:'unmatched-or-ambiguous-control'};
+  const b=base[0];return {key:r.key,baselineKey:b.key,status:'matched-observed-delta',strictRateDelta:r.workloadKind==='inference'?null:rate(r)-rate(b),tokensPerSecondRatio:r.metrics.tokensPerSecond/b.metrics.tokensPerSecond,ttftMsDelta:r.metrics.ttftMs-b.metrics.ttftMs,peakMemoryBytesDelta:r.metrics.peakMemoryBytes-b.metrics.peakMemoryBytes,statisticalSignificance:'not-established'};
  });
 }
 export function planEngineResearch({inventory=[],hardware,candidates=[],history=[],settings={},now=Date.now()}={}){
@@ -116,7 +116,7 @@ export function planEngineResearch({inventory=[],hardware,candidates=[],history=
    if(ambiguous.has(id.key)){d.reason='ambiguous-archive-identity';decisions.push(d);continue;}
    const old=attempts.get(id.key)?.[0];
    if(old){
-    if(old.experimentKey!==id.experimentKey||old.comparisonKey!==id.comparisonKey||old.controlKey!==id.controlKey||old.stage!==id.stage||old.baseline!==id.baseline||old.engineId!==id.engine.engineId){d.reason='archive-scope-conflict';decisions.push(d);continue;}
+    if(old.experimentKey!==id.experimentKey||old.comparisonKey!==id.comparisonKey||old.controlKey!==id.controlKey||old.stage!==id.stage||old.workloadKind!==id.workloadKind||old.baseline!==id.baseline||old.engineId!==id.engine.engineId){d.reason='archive-scope-conflict';decisions.push(d);continue;}
     if(old.status==='completed'){d.status='already-measured';d.reason='exact-completed-guarded-observation';decisions.push(d);continue;}
     if(old.status!=='deferred'){d.status=old.status==='invalid'?'invalid-prior':old.status==='active'?'active':'failed-prior';d.reason='prior-'+old.status+'-no-automatic-replay';decisions.push(d);continue;}
     if(old.retryAt>now||c.compatibility?.evidenceDigest===old.priorEvidenceDigest){d.reason='prelaunch-deferral-await-fresh-evidence';decisions.push(d);continue;}
@@ -126,6 +126,7 @@ export function planEngineResearch({inventory=[],hardware,candidates=[],history=
    if(id.stage==='promotion'){
     screen=screenByExperiment.get(c.workload.screeningIdentity);
     if(!screen||screen.experimentKey!==id.experimentKey){d.reason='exact-screening-proof-required';decisions.push(d);continue;}
+    if(screen.workloadKind!=='quality'||id.workloadKind!=='quality'){d.reason='objective-quality-evidence-required-for-promotion';decisions.push(d);continue;}
     if(rate(screen)<p.minScreenQuality){d.reason='screening-below-promotion-threshold';decisions.push(d);continue;}
    }else if(!id.baseline){
     const found=controls.get(id.controlKey)??[];

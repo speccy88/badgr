@@ -1,3 +1,5 @@
+import {executionReservationId} from './engine-execution-ledger.js';
+import {validateEngineExecutionTicket,openEngineExecutionTicket,checkpointEngineExecution,settleEngineExecution} from './engine-research-admission.js';
 import {createPythonScheduledTicket,validatePythonScheduledTicket,openPythonScheduledTicket,assertPythonScheduledLease,assertPythonScheduledHardware,assertNoPythonScheduledFallback,settlePythonScheduledTicket} from './python-scheduled-admission.js';
 import {preparePythonNativeArtifact} from './python-native-admission.js';
 import {createPythonCodingWriter} from './python-coding-writer.js';
@@ -69,7 +71,7 @@ const INFERENCE_PROMPTS=[
 // Exact existing fixture identity for the new metadata planner. No change to
 // prompts, warmup, repetitions, generation, dispatch or measurement.
 export function scheduledInferenceWorkloadDescriptor(){
- return Object.freeze({protocol:'badgr.automation-inference.v1',promptsDigest:stableHash(INFERENCE_PROMPTS),expectedCases:INFERENCE_PROMPTS.length,repetitions:1,warmups:1,maxOutputTokens:128,cacheState:'runtime-warmed'});
+ return Object.freeze({protocol:'badgr.automation-inference.v1',promptsDigest:stableHash(INFERENCE_PROMPTS),expectedCases:INFERENCE_PROMPTS.length,caseIds:Object.freeze(INFERENCE_PROMPTS.map(x=>x.id)),repetitions:1,warmups:1,maxOutputTokens:128,cacheState:'runtime-warmed'});
 }
 
 const MANAGED=new Set(['llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal']);
@@ -321,10 +323,17 @@ function normalizedPlan(plan,candidates){
 }
 /** Actual CLI integration. Model files are never fetched, installed, changed or deleted. Inference
  * is an owned private runtime and raw result records remain in the configured private store. */
-export async function runScheduledWorkflow({config={},home,store,signal,dryRun=true,pythonTicket,
+export async function runScheduledWorkflow({config={},home,store,signal,dryRun=true,pythonTicket,engineExecutionTicket,
  backendFactory=createBackend,suite=runSuite,perf=benchmarkBackend,preflight=preflightDefault,thermal=thermalDefault,
  sandboxFactory=image=>new PodmanSandbox({image}),memorySample=sampleMemoryTelemetry,memoryWatchdogFactory=createMemoryWatchdog,memoryIntervalMs=200,memorySampleTimeoutMs=1400,now=Date.now,judge=judgeSyntheticAnswer,generateJudgeAnswer=generateSyntheticAnswer,stabilize=waitForStableResources,contextRunner,coverageIdentity=collectCoverageIdentity,coverageFinalizer=finalizeCoverageBatch,quickExecutionProof=collectQuickExecutionProof,quickSourceProof=verifyRunnerSource,generalCohortCollector=collectGeneralCohort,dualHardwareProbe=exactDualHardwareProbe,dualNativeFiles=verifyDualNativeFiles,dualNativeRecheck=verifyHashProofs}={}){
  if(!home||typeof home!=='string')throw Error('Private home required');
+ const engineExecution=config.engineExecution!==undefined||engineExecutionTicket!==undefined||String(config.profile?.id??'').startsWith('engine-execution-');
+ if(engineExecution){
+  if(dryRun)throw Error('Engine execution ticket is not a preview');
+  validateEngineExecutionTicket(engineExecutionTicket,{home,store,config});
+  if(backendFactory!==createBackend||preflight!==preflightDefault||thermal!==thermalDefault||perf!==benchmarkBackend||memorySample!==sampleMemoryTelemetry||memoryWatchdogFactory!==createMemoryWatchdog||stabilize!==waitForStableResources||quickSourceProof!==verifyRunnerSource||now!==Date.now||memoryIntervalMs!==200||memorySampleTimeoutMs!==1400)throw Error('Exact engine execution requires production executor and guards');
+ }
+ if(!engineExecution&&typeof config.automationIdentity==='string'&&isHash(config.automationIdentity)&&store?.get?.(executionReservationId(config.automationIdentity)))throw Error('Reserved engine execution identity cannot enter an ordinary scheduler');
  const python=config.benchmarkMode==='python-coding'||config.pythonCoding!==undefined||pythonTicket!==undefined;
  if(python){if(dryRun)throw Error('Python native session requires exact internal ticket, no CLI preview or force');validatePythonScheduledTicket(pythonTicket,{home,store,config});if(backendFactory!==createBackend||preflight!==preflightDefault||thermal!==thermalDefault||memorySample!==sampleMemoryTelemetry||memoryWatchdogFactory!==createMemoryWatchdog||stabilize!==waitForStableResources||quickSourceProof!==verifyRunnerSource||now!==Date.now||memoryIntervalMs!==200||memorySampleTimeoutMs!==1400)throw Error('Python native session requires code-owned production executor and guards');}
  else assertNoPythonScheduledFallback(config,store);
@@ -335,7 +344,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  const s=settings(config),candidates=config.candidates.map(candidate),dual=validateDualWorkflow(config,candidates,s);let {plan,byKey}=normalizedPlan(config.plan,candidates);
  // Only exact exclusive dual lanes use the immutable publisher candidate ID
  // for the schedule witness/job key; preserve ordinary normalized mapping.
- if(dual||python){const c=candidates[0];if(config.plan&&(config.plan.decisions.length!==1||config.plan.decisions[0].id!==c.id||config.plan.decisions[0].decision!=='benchmark-local'))throw Error('Dual reservation requires its exact candidate only');plan={schema:1,source:'planned-not-executed',decisions:[{id:c.id,decision:'benchmark-local'}]};byKey=new Map([[c.id,c]]);}
+ if(dual||python||engineExecution){const c=candidates[0];if(config.plan&&(config.plan.decisions.length!==1||config.plan.decisions[0].id!==c.id||config.plan.decisions[0].decision!=='benchmark-local'))throw Error('Dual reservation requires its exact candidate only');plan={schema:1,source:'planned-not-executed',decisions:[{id:c.id,decision:'benchmark-local'}]};byKey=new Map([[c.id,c]]);}
  for(const c of candidates){
   if(c.backend.optimization&&path.resolve(c.backend.optimization.directory)!==path.resolve(home))throw Error('SSD optimization directory must be the private workflow home');
   if(c.backend.engineProfile||c.backend.optimization){
@@ -343,7 +352,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    validateEngineProfile(c.backend.kind,c.backend.engineProfile,c.backend.optimization,{managed:true});
   }
  }
- const mode=config.benchmarkMode??'agent';if(!['agent','inference','general-intelligence','python-coding'].includes(mode))throw Error('Invalid benchmark mode');
+ const mode=config.benchmarkMode??'agent';if(engineExecution&&(mode!=='inference'||candidates.length!==1||dual||python||config.allowDownloads===true||config.coverageOnly||config.practicalFollowup||s.study||s.promote||s.domainStudy||s.aiJudge||candidates[0].backend.optimization))throw Error('Exact engine execution requires exclusive native inference-only workload');if(!['agent','inference','general-intelligence','python-coding'].includes(mode))throw Error('Invalid benchmark mode');
  if(mode==='general-intelligence')validateGeneralMode(config,candidates,s);else if(config.generalIntelligence!==undefined||candidates.some(c=>c.generalModel))throw Error('General configuration requires exclusive General benchmark mode');
  if(mode!=='python-coding'&&candidates.some(c=>c.pythonModel))throw Error('Python publisher reference requires exclusive Python native session');
  if(config.coverageExpectedCohort!==undefined&&(!config.coverageOnly||!isHash(config.coverageExpectedCohort)))throw Error('Invalid expected coverage cohort');
@@ -358,7 +367,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  if(config.enabled!==true||!store?.add||(mode==='agent'&&(!config.sandboxImage||typeof config.sandboxImage!=='string')))throw Error('Real workflow requires enabled=true, private store, and an explicitly selected local sandbox image');
  if(config.allowDownloads===true)throw Error('Scheduled automatic download is not implemented; acquire and verify artifacts separately');
  if(!dual)assertNoDualFallback(config,store);
- const prepared=new Map(),guardStops=[];let dualAdmission=null,dualWitness=null,dualNative=null,dualFailureReceiptId=null,pythonAdmission=null;
+ const prepared=new Map(),guardStops=[];let dualAdmission=null,dualWitness=null,dualNative=null,dualFailureReceiptId=null,pythonAdmission=null,engineAdmission=null;
  const dualCurrentSource=async signal=>{const proof=await quickSourceProof({signal});if(!validSourceProof(proof)||stableHash(proof)!==dualAdmission.plan.sourceDigest)throw Error('Dual current source identity changed');return proof;};
  const recheckDualDispatch=async signal=>{const sourceProof=await dualCurrentSource(signal);const fresh=await loadDualDispatch({home,dual,candidate:candidates[0],config,settings:s,store,now:now(),sourceProof,signal});if(fresh.reservation.planDigest!==dualAdmission.reservation.planDigest||fresh.lease.stateDigest!==dualAdmission.lease.stateDigest||stableHash(fresh.lease.lock)!==stableHash(dualAdmission.lease.lock)||stableHash(fresh.lease.scheduleLock)!==stableHash(dualAdmission.lease.scheduleLock))throw Error('Dual admission changed');return sourceProof;};
  const initDual=async({profile:actualProfile,plan:actualPlan,state,signal:lockedSignal})=>{
@@ -368,11 +377,12 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   const hardware=await dualHardwareProbe({diskPath:home,llamaBinary:c.backend.binary});assertDualHardware(dualAdmission,hardware);await dualNativeRecheck(dualNative.proofs,lockedSignal);await assertDualLease(dualAdmission,lockedSignal);if(actualPlan.decisions.length!==1||actualPlan.decisions[0].id!==c.id)throw Error('Dual scheduler candidate differs');
   dualWitness=createDualFailureWitness({store,dispatchId:dual.dispatchId,sourceProof,hardwareRow:dualAdmission.hardwareRow,profile:actualProfile});
  };
+ const initEngine=async({profile,plan,state,signal})=>{engineAdmission=await openEngineExecutionTicket(engineExecutionTicket,{home,store,config,profile,plan,state,signal});};
  const initPython=async({profile,plan,state,signal})=>{pythonAdmission=await openPythonScheduledTicket(pythonTicket,{home,store,config,profile,plan,state,signal});};
  const pythonCheckpoint=async signal=>{if(!pythonAdmission)throw Error('Python exact admission missing');await assertPythonScheduledLease(pythonAdmission,signal);await verifyHashProofs(pythonAdmission.nativeFiles.proofs,signal);};
  const guard=async({id,signal})=>{
   try{
-   const c=byKey.get(id);if(!c)return {allowed:false};if(python)await pythonCheckpoint(signal);
+   const c=byKey.get(id);if(!c)return {allowed:false};if(engineExecution)await checkpointEngineExecution(engineAdmission,{signal});if(python)await pythonCheckpoint(signal);
    if(dual){if(!dualWitness||now()>=dualAdmission.expiresAt)throw Error('Dual reserved admission missing or expired');dualWitness.guardEntered();await assertDualLease(dualAdmission,signal);}
    const pinned=await pinnedScheduledExecutable(c,{signal});
    if(pinned&&process.platform!=='linux')throw Error('Pinned running native identity proof unavailable on this platform');
@@ -384,6 +394,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(!result?.allowed&&!result?.deferable){if(dual)dualWitness.guardRefused(result?.modelRole?.standaloneEligible===false?'preflight-role-denied':'preflight-fit-denied');guardStops.push({id,reason:result?.reason??'Resource preflight denied',...(result?.modelRole?{category:'static-standalone-role-incompatible',measured:false,runtimeStarted:false,modelRole:result.modelRole}:{})});return {allowed:false}}
    if(signal?.aborted)return {allowed:false};
    const sandbox=mode==='agent'?sandboxFactory(config.sandboxImage):null;
+   if(engineExecution){if(!result.hardware)throw Error('Exact engine preflight hardware unavailable');await checkpointEngineExecution(engineAdmission,{signal,hardware:result.hardware});}
    if(python&&result.hardware)assertPythonScheduledHardware(pythonAdmission,result.hardware);
    if(dual){if(result.hardware)assertDualHardware(dualAdmission,result.hardware);dualWitness.guardPassed();}
    if(pinned)await pinnedScheduledExecutable(c,{signal,previous:pinned});
@@ -393,6 +404,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  const executor=async({id,signal,maxRunMs})=>{
   const c=byKey.get(id),p=prepared.get(id),start=now();
   if(!c||!p)return {completed:false};
+  if(engineExecution)await checkpointEngineExecution(engineAdmission,{signal,executorEntered:true});
   if(dual){dualWitness.executorEntered();const remaining=Math.max(1,Math.floor(dualAdmission.expiresAt-now()));signal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);maxRunMs=Math.min(maxRunMs,remaining);}
   if(python){pythonAdmission.witness.executorEntered();await pythonCheckpoint(signal);const remaining=Math.max(1,Math.floor(pythonAdmission.deadline-now()));signal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);maxRunMs=Math.min(maxRunMs,remaining);}
   let dualChildSeen=false,pythonChild=null,pythonArtifact=null,pythonSealed=null,pythonOutcome=null,pythonSourceAfter=null;
@@ -411,6 +423,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    hostLoading=refreshed?.hostLoading??null;
    if(!refreshed?.allowed&&!refreshed?.deferable){if(dual)dualWitness.prelaunchRefused('post-checksum-guard-denied');failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
    p.hardware=refreshed.hardware??p.hardware;
+   if(engineExecution)await checkpointEngineExecution(engineAdmission,{signal,hardware:p.hardware});
    if(dual&&p.hardware)assertDualHardware(dualAdmission,p.hardware);if(python)assertPythonScheduledHardware(pythonAdmission,p.hardware);
    if(config.practicalFollowup){
     stage='practical-followup-prelaunch-proof';
@@ -466,6 +479,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(python){stage='python-artifact-proof';await pythonCheckpoint(watchdog.signal);pythonArtifact=await preparePythonNativeArtifact({store,candidate:c,managedRoot:pythonAdmission.managed,owned:pythonAdmission.owned,watchdog,signal:watchdog.signal});await pythonCheckpoint(watchdog.signal);}
    if(python)pythonAdmission.witness.launchEntered();
    if(p.pinned)await pinnedScheduledExecutable(c,{signal:watchdog.signal,previous:p.pinned});
+   if(engineExecution)await checkpointEngineExecution(engineAdmission,{signal:watchdog.signal,hardware:p.hardware});
    backend=backendFactory({...c.backend,config:launchConfig,...(mode==='general-intelligence'?{generalIntelligence:true}:python?{pythonCodingReference:true,pythonWatchdog:watchdog,pythonArtifactReceipt:pythonArtifact}:dual?.lane==='agentic'?{dualAgenticReference:true}:{}),...(dory2ArtifactReceipt?{dory2ArtifactReceipt}:{}),strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>{watchdog.childStarted(child);if(python){pythonChild=child;pythonAdmission.witness.childSpawned(child);}if(dual){dualWitness.childSpawned(child);dualChildSeen=true;}},modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
    stage='load';
    if(dual)dualWitness.launchEntered(backend);
@@ -591,6 +605,14 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     stage='inference-only';
     completed=perfResult.summary?.completed===INFERENCE_PROMPTS.length&&!watchdog.signal.aborted;
     if(!completed)failure='Inference-only workload incomplete';
+    if(engineExecution&&completed){
+     completed=false;stage='engine-post-inference-identity';const stop=AbortSignal.any([watchdog.signal,AbortSignal.timeout(30000)]);
+     await checkpointEngineExecution(engineAdmission,{signal:stop,hardware:p.hardware});
+     const mapped=await collectRunningEngineFingerprint({load,backend,signal:stop}),source=await verifyRunnerSource({signal:stop});
+     const after={state:'verified',executableSha256:mapped.executable,libraries:mapped.libraries,sourceDigest:stableHash(source)};
+     if(!validSourceProof(source)||stableHash(after)!==stableHash(engineEvidence?.platformNativeIdentity))throw Error('Native engine/source mapping changed during inference');
+     engineEvidence={...engineEvidence,platformNativeIdentityAfter:after};stop.throwIfAborted();completed=true;
+    }
     return {completed};
    }
    const quickCases=buildCases('quick',s.seed);
@@ -765,7 +787,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  const result=await runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:false,enabled:true,executor,guard,signal,now,...(dual?{onLocked:initDual,onPreExecutorCancelled:actualSignal=>{dualWitness?.cancelledBeforeExecutor(actualSignal);},afterLocked:async outcome=>{
   if(!dualWitness||outcome.results.some(r=>r.status==='completed'))return;
   try{await assertDualLease(dualAdmission);await dualCurrentSource();const lives=store.listScheduledAutomation(dual.dispatchId);if(lives.length>1)throw Error('Ambiguous dual lifecycle');const receipt=dualWitness.finish({schedulerResult:outcome,lifecycle:lives[0]??null});if(stableHash(redact(receipt))!==stableHash(receipt))throw Error('Dual failure receipt changed by privacy normalization');dualFailureReceiptId=persist(store,'plan',receipt);}catch{/* Unknown or raw observation: retain outstanding exact reservation. */}
- }}:python?{onLocked:initPython,afterLocked:async outcome=>{if(pythonAdmission)try{await settlePythonScheduledTicket(pythonAdmission,outcome);}catch{/* Exact Python settlement unavailable: remain unresolved. */}}}:{})});
+ }}:engineExecution?{onLocked:initEngine,afterLocked:async outcome=>{if(engineAdmission)try{await settleEngineExecution(engineAdmission,outcome);}catch{/* Remain unresolved; never replay this exact reserved lane. */}}}:python?{onLocked:initPython,afterLocked:async outcome=>{if(pythonAdmission)try{await settlePythonScheduledTicket(pythonAdmission,outcome);}catch{/* Exact Python settlement unavailable: remain unresolved. */}}}:{})});
  return {...result,guardStops,noDownloads:true,...(dual?{dualFailureReceiptId}:{})};
 }
 

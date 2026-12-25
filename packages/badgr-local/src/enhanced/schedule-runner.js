@@ -55,12 +55,12 @@ export async function runScheduled({plan,profile,home,dryRun=true,enabled=false,
  };
  if(dryRun){derive(loadState(file));return {schema:1,dryRun:true,executed:0,limits:{maxCandidates,maxRuntimeMs,maxJobMs},decisions,permanentScheduleInstalled:false}}
  if(enabled!==true||typeof executor!=='function'||typeof guard!=='function')throw Error('Execution requires explicit enabled=true, a trusted local executor and safety guard');
- if((profile.id.startsWith('dual-')||profile.id.startsWith('python-'))&&(typeof onLocked!=='function'||typeof afterLocked!=='function'))throw Error(profile.id.startsWith('python-')?'Reserved Python profile requires trusted exact lock and outcome callbacks':'Reserved dual profile requires trusted exact lock and outcome callbacks');
+ if((profile.id.startsWith('dual-')||profile.id.startsWith('python-')||profile.id.startsWith('engine-execution-'))&&(typeof onLocked!=='function'||typeof afterLocked!=='function'))throw Error(profile.id.startsWith('python-')?'Reserved Python profile requires trusted exact lock and outcome callbacks':profile.id.startsWith('dual-')?'Reserved dual profile requires trusted exact lock and outcome callbacks':'Reserved native profile requires trusted exact lock and outcome callbacks');
  mkdirSync(home,{recursive:true,mode:0o700});const release=acquireLock(home);
  const results=[],start=now();const deadline=AbortSignal.any([AbortSignal.timeout(maxRuntimeMs),...(signal?[signal]:[])]);
  let stopped=null;
  try{
-  const state=loadState(file,profile.id.startsWith('dual-')||profile.id.startsWith('python-'));if(Object.keys(state.jobs).length+maxCandidates>MAX_HISTORY)throw Error('Schedule state is full; archive it explicitly before adding jobs');
+  const state=loadState(file,profile.id.startsWith('dual-')||profile.id.startsWith('python-')||profile.id.startsWith('engine-execution-'));if(Object.keys(state.jobs).length+maxCandidates>MAX_HISTORY)throw Error('Schedule state is full; archive it explicitly before adding jobs');
   // Trusted local workflow callback only, never derived from plan/config.
   // Runs while the existing schedule lock is held, before any job mutation.
   if(onLocked)await onLocked({profile,plan,state:structuredClone(state),signal:deadline});
