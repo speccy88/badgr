@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectArm64HelperMachOHeader,reviewDarwinHelperBuild,resolveDarwinHelperBuildWitness,claimDarwinHelperBuildWitness,sameDarwinHelperDirectoryIdentity} from '../../src/enhanced/darwin-helper-build.js';
+import {inspectArm64HelperMachOHeader,reviewDarwinHelperBuild,resolveDarwinHelperBuildWitness,claimDarwinHelperBuildWitness,sameDarwinHelperDirectoryIdentity,sameDarwinHelperLeaseCheckpoints} from '../../src/enhanced/darwin-helper-build.js';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
@@ -24,3 +24,9 @@ test('actual helper CLI requires explicit review or build consent and refuses co
 test('serialized or caller-constructed helper build receipt cannot resolve native helper execution',async()=>{const forged={status:'built-review-only',binaryPath:'/tmp/untrusted',binarySha256:'a'.repeat(64)};for(let i=0;i<2;i++){assert.throws(()=>claimDarwinHelperBuildWitness(forged),/Exact unclaimed actual/);await assert.rejects(resolveDarwinHelperBuildWitness(forged),/Exact actual in-process/);}});
 
 test('original external directory device/inode/owner/mode and non-symlink proof cannot be replaced',()=>{const a={dev:1n,ino:2n,uid:501n,mode:0o40700n,regular:false,directory:true,symlink:false};assert.equal(sameDarwinHelperDirectoryIdentity(a,{...a}),true);for(const [key,v] of Object.entries({dev:2n,ino:3n,uid:0n,mode:0o40777n,directory:false,symlink:true}))assert.equal(sameDarwinHelperDirectoryIdentity(a,{...a,[key]:v}),false,key);});
+
+test('late helper lease source, external volume, original directory or binary change denies mapping observation',()=>{
+ const h='a'.repeat(64),a={helper:'/Volumes/Synthetic/private/helper',helperSha256:h,sourceProofDigest:h,volumeDigest:h,directoryDigest:h};assert.equal(sameDarwinHelperLeaseCheckpoints(a,{...a}),true);
+ for(const k of ['helperSha256','sourceProofDigest','volumeDigest','directoryDigest']){assert.equal(sameDarwinHelperLeaseCheckpoints(a,{...a,[k]:'b'.repeat(64)}),false,k);assert.equal(sameDarwinHelperLeaseCheckpoints({...a,[k]:undefined},a),false,k);}
+ assert.equal(sameDarwinHelperLeaseCheckpoints(a,{...a,helper:'/Volumes/Synthetic/private/replaced'}),false);assert.equal(sameDarwinHelperLeaseCheckpoints(null,a),false);
+});

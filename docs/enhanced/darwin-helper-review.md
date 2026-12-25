@@ -59,3 +59,13 @@ model/workload, final process cleanup or publication. A future
 code-owned executor must verify these separately under both existing
 locks and perform sole owned cleanup, including on witness failure.
 No production scheduler call site or native launch is added here.
+
+Ready/post consistency additionally requires the exact native PID, parent,
+original real/effective/saved UID, start second/microsecond and executable
+identity to match through a private lifetime digest, not raw identity
+fields. A second actual opaque-lease resolution after each mapping scan
+rechecks original external directory/volume, clean source and helper hash,
+and the independent memory watchdog checks again before accepting the
+observation. Late missing/changed evidence rejects. These remain sampled
+proof boundaries, not an adversarial same-UID path-race defense, complete
+runtime closure, or launch authorization.

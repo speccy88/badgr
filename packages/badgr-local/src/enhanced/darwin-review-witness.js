@@ -5,7 +5,7 @@ import {ChildProcess} from 'node:child_process';
 import {ManagedServerBackend} from './runtime.js';
 import {createMemoryWatchdog,sampleMemoryTelemetry,timedTelemetryProbe} from './memory-watchdog.js';
 import {inspectManagedDarwinEngineProvenance,isManagedDarwinMetalAdapter} from './darwin-runtime-proof.js';
-import {claimDarwinHelperBuildWitness,resolveDarwinHelperBuildWitness} from './darwin-helper-build.js';
+import {claimDarwinHelperBuildWitness,resolveDarwinHelperBuildWitness,sameDarwinHelperLeaseCheckpoints} from './darwin-helper-build.js';
 import {stableHash} from './store.js';
 const G=2**30,M=2**20;
 const issued=new WeakMap();
@@ -22,7 +22,7 @@ export function validateDarwinReviewLimits(limits={}){
 /** Compare private snapshots from the exact same live process. Dynamic
  * mapping changes fail closed; unrelated/dyld mappings remain outside proof. */
 export function equalDarwinReviewMappings(a,b){
- return !!a&&!!b&&a.status==='observed-engine-file-scope-only'&&b.status===a.status&&a.approvedNative===false&&b.approvedNative===false&&a.comparisonEligible===false&&b.comparisonEligible===false&&a.completeNativeAttestation===false&&b.completeNativeAttestation===false&&hex(a.mappingDigest)&&hex(a.engineMappingDigest)&&hex(a.helperSha256)&&hex(a.engineBuildDigest)&&typeof a.runtimeVersion==='string'&&Array.isArray(a.engineFiles)&&a.runtimeVersion===b.runtimeVersion&&a.mappingDigest===b.mappingDigest&&a.engineMappingDigest===b.engineMappingDigest&&a.helperSha256===b.helperSha256&&a.engineBuildDigest===b.engineBuildDigest&&stableHash(a.engineFiles)===stableHash(b.engineFiles);
+ return !!a&&!!b&&a.status==='observed-engine-file-scope-only'&&b.status===a.status&&a.approvedNative===false&&b.approvedNative===false&&a.comparisonEligible===false&&b.comparisonEligible===false&&a.completeNativeAttestation===false&&b.completeNativeAttestation===false&&hex(a.processIdentityDigest)&&a.processIdentityDigest===b.processIdentityDigest&&hex(a.mappingDigest)&&hex(a.engineMappingDigest)&&hex(a.helperSha256)&&hex(a.engineBuildDigest)&&typeof a.runtimeVersion==='string'&&Array.isArray(a.engineFiles)&&a.runtimeVersion===b.runtimeVersion&&a.mappingDigest===b.mappingDigest&&a.engineMappingDigest===b.engineMappingDigest&&a.helperSha256===b.helperSha256&&a.engineBuildDigest===b.engineBuildDigest&&stableHash(a.engineFiles)===stableHash(b.engineFiles);
 }
 /**
  * Native-only, no injected sampler, clock, watchdog factory, or probe callback.
@@ -46,7 +46,9 @@ export function createDarwinReviewWitness({backend,limits,signal}={}){
  const checkpoint=async()=>{assertOwned();req(await guard.check(),'Native independent memory guard refused observation');assertOwned();const status=await ManagedServerBackend.prototype.stats.call(backend);assertOwned();req(status.pid===child.pid&&status.loaded===true&&status.residency==='gpu-reported-full'&&status.engine?.version===backend.engineVersion&&backend.engineVersion===loadReceipt?.engine?.version,'Actual managed runtime identity changed');const r=guard.report();
   req(r.kind==='llama.cpp-metal'&&r.breach===null&&r.killRequested===false&&r.residency==='gpu-reported-full'&&r.swapoutDelta===0&&r.pageoutDelta===0&&r.ceilingBytes===selected.maxMemoryBytes&&r.hostReserveBytes===selected.minRamBytes&&r.sampleIntervalMs===200&&r.sampleTimeoutMs===1400&&r.processSamples>0&&integer(r.devicePeakBytes)&&r.devicePeakBytes<=r.ceilingBytes&&integer(r.minHostAvailableBytes)&&r.minHostAvailableBytes>=r.hostReserveBytes,'Native independent Metal guard checkpoint unavailable');return {samples:r.samples,processSamples:r.processSamples,ceilingBytes:r.ceilingBytes,hostReserveBytes:r.hostReserveBytes};};
  const observe=async()=>{
-  await checkpoint();const helper=await resolveDarwinHelperBuildWitness(helperBuild,{signal:guard.signal});const p=await inspectManagedDarwinEngineProvenance({backend,load:loadReceipt,...helper,expectedFiles:manifest,signal:guard.signal});await checkpoint();assertOwned();return p;
+  await checkpoint();const helper=await resolveDarwinHelperBuildWitness(helperBuild,{signal:guard.signal});assertOwned();
+  const p=await inspectManagedDarwinEngineProvenance({backend,load:loadReceipt,...helper,expectedFiles:manifest,signal:guard.signal});
+  await checkpoint();const late=await resolveDarwinHelperBuildWitness(helperBuild,{signal:guard.signal});req(sameDarwinHelperLeaseCheckpoints(helper,late),'Review helper lease changed during mapping observation');await checkpoint();assertOwned();return p;
  };
  const witness=Object.freeze({signal:guard.signal,
   async arm(){req(phase==='new'&&backend.child===null&&backend.owner===null,'Fresh review witness required');req(await guard.arm(),'Memory guard refused review');phase='armed';},
@@ -67,5 +69,5 @@ export function createDarwinReviewWitness({backend,limits,signal}={}){
  * independently required; this cannot classify a benchmark as measured. */
 export function summarizeDarwinReviewWitness(witness){
  const x=issued.get(witness);req(x?.was==='post'&&x.aborted===false&&equalDarwinReviewMappings(x.before,x.after)&&x.report?.breach===null&&x.report.killRequested===false,'Exact completed guarded mapping witness unavailable');
- return {schemaVersion:1,status:'owned-guarded-mapping-review-only',approvedNative:false,comparisonEligible:false,completeNativeAttestation:false,launchAuthorized:false,cleanupVerified:false,modelMeasurement:false,engineBuildDigest:x.before.engineBuildDigest,readyMappingDigest:x.before.mappingDigest,postMappingDigest:x.after.mappingDigest,guardCeilingBytes:x.report.ceilingBytes,guardHostReserveBytes:x.report.hostReserveBytes,processSamples:x.report.processSamples,limitations:['Ready/post engine file roster only; no full runtime closure','No model, workload, durable receipt or cleanup admission']};
+ return {schemaVersion:1,status:'owned-guarded-mapping-review-only',approvedNative:false,comparisonEligible:false,completeNativeAttestation:false,launchAuthorized:false,cleanupVerified:false,modelMeasurement:false,engineBuildDigest:x.before.engineBuildDigest,processIdentityDigest:x.before.processIdentityDigest,readyMappingDigest:x.before.mappingDigest,postMappingDigest:x.after.mappingDigest,guardCeilingBytes:x.report.ceilingBytes,guardHostReserveBytes:x.report.hostReserveBytes,processSamples:x.report.processSamples,limitations:['Ready/post engine file roster only; no full runtime closure','No model, workload, durable receipt or cleanup admission']};
 }

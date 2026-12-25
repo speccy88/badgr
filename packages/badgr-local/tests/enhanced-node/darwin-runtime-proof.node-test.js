@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {parseDarwinProbe,projectDarwinEngineMappings,collectDarwinRuntimeProof,summarizeDarwinEngineProof,inspectManagedDarwinEngineProvenance} from '../../src/enhanced/darwin-runtime-proof.js';
+import {parseDarwinProbe,projectDarwinEngineMappings,collectDarwinRuntimeProof,summarizeDarwinEngineProof,inspectManagedDarwinEngineProvenance,darwinProcessIdentityDigest} from '../../src/enhanced/darwin-runtime-proof.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,8 +29,8 @@ test('reject incomplete, wrong parent/PID/start/UID, overlap, writable code, non
  const late=parseDarwinProbe(run().replace(encode('/usr/lib/libSystem.B.dylib'),encode(extra)),owned);assert.throws(()=>projectDarwinEngineMappings(late,{executable,expectedFiles}),/Unpinned/);
 });
 test('private projection never discloses absolute paths or process ID; no fabricated admission or borrowed runtime',async()=>{
- const proof={schema:'badgr-darwin-runtime-readonly-probe-v2',approvedNative:false,comparisonEligible:false,completeNativeAttestation:false,scope:'observed-pinned-llama-engine-executable-and-dylibs-only',mappingDigest:sha('map'),engineMappingDigest:sha('engine'),helperSha256:sha('helper'),unidentifiedExecutableRegions:1,otherExecutableRegions:1,allExecutableRegions:4,files:expectedFiles.map(x=>({...x,bytes:100})),identity:{pid:123,executable}};const s=summarizeDarwinEngineProof(proof);
- assert.equal(s.approvedNative,false);assert.equal(s.completeNativeAttestation,false);assert(!JSON.stringify(s).includes('/private/'));assert.equal('identity' in s,false);assert.equal(s.engineFiles.find(x=>x.sha256===expectedFiles[0].sha256).name,'owned-executable');assert.match(s.engineBuildDigest,/^[a-f0-9]{64}$/);assert.throws(()=>summarizeDarwinEngineProof({...proof,approvedNative:true}));
+ const proof={schema:'badgr-darwin-runtime-readonly-probe-v2',approvedNative:false,comparisonEligible:false,completeNativeAttestation:false,scope:'observed-pinned-llama-engine-executable-and-dylibs-only',mappingDigest:sha('map'),engineMappingDigest:sha('engine'),helperSha256:sha('helper'),unidentifiedExecutableRegions:1,otherExecutableRegions:1,allExecutableRegions:4,files:expectedFiles.map(x=>({...x,bytes:100})),identity:parseDarwinProbe(run(),owned).identity};const s=summarizeDarwinEngineProof(proof);
+ assert.equal(s.approvedNative,false);assert.equal(s.completeNativeAttestation,false);assert(!JSON.stringify(s).includes('/private/'));assert.equal('identity' in s,false);assert.equal(s.engineFiles.find(x=>x.sha256===expectedFiles[0].sha256).name,'owned-executable');assert.match(s.engineBuildDigest,/^[a-f0-9]{64}$/);assert.match(s.processIdentityDigest,/^[a-f0-9]{64}$/);assert.throws(()=>summarizeDarwinEngineProof({...proof,approvedNative:true}));
  await assert.rejects(inspectManagedDarwinEngineProvenance({backend:{kind:'llama.cpp-metal'},load:{managed:true}}),/owned managed Metal/);
  if(process.platform!=='darwin'||process.arch!=='arm64')await assert.rejects(collectDarwinRuntimeProof({}),/Native arm64 Darwin/);
 });
@@ -58,7 +58,7 @@ test('actual hosted Darwin arm64 SDK fixture: owned child, pinned mapped dylib, 
   const start=Date.now();await assert.rejects(collectDarwinRuntimeProof({child,helper:slow,helperSha256:sha(await fs.readFile(slow)),executable:target,expectedFiles:pins}),/Native probe deadline/);assert.ok(Date.now()-start<20000);assert.equal(child.exitCode,null);
   const late=line(rl);child.stdin.write('L');assert.equal(await late,'late');
   await assert.rejects(collect(),/Unpinned/);
-  const after=await collect([...pins,{file:b,sha256:sha(await fs.readFile(b))}]);assert.equal(after.files.length,3);assert.notEqual(after.engineMappingDigest,before.engineMappingDigest);
+  const after=await collect([...pins,{file:b,sha256:sha(await fs.readFile(b))}]);assert.equal(after.files.length,3);assert.notEqual(after.engineMappingDigest,before.engineMappingDigest);assert.equal(darwinProcessIdentityDigest(after.identity),darwinProcessIdentityDigest(before.identity));
   child.stdin.end('Q');const [code,signal]=await exited;assert.equal(code,0);assert.equal(signal,null);await assert.rejects(collect(),/owned child/i);
   console.log(JSON.stringify({nativeFixture:'observed-pinned-engine-file-scopes',sdkCompile:true,initialFiles:summary.engineFiles.length,afterLateFiles:after.files.length,unidentifiedExecutableRegions:summary.unidentifiedExecutableRegions,otherExecutableRegions:summary.otherExecutableRegions,approvedNative:false,actualModel:false}));
  }finally{
@@ -70,4 +70,10 @@ test('actual hosted Darwin arm64 SDK fixture: owned child, pinned mapped dylib, 
   if(child&&child.exitCode===null&&child.signalCode===null)throw Error('Owned fixture exit unconfirmed; temp retained');
   await fs.rm(root,{recursive:true,force:true});
  }
+});
+
+test('native lifetime digest distinguishes PID reuse, UID and start; malformed raw identity cannot be projected',()=>{
+ const i=parseDarwinProbe(run(),owned).identity,d=darwinProcessIdentityDigest(i);assert.match(d,/^[a-f0-9]{64}$/);
+ for(const patch of [{pid:124},{ppid:457},{startSec:'123456790'},{startUsec:'12346'},{uid:502,ruid:502,svuid:502},{executable:'/private/other'}])assert.notEqual(darwinProcessIdentityDigest({...i,...patch}),d);
+ for(const patch of [{pid:0},{startSec:'0'},{startUsec:'1000000'},{uid:502},{executable:'../bad'},{startSec:123456789},{additional:'unexpected'}])assert.throws(()=>darwinProcessIdentityDigest({...i,...patch}),/Exact native process lifetime/);
 });

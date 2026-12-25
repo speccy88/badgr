@@ -16,7 +16,7 @@ test('actual Metal factory kind normalized and borrowed endpoints/caller reports
  if(process.platform!=='darwin'||process.arch!=='arm64')assert.throws(()=>createDarwinReviewWitness({backend:b,limits:{maxMemoryBytes:8*G,minRamBytes:2*G,minVramBytes:768*M}}),/Native unprivileged/);
 });
 test('private ready/post mapping comparison denies changed version, engine, mapping, helper and fake native admission',()=>{
- const p={status:'observed-engine-file-scope-only',approvedNative:false,comparisonEligible:false,completeNativeAttestation:false,runtimeVersion:'demo',mappingDigest:h,engineMappingDigest:h,helperSha256:h,engineBuildDigest:h,engineFiles:[{name:'owned-executable',sha256:h,bytes:32}]};
- assert.equal(equalDarwinReviewMappings(p,structuredClone(p)),true);
- for(const [k,v] of Object.entries({runtimeVersion:'changed',mappingDigest:'b'.repeat(64),engineMappingDigest:'b'.repeat(64),helperSha256:'b'.repeat(64),engineBuildDigest:'b'.repeat(64),approvedNative:true,comparisonEligible:true,completeNativeAttestation:true,engineFiles:[]}))assert.equal(equalDarwinReviewMappings(p,{...p,[k]:v}),false,k);
+ const p={status:'observed-engine-file-scope-only',approvedNative:false,comparisonEligible:false,completeNativeAttestation:false,runtimeVersion:'demo',processIdentityDigest:h,mappingDigest:h,engineMappingDigest:h,helperSha256:h,engineBuildDigest:h,engineFiles:[{name:'owned-executable',sha256:h,bytes:32}]};
+ assert.equal(equalDarwinReviewMappings(p,structuredClone(p)),true);const incomplete={...p};delete incomplete.processIdentityDigest;assert.equal(equalDarwinReviewMappings(p,incomplete),false);
+ for(const [k,v] of Object.entries({runtimeVersion:'changed',processIdentityDigest:'c'.repeat(64),mappingDigest:'b'.repeat(64),engineMappingDigest:'b'.repeat(64),helperSha256:'b'.repeat(64),engineBuildDigest:'b'.repeat(64),approvedNative:true,comparisonEligible:true,completeNativeAttestation:true,engineFiles:[]}))assert.equal(equalDarwinReviewMappings(p,{...p,[k]:v}),false,k);
 });

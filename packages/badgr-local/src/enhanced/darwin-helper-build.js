@@ -114,6 +114,12 @@ export function claimDarwinHelperBuildWitness(result){
  const proof=reviewedBuilds.get(result);req(proof&&native()&&!proof.claimed,'Exact unclaimed actual in-process Darwin helper build required');
  const lease=Object.freeze({});proof.claimed=true;helperLeases.set(lease,proof);return lease;
 }
+/** Compare the actual resolver's private categorical snapshots. A second
+ * resolution still independently revalidates source, volume and owned dirs.
+ * Synthetic callers cannot create a lease with these values. */
+export function sameDarwinHelperLeaseCheckpoints(a,b){
+ return !!a&&!!b&&canonical(a.helper)&&a.helper===b.helper&&['helperSha256','sourceProofDigest','volumeDigest','directoryDigest'].every(k=>hex(a[k])&&a[k]===b[k]);
+}
 export async function resolveDarwinHelperBuildWitness(lease,{signal}={}){
  const proof=helperLeases.get(lease);req(proof&&native(),'Exact actual in-process Darwin helper lease required');
  const stop=AbortSignal.any([AbortSignal.timeout(30000),...(signal?[signal]:[])]),uid=BigInt(process.getuid()),device=BigInt(proof.volume.dev);
@@ -127,6 +133,7 @@ export async function resolveDarwinHelperBuildWitness(lease,{signal}={}){
   req(binary.sha256===proof.binary.sha256&&same(fileMetadata(binary.stat),fileMetadata(proof.binary.stat))&&await fs.realpath(proof.output)===proof.output,'Review helper binary identity changed');
   await recheck(root,stop);await recheck(home,stop);await recheck(base,stop);await verifyHashProofs([binary],stop);
   req(stableHash(await inspectMacExternalVolume(proof.pin,{signal:stop}))===stableHash(proof.volume),'Review helper external volume changed');stop.throwIfAborted();
-  return Object.freeze({helper:proof.output,helperSha256:binary.sha256});
+  const identityDigest=x=>Object.fromEntries(Object.entries(x).map(([k,v])=>[k,typeof v==='bigint'?String(v):v]));
+  return Object.freeze({helper:proof.output,helperSha256:binary.sha256,sourceProofDigest:stableHash(proof.sourceProof),volumeDigest:stableHash(proof.volume),directoryDigest:stableHash([root.identity,home.identity,base.identity].map(identityDigest))});
  }finally{try{await base?.fd.close();}finally{try{await home?.fd.close();}finally{await root?.fd.close();}}}
 }
