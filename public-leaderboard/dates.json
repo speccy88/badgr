@@ -120,6 +120,14 @@
       "releaseDate": "2024-09-19",
       "sourceUrl": "https://qwenlm.github.io/blog/qwen2.5/",
       "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "Joeyrival/Bonsai-8B-gguf",
+      "revision": "f9aec62a2d1b01824bcea4f44cd4374d43581b80",
+      "model": "prism-ml/Bonsai-8B-unpacked",
+      "releaseDate": "2026-03-31",
+      "sourceUrl": "https://prismml.com/news/prismml-launches-worlds-first-1-bit-ai-model",
+      "evidence": "publisher-release-announcement"
     }
   ],
   "tests": [
@@ -793,6 +801,54 @@
       "contributionId": "66894225fb185b8884c27d6e906264fa5854e515df6b2834153d6c7557f73bc8",
       "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
       "recordedAt": "2026-12-24T23:41:36.287Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "eb402660c2e26c76f97b8b1a379b9880ed82983fad995b8e0aa4af3399c80e80",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-25T00:47:38.538Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "25991ce6c7f57db5190ffbdb11d5c22397731c3f3be4e8c6075584085068c7be",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-25T00:51:38.077Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "6a8ef0c1a2c492b9408e724c6d6970f7f40ffab0e54a960631bbcff562792e32",
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "recordedAt": "2026-12-25T00:50:25.795Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "372638c0f5591cf1446022a8bff7b4316822fd6945de05a4c0fcf66981aee411",
+      "protocolSha256": "29d1d349b342233a58afa15fef4076e6cf78b2db0386b03462a963c32888a26e",
+      "recordedAt": "2026-12-25T00:50:01.052Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "372638c0f5591cf1446022a8bff7b4316822fd6945de05a4c0fcf66981aee411",
+      "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
+      "recordedAt": "2026-12-25T00:50:04.408Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "e7d77f4a9ae6aefaf48f975283407a66376e1dfd39e088e061ae9effdb982633",
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "recordedAt": "2026-12-25T00:56:21.908Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "2d9c60e1b9ce07ab1155c4ac6bc8b17dd75b93b1f99670e5e66eca358679d81e",
+      "protocolSha256": "29d1d349b342233a58afa15fef4076e6cf78b2db0386b03462a963c32888a26e",
+      "recordedAt": "2026-12-25T00:55:56.536Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "2d9c60e1b9ce07ab1155c4ac6bc8b17dd75b93b1f99670e5e66eca358679d81e",
+      "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
+      "recordedAt": "2026-12-25T00:55:59.980Z",
       "evidence": "guarded-run-record-at"
     }
   ]

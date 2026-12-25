@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "eb402660c2e26c76f97b8b1a379b9880ed82983fad995b8e0aa4af3399c80e80",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "mradermacher/Ministral-3-8B-Reasoning-2512-Uncensored-i1-GGUF",
+    "revision": "21e3b3bf72a63fbb6dd96cd44bcdeccb00f252a7",
+    "artifactSha256": "fa376b2ce8c78ca4af6a5cbd2034ac1ae8395f8a1978884d3593e8fe7b151a88",
+    "architectureFamily": "mistral3",
+    "architectureKind": "dense",
+    "totalParameters": 8489553920,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/mradermacher/Ministral-3-8B-Reasoning-2512-Uncensored-i1-GGUF/revision/21e3b3bf72a63fbb6dd96cd44bcdeccb00f252a7?blobs=true",
+        "sha256": "7de2cc660f9f8ba2d6301ea9e9581d2a0307d350e7802a21e9970ba5881c04e9",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      },
+      {
+        "kind": "pinned-card",
+        "sourceUrl": "https://huggingface.co/mradermacher/Ministral-3-8B-Reasoning-2512-Uncensored-i1-GGUF/raw/21e3b3bf72a63fbb6dd96cd44bcdeccb00f252a7/README.md",
+        "sha256": "acc5efa842ae6dbf3cd4e0b39fabf693bfe3fd9e9525a03f8e23a62f570425a0",
+        "fields": [
+          "architectureFamily"
+        ]
+      },
+      {
+        "kind": "pinned-config",
+        "sourceUrl": "https://huggingface.co/ccharnkij/Ministral-3-8B-Reasoning-2512-Uncensored/raw/9da9ef03748ad349684f8156d2f4af4ff1cb2ee0/config.json",
+        "sha256": "97f1ccb6e4cfd5ab0f52328df83163968f11295b1cf02d84a669b823f7f67d5d",
+        "fields": [
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}

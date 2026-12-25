@@ -1,0 +1,224 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "e7d77f4a9ae6aefaf48f975283407a66376e1dfd39e088e061ae9effdb982633",
+  "provenance": {
+    "badgrCommit": "7b42ac3df74336a89a1a9f06a15a5a15e19efc84",
+    "evidence": "completed-guarded-coverage-cohort",
+    "artifactCheck": "sha256-verified-by-workflow",
+    "modelMetadata": "operator-declared-public-revision"
+  },
+  "hardware": {
+    "kind": "dedicated-gpu",
+    "platform": "linux",
+    "architecture": "x64",
+    "device": "NVIDIA GeForce RTX 2060 SUPER",
+    "deviceMemoryBytes": 8589934592,
+    "systemMemoryBytes": 7721418752
+  },
+  "model": {
+    "repository": "Joeyrival/Bonsai-8B-gguf",
+    "revision": "f9aec62a2d1b01824bcea4f44cd4374d43581b80",
+    "quantization": "Q1_0",
+    "artifactSha256": "284a335aa3fb2ced3b1b01fcb40b08aa783e3b70832767f0dd2e3fdfa134bd54"
+  },
+  "runtime": {
+    "backend": "llama.cpp-cuda",
+    "version": "0.7.0-dev-b12178-03ec60072",
+    "contextTokens": 2048,
+    "cacheTypeK": "q8_0",
+    "cacheTypeV": "q8_0",
+    "flashAttention": "on",
+    "batchSize": null,
+    "microbatchSize": 512,
+    "threads": null,
+    "optimization": "none"
+  },
+  "memory": {
+    "scope": "cuda-process-vram",
+    "peakBytes": 1468006400,
+    "ceilingBytes": 8589934592,
+    "hostReserveBytes": 1073741824,
+    "gpuReserveBytes": 268435456,
+    "minHostAvailableBytes": 5228969984,
+    "minGpuFreeBytes": 6693060608,
+    "samples": 117,
+    "samplingIntervalMs": 200
+  },
+  "results": [
+    {
+      "kind": "agent",
+      "protocol": {
+        "version": "badgr-agent-case-v1",
+        "suite": "coverage-resume-v1",
+        "caseSetSha256": "e8f91d4978566e15de3d504115b3384c3259bb7cb099542b27dd4524f98c71de",
+        "samples": 27,
+        "seed": 2718,
+        "contextTokens": 2048,
+        "maxTokens": 768,
+        "timeoutMs": 60000,
+        "requestTimeoutMs": 30000,
+        "repetitions": 1,
+        "warmups": 0,
+        "framework": "reference",
+        "frameworkVersion": null,
+        "temperature": null,
+        "topP": null,
+        "topK": null,
+        "thinking": null
+      },
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "comparable": false,
+      "metrics": {
+        "measured": 9,
+        "strictSuccesses": 0,
+        "functionalSuccesses": null,
+        "elapsedSeconds": 16.48494759100303
+      },
+      "coverageScorecard": {
+        "protocol": "coverage-resume-v1",
+        "fixtureProtocol": "domain-scorecard-v1",
+        "batches": 1,
+        "expected": 27,
+        "measured": 9,
+        "complete": false,
+        "scorecard": {
+          "protocol": "domain-scorecard-v1",
+          "scope": "dedicated",
+          "fingerprint": "5b8093d72a0ce67e9272ef7086beed1468fa755ff4bd982404a3062d843520e9",
+          "seed": 2718,
+          "rows": [
+            {
+              "domain": "python_coding",
+              "status": "partial",
+              "expected": 3,
+              "requested": 3,
+              "measured": 1,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 1.964972307998687,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": null,
+              "plannedFingerprint": "15b0430679aef490d69c2266b681ca50fc8a2fe48f50e3567dc67d4f7f5e5a17",
+              "observedFingerprint": "6204c836827ee7b4bb178209eb1399d2dc83621519bb13ef37bcfc9228cb7e87"
+            },
+            {
+              "domain": "programming",
+              "status": "partial",
+              "expected": 3,
+              "requested": 3,
+              "measured": 1,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 0.263685052998364,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": null,
+              "plannedFingerprint": "54388d99306b8b3d116cbbdb0209ad732698c1f0b6ecdf7c41cf40fc28e0ab0e",
+              "observedFingerprint": "4aa56750f6141b013fcb53c0d84d3968317a2881e17829aa3a8a420788225700"
+            },
+            {
+              "domain": "terminal",
+              "status": "partial",
+              "expected": 3,
+              "requested": 3,
+              "measured": 1,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 1.2024376070015133,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": null,
+              "plannedFingerprint": "58880bcfa20905d63f70d9e9e36e7e28bcccd4a378300337df9198df9ffe842c",
+              "observedFingerprint": "a1c0d7b819e0c34fc2caafcf992adaa5124e4f134f878a8857db7404cf321b91"
+            },
+            {
+              "domain": "mathematics",
+              "status": "partial",
+              "expected": 3,
+              "requested": 3,
+              "measured": 1,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 2.818304051999003,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": null,
+              "plannedFingerprint": "42d264efeb126a2d5ae2e95ced3eb6f8f208112121eb67e137beda223ab61882",
+              "observedFingerprint": "e8a7bc8196c892d84505528d173ff697b023faabcd2824d901c22a5af1617d9f"
+            },
+            {
+              "domain": "science",
+              "status": "partial",
+              "expected": 3,
+              "requested": 3,
+              "measured": 1,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 3.573113562002778,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": null,
+              "plannedFingerprint": "364fbf7eb90d4e122b67cfe58009a8889b9be9549e0317e9584be65fa4bfdfde",
+              "observedFingerprint": "cf5569058293995b5023e1e3ead2b9550bac49a2ddbd6a1a0a295c7cd6bee98c"
+            },
+            {
+              "domain": "web",
+              "status": "partial",
+              "expected": 3,
+              "requested": 3,
+              "measured": 1,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 1.0792357570007443,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": null,
+              "plannedFingerprint": "dfce85435eb3605ff49515fd95c50fc8f0fe14c7556a11e8c51e9ff1c3bb4754",
+              "observedFingerprint": "d0bf1d7d4ac8ddeeab0b9a5692d9801866b8aa2874eed9720d398049781f72ec"
+            },
+            {
+              "domain": "engineering",
+              "status": "partial",
+              "expected": 3,
+              "requested": 3,
+              "measured": 1,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 1.0247107979990542,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": null,
+              "plannedFingerprint": "d40632cef56b238ff3abe0f510cb45057a62a7c5c05583fa0c1aeb759f7149ed",
+              "observedFingerprint": "f61e926abfbf1415756abfd3141a3fb6f728b178449deddf7b9e26e51c2a707f"
+            },
+            {
+              "domain": "design_functional",
+              "status": "partial",
+              "expected": 3,
+              "requested": 3,
+              "measured": 1,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 2.1869158780016007,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": null,
+              "plannedFingerprint": "ee068e1c8d7ba70c940796c0bd631f143db2166a2ecb7669a6a866e45c65bfd8",
+              "observedFingerprint": "45f78f882d912c588958a2d8eb8f5dbc745a006e44f9d131f594739edee9eedb"
+            },
+            {
+              "domain": "office",
+              "status": "partial",
+              "expected": 3,
+              "requested": 3,
+              "measured": 1,
+              "strictSuccesses": 0,
+              "elapsedSeconds": 2.3715725760012867,
+              "strictSuccessRate": 0,
+              "correctTasksPerMinute": 0,
+              "fingerprint": null,
+              "plannedFingerprint": "024767ac01d6188038c78caa3155f51b37e0f294d93e6b657af118e1214d65a8",
+              "observedFingerprint": "89f3747be32b52a339205d5f21fb238875aa21d02457c2a1a9f547ead320aa54"
+            }
+          ],
+          "requested": 27,
+          "expected": 27,
+          "complete": false
+        }
+      }
+    }
+  ]
+}

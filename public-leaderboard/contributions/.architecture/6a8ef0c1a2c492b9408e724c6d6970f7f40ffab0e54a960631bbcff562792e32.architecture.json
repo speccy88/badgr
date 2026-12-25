@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "6a8ef0c1a2c492b9408e724c6d6970f7f40ffab0e54a960631bbcff562792e32",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "Joeyrival/Bonsai-8B-gguf",
+    "revision": "f9aec62a2d1b01824bcea4f44cd4374d43581b80",
+    "artifactSha256": "284a335aa3fb2ced3b1b01fcb40b08aa783e3b70832767f0dd2e3fdfa134bd54",
+    "architectureFamily": "qwen3",
+    "architectureKind": "dense",
+    "totalParameters": 8188548096,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/Joeyrival/Bonsai-8B-gguf/revision/f9aec62a2d1b01824bcea4f44cd4374d43581b80?blobs=true",
+        "sha256": "91c5f993da0a3b01fbbad125c69876acfe95feca390b2841a8c3eace128655c5",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      },
+      {
+        "kind": "pinned-card",
+        "sourceUrl": "https://huggingface.co/Joeyrival/Bonsai-8B-gguf/raw/f9aec62a2d1b01824bcea4f44cd4374d43581b80/README.md",
+        "sha256": "14c8f3000f2d58544ca7355ff6edc0d9873bf592a057d64ed298648ada82ae88",
+        "fields": [
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}
