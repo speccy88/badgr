@@ -1,3 +1,4 @@
+import {startupFailureRecord,effectiveStartupLaunchConfig} from './startup-diagnostics.js';
 import {executionReservationId} from './engine-execution-ledger.js';
 import {validateEngineExecutionTicket,openEngineExecutionTicket,checkpointEngineExecution,settleEngineExecution} from './engine-research-admission.js';
 import {createPythonScheduledTicket,validatePythonScheduledTicket,openPythonScheduledTicket,assertPythonScheduledLease,assertPythonScheduledHardware,assertNoPythonScheduledFallback,settlePythonScheduledTicket} from './python-scheduled-admission.js';
@@ -409,10 +410,10 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   if(python){pythonAdmission.witness.executorEntered();await pythonCheckpoint(signal);const remaining=Math.max(1,Math.floor(pythonAdmission.deadline-now()));signal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);maxRunMs=Math.min(maxRunMs,remaining);}
   let dualChildSeen=false,pythonChild=null,pythonArtifact=null,pythonSealed=null,pythonOutcome=null,pythonSourceAfter=null;
   const reportIds=[],runId=randomUUID();
-  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null,domainBackfill=null,generalSourceBefore=null,generalCohort=null,generalBatchId=null,generalModelProof=null;
+  let m={signal,reason:()=>null,close:async()=>{}};let backend,watchdog,completed=false,stage='artifact-verification',failure=null,stabilization=null,resourceDeferral=null,cleanup={attempted:false,confirmed:false},engineEvidence=null,startupFailure=null,startupArtifactSha=null,startupLaunchConfig=null,optimizationEvidence=null,hostLoading=null,quickProofId=null,quickRunRecord=null,quickTrialRecords=[],practicalPlanProof=null,practicalRunId=null,domainBackfill=null,generalSourceBefore=null,generalCohort=null,generalBatchId=null,generalModelProof=null;
   const record=(kind,payload)=>{const scoped={...payload,scheduled:true,benchmarkMode:mode,scheduleRunId:runId,automationIdentity:config.automationIdentity??null,artifactId:c.artifactId,model:c.modelName,hardware:p.hardware};if(!python)return persist(store,kind,scoped);const row=envelope(kind,redact(scoped));if(store.add(row)!==true||stableHash(store.get(row.id))!==stableHash(row))throw Error('Python lifecycle archive append/readback failed');return row.id;};
   try{
-   let computedSha256;try{computedSha256=await verifyArtifact(p.info,c,signal);}catch(e){if(dual)dualWitness.prelaunchRefused('artifact-verification-failed');throw e;}
+   let computedSha256;try{computedSha256=await verifyArtifact(p.info,c,signal);startupArtifactSha=computedSha256;}catch(e){if(dual)dualWitness.prelaunchRefused('artifact-verification-failed');throw e;}
    if(dual)await assertDualLease(dualAdmission,signal);if(python)await pythonCheckpoint(signal);
    if(mode==='general-intelligence'){generalModelProof=verifyGeneralModel({store,candidate:c,info:p.info,computedSha256,metadata:await readGgufMetadata(p.info.actual,{maxBytes:64*2**20})});generalSourceBefore=await quickSourceProof({signal});if(!validSourceProof(generalSourceBefore))throw Error('Verified clean General source closure unavailable before launch');}
    const dory2ArtifactReceipt=exactDory2InitialConfig(c.backend.config)?issueDory2VerifiedArtifactReceipt(p.info,c,computedSha256):null;
@@ -461,7 +462,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(python){assertPythonScheduledHardware(pythonAdmission,p.hardware);await pythonCheckpoint(signal);if(maxRunMs-(now()-start)<PYTHON_CASE_BUDGET_MS+PYTHON_SEAL_RESERVE_MS+PYTHON_LOAD_COLLECT_RESERVE_MS)throw Error('Insufficient bounded Python load/case/finalization budget');}
    if(dual){assertDualHardware(dualAdmission,p.hardware);await recheckDualDispatch(signal);await dualNativeRecheck(dualNative.proofs,signal);if(mode==='agent'&&stableHash(await p.sandbox.verify())!==stableHash(dualAdmission.native.sandbox))throw Error('Dual approved sandbox identity changed');if(now()>=dualAdmission.expiresAt)throw Error('Dual reservation expired before native launch');}
    m=monitor(c,s,signal,thermal);
-   const launchConfig={...c.backend.config,contextTokens:s.contextTokens,...(s.fitPolicy==='maximum-capacity'?{gpuLayers:c.backend.kind==='llama.cpp-cpu'?0:10000,microbatchSize:c.backend.config.microbatchSize??512,cacheTypeK:c.backend.config.cacheTypeK??'f16',cacheTypeV:c.backend.config.cacheTypeV??'f16'}:{})};
+   const launchConfig=effectiveStartupLaunchConfig(c.backend.config,{runtime:c.backend.kind,contextTokens:s.contextTokens,fitPolicy:s.fitPolicy});
    // Always full discrete GPU offload for scheduled CUDA; runtime verifies logs and
    // actual CUDA device/KV placement. The watchdog independently samples live memory.
    if(c.backend.kind==='llama.cpp-cuda')launchConfig.gpuLayers=10000;
@@ -481,7 +482,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(p.pinned)await pinnedScheduledExecutable(c,{signal:watchdog.signal,previous:p.pinned});
    if(engineExecution)await checkpointEngineExecution(engineAdmission,{signal:watchdog.signal,hardware:p.hardware});
    backend=backendFactory({...c.backend,config:launchConfig,...(mode==='general-intelligence'?{generalIntelligence:true}:python?{pythonCodingReference:true,pythonWatchdog:watchdog,pythonArtifactReceipt:pythonArtifact}:dual?.lane==='agentic'?{dualAgenticReference:true}:{}),...(dory2ArtifactReceipt?{dory2ArtifactReceipt}:{}),strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>{watchdog.childStarted(child);if(python){pythonChild=child;pythonAdmission.witness.childSpawned(child);}if(dual){dualWitness.childSpawned(child);dualChildSeen=true;}},modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
-   stage='load';
+   stage='load';startupLaunchConfig=launchConfig;
    if(dual)dualWitness.launchEntered(backend);
    const load=await backend.load(backend.model,launchConfig,{signal:watchdog.signal});
    if(!load?.managed)throw Error('Scheduled workflow refuses externally owned runtime');
@@ -716,7 +717,13 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    }
    completed=!watchdog.signal.aborted&&promotion!=='incomplete';
    reportIds.push(record('plan',{kind:'scheduled-promotion',runId,stage:'quick-to-standard',promotion,requestedPromotion:s.promote,quickSuccess:quick.summary?.strictSuccessRate??null,quickCorrectTasksPerMinute:quick.summary?.correctTasksPerMinute??null,thresholds:{minSuccess:s.minQuickSuccess,minCorrectTasksPerMinute:s.minQuickCorrectPerMinute,minRemainingMs:s.minRemainingMs},reportIds:[...reportIds]}));
-  }catch(e){failure=e.message;if(config.practicalFollowup&&stage==='practical-followup-prelaunch-proof'&&!backend)resourceDeferral={category:'practical-proof-deferred',reason:'exact-evidence-unavailable',runtimeStarted:false};}
+  }catch(e){failure=e.message;
+   if(stage==='load'&&startupArtifactSha&&startupLaunchConfig&&backend){
+    const reported=typeof backend.startupFailureEvidence==='function'?backend.startupFailureEvidence():null;
+    startupFailure=startupFailureRecord(reported,{artifactSha:startupArtifactSha,runtime:c.backend.kind,launchConfig:startupLaunchConfig,hardwareVersion:p.hardware?.runtimes?.[c.backend.kind]?.version});
+    if(startupFailure)failure=startupFailure.category==='native-spawn'?'Managed runtime process could not start.':startupFailure.category==='readiness-timeout'?'Managed runtime readiness timed out.':startupFailure.category==='cancelled'?'Managed runtime launch cancelled.':'Managed runtime exited before readiness.';
+   }
+   if(config.practicalFollowup&&stage==='practical-followup-prelaunch-proof'&&!backend)resourceDeferral={category:'practical-proof-deferred',reason:'exact-evidence-unavailable',runtimeStarted:false};}
   finally{
    // Final high-water sample before unloading. A breach kills only the owned child
    // and cannot be mistaken for a successful run even if inference returned normally.
@@ -743,7 +750,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(signal.aborted||watchdog?.signal.aborted)completed=false;
    if(python&&completed){try{await pythonCheckpoint(signal);pythonSourceAfter=await verifyRunnerSource({signal});if(!validSourceProof(pythonSourceAfter)||stableHash(pythonSourceAfter)!==stableHash(pythonAdmission.sourceProof))throw Error('Python source closure changed');await pythonCheckpoint(signal);}catch{completed=false;failure='Exact Python postcleanup source/ownership proof unavailable';}}
    const memorySafety=watchdog?.report(cleanup)??null;
-   const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,optimizationEvidence,hostLoading,stabilization:stabilization?.report??null,resourceDeferral,...(python?{pythonCodingSessionDigest:pythonSealed?.pythonCodingSessionDigest??null,pythonCodingProcessDigest:pythonSealed?.pythonCodingProcessDigest??null,pythonCodingArtifactIdentityDigest:pythonSealed?.pythonCodingArtifactIdentityDigest??null,pythonCodingMeasuredCases:pythonOutcome?.measured??0,pythonCodingComplete:completed&&pythonOutcome?.complete===true}: {})});
+   const recordId=record('plan',{kind:'scheduled-result',runId,completed,stage,failure,reportIds,memorySafety,engineEvidence,...(startupFailure?{startupFailure}:{}),optimizationEvidence,hostLoading,stabilization:stabilization?.report??null,resourceDeferral,...(python?{pythonCodingSessionDigest:pythonSealed?.pythonCodingSessionDigest??null,pythonCodingProcessDigest:pythonSealed?.pythonCodingProcessDigest??null,pythonCodingArtifactIdentityDigest:pythonSealed?.pythonCodingArtifactIdentityDigest??null,pythonCodingMeasuredCases:pythonOutcome?.measured??0,pythonCodingComplete:completed&&pythonOutcome?.complete===true}: {})});
    if(pythonSealed&&completed&&!signal.aborted){try{await pythonCheckpoint(signal);const finalized=finalizePythonBatch({store,batchId:pythonSealed.batchId,lifecycleId:recordId,sourceAfter:pythonSourceAfter});const finId=record('plan',finalized);const cohort=store.get(pythonSealed.batchId).payload.cohort,resumed=recoverPythonCohort({store,cohort});record('plan',{kind:'python-coding-scorecard',cohortId:cohort.identity,finalizationId:finId,scorecard:resumed.scorecard,complete:resumed.scorecard.complete});}catch{completed=false;record('plan',{kind:'python-coding-finalization-unavailable',batchId:pythonSealed.batchId,lifecycleId:recordId,reason:'exact-source-guard-or-lineage-unavailable'});}}
    if(generalBatchId&&completed&&!signal.aborted){
     try{

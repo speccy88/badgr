@@ -12,6 +12,7 @@ import {childEnvironment} from './child-environment.js';
 import {parseLlamaDevices,parseLlamaVersion} from './hardware.js';
 import {validateEngineProfile,installedEngineCapabilities,strictCudaDeviceArgs,strictCudaResidency} from './engine-profile.js';
 import {prepareSsdOptimization} from './ssd-optimization.js';
+import {startupCollector,nativeStartupDiagnostic} from './startup-diagnostics.js';
 /**
  * Badgr enhanced local inference runtime interface.
  * Standalone adapters never download weights, execute repository code, or
@@ -393,7 +394,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     this.spawnImpl=options.spawnImpl??spawn;
     this.requestedModel=options.model??'badgr-local-model';
     this.model=this.requestedModel;
-    this.child=null;this.logs='';this.help=null;this.residency='unknown';
+    this.child=null;this.logs='';this.lastStartupFailure=null;this.help=null;this.residency='unknown';
     this.acceleration=options.acceleration??'auto';this.devices=null;this.exitHook=null;
     try{const profile=validateEngineProfile(this.kind,options.engineProfile,options.optimization,{managed:true});this.engine=profile.engine;this.optimization=profile.optimization;}catch(e){fail('invalid_config',e.message);}
     this.strictGpu=options.strictGpu===true;
@@ -421,6 +422,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     return {engine:installedEngineCapabilities({...this.engine,version:this.engineVersion},this.help),strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??this.lastOptimization,kind:this.kind,reachable:true,managed:true,models:this.child?[this.model]:[],tunable:supportedLaunchKnobs(this.kind,this.help),toolCalls:'protocol-supported, model-specific',runtimeResidency:this.residency,accelerationRequested:this.acceleration,deviceListReported:this.devices!==null&&this.devices.length>0};
   }
   async load(model=this.requestedModel,config=this.launchConfig,{signal}={}) {
+    this.lastStartupFailure=null;
     if(this.pythonCodingReference){await checkPythonNativeGuard(this.pythonWatchdog,null,'prelaunch');signal=AbortSignal.any([this.pythonWatchdog.signal,...(signal?[signal]:[])]);if(model!==this.requestedModel)fail('invalid_config','Python exact requested model alias required');await verifyPythonNativeArtifact(this.pythonArtifactReceipt,{watchdog:this.pythonWatchdog,file:this.modelPath,signal});}
     if(!this.modelPath||!path.isAbsolute(this.modelPath)) fail('invalid_config','Managed runtimes require an absolute local modelPath; no remote repository is permitted.');
     const s=await stat(this.modelPath).catch(()=>null);
@@ -505,14 +507,16 @@ export class ManagedServerBackend extends OpenAIBackend {
     if(this.kind==='mlx'){environment.HF_HUB_OFFLINE='1';environment.TRANSFORMERS_OFFLINE='1';}
     if(this.dory2Config&&(!await revalidateDory2ArtifactReceipt(this.dory2ArtifactReceipt,this.modelPath)||signal?.aborted))fail('unsupported_runtime','Dory2 exact artifact identity changed or launch cancelled');
     if(this.pythonCodingReference){await verifyPythonNativeArtifact(this.pythonArtifactReceipt,{watchdog:this.pythonWatchdog,file:this.modelPath,signal});await checkPythonNativeGuard(this.pythonWatchdog,null,'prelaunch');}
+    const startup=startupCollector();
     try{this.child=this.spawnImpl(launch.binary,launch.args,{stdio:['ignore','pipe','pipe'],windowsHide:true,env:environment,...(this.optimizationStage?{cwd:this.optimizationStage.cwd}:{})});}
-    catch(e){await this.unload();throw e;}
+    catch(e){this.lastStartupFailure=nativeStartupDiagnostic({collector:startup,engineFamily:this.kind,engineVersion:this.engineVersion,spawnError:typeof e?.code==='string'?e.code:'OTHER',elapsedMs:performance.now()-start});await this.unload();fail('launch_failed','Managed runtime process could not start.',{startupFailure:this.lastStartupFailure});}
     const child=this.child;
     this.exitHook=()=>{try{child.kill('SIGKILL');}catch{}};process.once('exit',this.exitHook);
-    let spawnError=false;
-    child.once('error',()=>{spawnError=true;});
+    let spawnError=false,spawnCode=null,closed=false;
+    child.once('error',e=>{spawnError=true;spawnCode=typeof e?.code==='string'?e.code:'OTHER';});
+    child.once('close',()=>{closed=true;startup.end();});
     const append=c=>{if(this.closedBook&&!this.generalMarker){this.generalMarkerBuffer=(this.generalMarkerBuffer+String(c)).slice(0,16384);this.generalMarker=parseClosedBookMarker(this.generalMarkerBuffer);}if(this.dory2Config){const part=String(c);if(this.dory2Logs.length+part.length>2*1024*1024)this.dory2Overflow=true;else if(!this.dory2Overflow)this.dory2Logs+=part;}this.logs=(this.logs+String(c)).slice(-256000);const reported=parseResidency(this.logs);if(reported!=='unknown'||!this.strictGpu)this.residency=reported;if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected'){this.residency='unsafe-host-fallback';if(this.closedBook)this.generalUnsafe=true;}if(this.acceleration==='cpu'&&this.residency==='cpu-weights-reported')this.residency='cpu-configured-weights-reported';};
-    child.stdout?.on('data',append); child.stderr?.on('data',append);
+    child.stdout?.on('data',append); child.stderr?.on('data',c=>{startup.observe(c);append(c);});
     try{
       this.onChildSpawn?.(child);
       this.optimizationStage?.startMonitor(()=>{try{child.kill('SIGKILL');}catch{}});
@@ -520,7 +524,12 @@ export class ManagedServerBackend extends OpenAIBackend {
       while(performance.now()-start<this.startTimeoutMs){
         if(signal?.aborted)fail('cancelled','Runtime launch cancelled.');
         if(this.optimizationStage?.alarm())fail('resource_limit',this.optimizationStage.alarm());
-        if(spawnError||child.exitCode!==null||child.signalCode!==null)fail('launch_failed','Managed runtime exited before readiness.');
+        if(spawnError||child.exitCode!==null||child.signalCode!==null){
+          // Exit can precede stderr close; a bounded drain improves completeness
+          // without turning a truncated or still-running capture into proof.
+          if(!closed&&!signal?.aborted)await Promise.race([new Promise(r=>child.once('close',r)),sleep(100)]);
+          fail('launch_failed','Managed runtime exited before readiness.');
+        }
         if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected')fail('unsafe_residency',strictCudaResidency(this.logs).reason);
         if(this.dory2Config&&(this.dory2Overflow||dory2NativeLoadEvidence(this.dory2Logs,this.dory2Config).state==='rejected'))fail('unsafe_residency','Dory2 recurrent CUDA residency rejected or bounded log evidence exhausted');
         try{
@@ -545,15 +554,22 @@ export class ManagedServerBackend extends OpenAIBackend {
                 this.generalProof={isolation,defaults,capability:generalCapability,port,residencyProof:strictCudaResidency(this.logs)};
               }catch(e){fail('unsupported_runtime',e.message);}
             }
-            this.owner=this;
+            this.owner=this;startup.end();
             return {...(this.generalProof?{[this.pythonCodingReference?'pythonCodingEvidence':'generalEvidence']:{isolation:this.generalProof.isolation,defaults:this.generalProof.defaults,capability:this.generalProof.capability}}:{}),...(dory2NativeEvidence?{dory2NativeEvidence}:{}),engine:{...this.engine,version:this.engineVersion},strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??null,managed:true,loadMs:performance.now()-start,residency:this.residency,model:this.model,config:{...config},command:{binary:this.binary,args:args.map((v,i)=>args[i-1]==='--api-key'?'<runtime-generated-key>':v)}};
           }
         }catch(e){if(['launch_failed','unsafe_residency','resource_limit'].includes(e.code)||this.closedBook&&e.code==='unsupported_runtime')throw e;}
         await sleep(250);
       }
       fail('timeout',this.strictGpu?'Strict CUDA readiness could not establish complete GPU layer/model/KV evidence within the startup budget.':'Managed runtime did not become ready within the startup budget.');
-    }catch(e){await this.unload();throw e;}
+    }catch(e){
+      if(['launch_failed','timeout','cancelled','resource_limit','unsafe_residency'].includes(e?.code)){
+        this.lastStartupFailure=nativeStartupDiagnostic({collector:startup,engineFamily:this.kind,engineVersion:this.engineVersion,child,spawnError:spawnCode,code:e.code,elapsedMs:performance.now()-start});
+        e.details={startupFailure:this.lastStartupFailure};
+      }
+      await this.unload();throw e;
+    }
   }
+  startupFailureEvidence(){return this.lastStartupFailure;}
   async unload(){const c=this.child;await stopChild(c);this.child=null;this.owner=null;if(this.exitHook){process.removeListener('exit',this.exitHook);this.exitHook=null;}if(this.optimizationStage){this.lastOptimization=await this.optimizationStage.close();if(c?.signalCode==='SIGXFSZ'||(c?.exitCode!==null&&c?.exitCode!==undefined&&c.exitCode!==0))this.lastOptimization={...this.lastOptimization,valid:false,reason:'Owned optimization process exited abnormally; cache save not confirmed'};this.optimizationStage=null;}return {ok:this.lastOptimization?.valid!==false,optimization:this.lastOptimization};}
   dory2Evidence(){if(!this.dory2Config)return null;if(this.dory2Overflow)return {state:'rejected',reason:'Dory2 bounded native log evidence exhausted'};const evidence=dory2NativeLoadEvidence(this.dory2Logs,this.dory2Config);return this.dory2Ready&&evidence.state!=='verified'?{state:'rejected',reason:'Dory2 effective loop/cache or CUDA recurrent residency proof lost'}:evidence;}
   async stats(){const dory=this.dory2Evidence(),general=this.closedBook?(this.generalUnsafe?{state:'rejected',reason:'General native fallback observed'}:this.generalProof?.residencyProof??null):null;return {residency:this.residency,pid:this.child?.pid??null,loaded:!!this.child,strictGpu:this.strictGpu,strictCudaEvidence:this.strictGpu?(general??dory??strictCudaResidency(this.logs)):null,...(dory?{dory2NativeEvidence:dory}:{}),engine:{...this.engine,version:this.engineVersion},optimization:this.optimizationStage?.info()??this.lastOptimization,source:'llama.cpp startup logs when available'};}

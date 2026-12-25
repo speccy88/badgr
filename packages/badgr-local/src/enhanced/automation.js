@@ -1,3 +1,4 @@
+import {effectiveStartupLaunchConfig,startupCooldown,activeStartupCooldown,sanitizeStartupFailureRecord} from './startup-diagnostics.js';
 import {openNaturalDualRating,advanceNaturalDualRating,closedDualOrdinaryEvidence,hasDualAutomationEvidence} from './dual-rating-automation.js';
 import {freshDualMutationVeto} from './dual-rating-retention.js';
 import {nextHistoricalCadence,cadencePointer} from './domain-cadence.js';
@@ -624,6 +625,15 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     if(!research){const configuration=configurations[0];return {configuration,scope:previewed.scope,key:sha?artifactKey(previewed.scope,sha):null};}
     return selectConfiguration({configurations,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,manual:allowManual&&manual,force:allowManual&&force,verifiedResume:c.acquired?.resumeBytes>0,verifiedOwned:c.acquired?.owned===true,now:now()});
    };
+   const cooldownForChoice=(choice,sha)=>{
+    if(!choice?.key||!sha||p.ssdMode!=='off'||manual)return null;
+    const hint=s.attempts[choice.key]?.startupCooldown;
+    if(!hint?.archiveIds?.length)return null;
+    const engineVersion=previewed.hardware.runtimes?.[previewed.runtime]?.version??null,nowMs=now();
+    const proof=startupCooldown({store,key:choice.key,lifecycleId:hint.archiveIds[0],artifactSha:sha,runtime:previewed.runtime,engineVersion,now:nowMs});
+    const launchConfig=effectiveStartupLaunchConfig(choice.configuration.launchConfig,{runtime:previewed.runtime,contextTokens:choice.configuration.contextTokens??p.contextTokens,fitPolicy:p.fitPolicy});
+    return activeStartupCooldown(proof,{artifactSha:sha,runtime:previewed.runtime,engineVersion,launchConfig,now:nowMs})?proof:null;
+   };
    const bestCurrent=()=>research?bestResearchResult(s.attempts,previewed.scope,p.benchmarkMode):bestFor(s,previewed.scope);
    const managed=path.join(home,'managed-models');
    await fsp.mkdir(managed,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e});
@@ -1000,7 +1010,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
    if(p.aiResearch&&!study&&!manual&&selected.length&& !deadline.aborted){
     const eligible=selected.filter(c=>!c.installed&&!c.acquired?.owned&&!c.acquired?.resumeBytes&&c.sha256&&!c.selection?.backoffActive&&(()=>{
       const x=choose(c,c.sha256,{allowManual:false});if(!x)return false;
-      const a=s.attempts[x.key];return a?.status!=='completed'&&!archiveCompletion(store,x.key)&&!(a?.retryAt&&Date.parse(a.retryAt)>now())&&(research||!previousComparable(store,x.scope,c.sha256,previewed.runtime,p.contextTokens));
+      const a=s.attempts[x.key];return !cooldownForChoice(x,c.sha256)&&a?.status!=='completed'&&!archiveCompletion(store,x.key)&&!(a?.retryAt&&Date.parse(a.retryAt)>now())&&(research||!previousComparable(store,x.scope,c.sha256,previewed.runtime,p.contextTokens));
     })());
     const day=new Date(now()).toISOString().slice(0,10);
     const calls=s.aiDaily?.day===day?s.aiDaily.calls:0;
@@ -1037,7 +1047,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(c.installed||c.acquired?.owned||c.acquired?.resumeBytes>0||!c.sha256||c.selection?.backoffActive)continue;
      const x=choose(c,c.sha256,{allowManual:false});if(!x)continue;
      const a=s.attempts[x.key];
-     if(a?.status==='completed'||archiveCompletion(store,x.key)||(a?.retryAt&&Date.parse(a.retryAt)>now())||!research&&previousComparable(store,x.scope,c.sha256,previewed.runtime,p.contextTokens))continue;
+     if(cooldownForChoice(x,c.sha256)||a?.status==='completed'||archiveCompletion(store,x.key)||(a?.retryAt&&Date.parse(a.retryAt)>now())||!research&&previousComparable(store,x.scope,c.sha256,previewed.runtime,p.contextTokens))continue;
      choices.set(c,x);
     }
     const prepared=prepareAdaptivePolicy(selected,{choices,attempts:s.attempts,scope:previewed.scope,benchmarkMode:p.benchmarkMode,discoveredCount:candidates.length});
@@ -1088,6 +1098,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        if(existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,sha256:c.sha256,status:'completed',...(archived?resultSummary(store,{resultId:archived.id}):{archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute})};
        result.reason='Already tested';base.results.push(result);save();continue;
       }
+      const startupHold=cooldownForChoice(choice,c.sha256);if(startupHold){Object.assign(result,{reason:'Exact repeated startup diagnostic cooldown active',startupCooldown:startupHold,measured:false,runtimeStarted:false});base.results.push(result);continue;}
       if(existing?.retryAt&&Date.parse(existing.retryAt)>now()){
        resumeOverride=manual&&force&&existing.status==='failed'&&(/cancel|timeout|interrupt|network|stream|transient/i.test(existing.reason??''))&&await hasResumePrefix(c,managed);
        if(!resumeOverride){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
@@ -1167,6 +1178,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       if(historical&&!archived&&existing?.status!=='completed')s.attempts[key]={id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,sha256:fp.sha256,status:'completed',archiveIds:[historical.id],strictSuccessRate:historical.payload.summary.strictSuccessRate,correctTasksPerMinute:historical.payload.summary.correctTasksPerMinute};
       result.reason='Already tested';base.results.push(result);save();continue;
      }
+     const startupHold=cooldownForChoice(choice,fp.sha256);if(startupHold){Object.assign(result,{reason:'Exact repeated startup diagnostic cooldown active',startupCooldown:startupHold,measured:false,runtimeStarted:false});base.results.push(result);continue;}
      if(existing?.status!=='acquiring'&&existing?.retryAt&&Date.parse(existing.retryAt)>now()&&!resumeOverride){result.reason='Backoff after incomplete attempt';base.results.push(result);continue;}
      const dispatchRoots=await rootsFor(p,home);
      if(!await linkLowDiskDescriptor(c,result,fp.sha256)){
@@ -1206,7 +1218,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       }
       const interrupted=w.results?.find(x=>x.resultId);
       const lifecycle=interrupted?store.get(interrupted.resultId)?.payload:null;
-      if(lifecycle){result.archiveIds=[interrupted.resultId,...(lifecycle.reportIds??[])];if(lifecycle.memorySafety)result.memorySafety=lifecycle.memorySafety;if(lifecycle.stabilization)result.stabilization=lifecycle.stabilization;if(lifecycle.hostLoading)result.hostLoading=lifecycle.hostLoading;if(lifecycle.resourceDeferral?.runtimeStarted===false){result.resourceDeferral=lifecycle.resourceDeferral;}if(lifecycle.optimizationEvidence)result.optimizationEvidence=lifecycle.optimizationEvidence;}
+      if(lifecycle){result.archiveIds=[interrupted.resultId,...(lifecycle.reportIds??[])];if(lifecycle.memorySafety)result.memorySafety=lifecycle.memorySafety;if(lifecycle.stabilization)result.stabilization=lifecycle.stabilization;if(lifecycle.hostLoading)result.hostLoading=lifecycle.hostLoading;if(lifecycle.resourceDeferral?.runtimeStarted===false){result.resourceDeferral=lifecycle.resourceDeferral;}if(lifecycle.optimizationEvidence)result.optimizationEvidence=lifecycle.optimizationEvidence;if(sanitizeStartupFailureRecord(lifecycle.startupFailure)){result.startupFailure=sanitizeStartupFailureRecord(lifecycle.startupFailure);if(!manual&&p.ssdMode==='off')result.startupCooldown=startupCooldown({store,key,lifecycleId:interrupted.resultId,artifactSha:fp.sha256,runtime:previewed.runtime,engineVersion:previewed.hardware.runtimes?.[previewed.runtime]?.version,now:now()})??undefined;}}
       throw Error(w.guardStops?.[0]?.reason??lifecycle?.failure??w.stopped??'Benchmark incomplete');
      }
      const metrics=resultSummary(store,run);
@@ -1233,7 +1245,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     }catch(e){failed=true;result.status='failed';result.reason=e.message;
      if(Number.isSafeInteger(e.downloadedBytes)&&e.downloadedBytes>=0){downloaded+=e.downloadedBytes;result.downloadedBytes=e.downloadedBytes;result.resumedBytes=e.resumedBytes??0;result.partialPreserved=e.partialPreserved===true;
       if(result.partialPreserved&&!c.installed){const prefix=await resumePrefixBytes(c,managed)||0;if(prefix>=4)pendingTransfers.set(reservationKey(c.variant),{key:reservationKey(c.variant),prefixBytes:prefix,remainingBytes:c.bytes-prefix,backoff:true,retryAt:null});}}
-     if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,policyLane:result.policyLane,selection:c.selection,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,resourceDeferred:result.resourceDeferral?.runtimeStarted===false,archiveIds:result.archiveIds??prior?.archiveIds,...(result.resourceDeferral?{resourceDeferral:result.resourceDeferral}:{}),partialPreserved:result.partialPreserved===true,...(result.partialPreserved===true&&!c.installed?{pendingVariant:c.variant}:{}),finishedAt:nowISO(now),retryAt:new Date(now()+(result.resourceDeferral?Math.max(.25,Math.min(p.intervalHours,2**Math.min(attempt,5))):Math.min(p.intervalHours,2**Math.min(attempt,5)))*HOUR).toISOString()};
+     if(key){const prior=s.attempts[key];if(prior?.status!=='completed'){const attempt=prior?.attempt??1;s.attempts[key]={...prior,id:c.id,model:c.model,scope:attemptScope,workloadScope:previewed.scope,configuration:choice?.configuration,policyLane:result.policyLane,selection:c.selection,sha256:fp?.sha256??c.sha256,status:'failed',attempt,reason:e.message,resourceDeferred:result.resourceDeferral?.runtimeStarted===false,archiveIds:result.archiveIds??prior?.archiveIds,...(result.startupFailure?{startupFailure:result.startupFailure}:{}),...(result.startupCooldown?{startupCooldown:result.startupCooldown}:{}),...(result.resourceDeferral?{resourceDeferral:result.resourceDeferral}:{}),partialPreserved:result.partialPreserved===true,...(result.partialPreserved===true&&!c.installed?{pendingVariant:c.variant}:{}),finishedAt:nowISO(now),retryAt:new Date(now()+(result.resourceDeferral?Math.max(.25,Math.min(p.intervalHours,2**Math.min(attempt,5))):Math.min(p.intervalHours,2**Math.min(attempt,5)))*HOUR).toISOString()};
        const savedAttempt=s.attempts[key];if(savedAttempt.resourceDeferred){const proof=(savedAttempt.archiveIds??[]).slice(0,100).map(id=>rotationEvidence({attempt:savedAttempt,key,row:store.get(id),hardware:previewed.hardware,runtime:previewed.runtime,settings:p,scope:previewed.scope,now:now()})).find(Boolean);if(proof){savedAttempt.resourceRotation=proof;result.resourceRotation=proof;}}
        save();}}
     }
