@@ -21,6 +21,9 @@ const MAX_FILES = 128;
 export class InfrastructureError extends Error {}
 export class BenchmarkBudgetError extends Error {}
 export class ModelProtocolError extends Error {}
+class ModelTimeoutError extends Error {}
+const MEASURED_MISSION_STATES=new Set(['completed','model_failure','model_protocol_failure','timeout','budget_exceeded']);
+const UNSCORED_MISSION_STATES=new Set(['infrastructure_failure','cancelled','disabled']);
 function safeRel(path) {
   if (typeof path!=='string'||!path||path.length>1024||path.includes('\\')||path.includes('\0')||path.startsWith('/')||path.split('/').some(p=>!p||p==='.'||p==='..')) throw new Error('Expected safe relative path');
   return path;
@@ -219,8 +222,14 @@ export class PodmanSandbox {
   async #run(dir,argv,input,{timeoutMs=20000,signal}={}){
     const name='badgr-eval-'+randomUUID();
     try{return await bounded(this.command,this.#containerArgs(name,argv),{stdin:input,timeoutMs,signal,maxOutput:MAX_STATE*2+MAX_OUTPUT});}
-    catch(e){throw new InfrastructureError('Container invocation failed: '+e.message);}
-    finally{await bounded(this.command,['rm','--force','--ignore',name],{timeoutMs:5000,maxOutput:4096}).catch(()=>{});}
+    catch{throw new InfrastructureError('Sandbox outer container invocation unavailable');}
+    finally{
+      try{
+        const removed=await bounded(this.command,['rm','--force','--ignore',name],{timeoutMs:5000,maxOutput:4096});
+        const absent=await bounded(this.command,['container','exists',name],{timeoutMs:5000,maxOutput:4096});
+        if(removed.code!==0||absent.code!==1)throw new Error('unconfirmed');
+      }catch{throw new InfrastructureError('Sandbox owned container cleanup unconfirmed');}
+    }
   }
   // Python coding v1 uses a stricter disposal contract than legacy tools.
   // Positive exact container absence required even after timeout/cancellation;
@@ -305,14 +314,22 @@ export class PodmanSandbox {
   async execute(dir,tool,args,limits={}){
     const state=await readState(dir);
     const r=await this.#run(dir,['python','-I','-B','-c',TOOL_HANDLER],JSON.stringify({tool,args,state}),limits);
-    if([125,126,127].includes(r.code))throw new InfrastructureError('Container startup failed: '+r.stderr.slice(0,300));
-    if(r.code!==0)return {ok:false,error:'Container tool exited with code '+r.code,stderr:r.stderr.slice(0,300)};
-    let parsed;
-    try{parsed=JSON.parse(r.stdout);}catch{return {ok:false,error:'Sandbox produced invalid response; changes discarded'};}
-    if(!parsed.response||typeof parsed.response.ok!=='boolean')return {ok:false,error:'Invalid sandbox result; changes discarded'};
-    try{await writeState(dir,parsed.state);}catch(e){return {ok:false,error:'Invalid workspace state: '+e.message};}
+    const parsed=decodeSandboxToolEnvelope(r);
+    try{await writeState(dir,parsed.state);}catch{throw new InfrastructureError('Sandbox returned state could not be safely committed');}
     return parsed.response;
   }
+}
+/** Trusted handler encodes ordinary model tool/command failure in a
+ * successful outer process response. Outer failure or unreadable state is
+ * unmeasured infrastructure, never a negative model tool result. */
+export function decodeSandboxToolEnvelope(r){
+ if(r?.code!==0||r.signal!=null||typeof r.stdout!=='string')throw new InfrastructureError('Sandbox outer process did not complete');
+ let parsed;try{parsed=JSON.parse(r.stdout);}catch{throw new InfrastructureError('Sandbox response envelope unavailable');}
+ const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
+ if(!object(parsed)||Object.keys(parsed).sort().join(',')!=='response,state'||!object(parsed.state)||!object(parsed.response)||typeof parsed.response.ok!=='boolean')throw new InfrastructureError('Sandbox response envelope unavailable');
+ const x=parsed.response,keys=Object.keys(x).sort().join(',');
+ if(!(keys==='ok,result'||keys==='error,ok'&&x.ok===false&&typeof x.error==='string'))throw new InfrastructureError('Sandbox response envelope unavailable');
+ return parsed;
 }
 function validateArgs(name,args){
   const found=TOOLS.find(t=>t.function.name===name);
@@ -358,16 +375,17 @@ async function writeState(dir,state){
 }
 async function snapshot(dir,relativePaths){
   const out={};
+  if(relativePaths.length){try{const root=await lstat(dir);if(!root.isDirectory()||root.isSymbolicLink())throw new Error('unsafe');}catch{throw new InfrastructureError('Trusted judge workspace unavailable');}}
   for(const rel of relativePaths){
     safeRel(rel);
     let p=dir; const parts=rel.split('/');
     try{
       for(let i=0;i<parts.length;i++){
         p=join(p,parts[i]); const s=await lstat(p);
-        if(s.isSymbolicLink()||(i<parts.length-1?!s.isDirectory():!s.isFile()||s.nlink!==1||s.size>MAX_FILE))throw new Error('Unsafe output path');
+        if(s.isSymbolicLink()||(i<parts.length-1?!s.isDirectory():!s.isFile()||s.nlink!==1||s.size>MAX_FILE)){p=null;break;}
       }
-      out[rel]=await readFile(p,'utf8');
-    }catch{out[rel]=null;}
+      out[rel]=p===null?null:await readFile(p,'utf8');
+    }catch(e){if(['ENOENT','ENOTDIR'].includes(e?.code))out[rel]=null;else throw new InfrastructureError('Trusted judge workspace read unavailable');}
   }
   return out;
 }
@@ -479,19 +497,19 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
   try{
     if(mission.mode==='agent'){
       if(!sandbox)throw new InfrastructureError('Agent execution requires verified isolation');
-      if(verify)isolation=await sandbox.verify();
+      if(verify){isolation=await sandbox.verify();if(isolation?.verified!==true)throw new InfrastructureError('Agent isolation unverified');}
       dir=await sandbox.createWorkspace(mission.fixture);
     }
     const tools=mission.mode==='agent'?TOOLS:[];
     const complete=async (history,{allowedToolNames}={})=>{
       if(stats.iterations>=budget.maxIterations)throw new BenchmarkBudgetError('Iteration budget exceeded');
-      if(missionSignal.aborted)throw new Error('Mission timeout or cancellation');
+      if(missionSignal.aborted)throw new ModelTimeoutError('Mission budget exhausted');
       stats.iterations++;
       const callStart=performance.now();
       const requestSignal=AbortSignal.any([missionSignal,AbortSignal.timeout(budget.requestTimeoutMs)]);
       let r;
       try{r=await adapter.complete({messages:[...history],tools:allowedToolNames===undefined?tools:tools.filter(t=>allowedToolNames.includes(t.function.name)),seed,budget,signal:requestSignal});}
-      catch(e){if(requestSignal.aborted)throw new Error('Model request timed out or cancelled');if(e instanceof ModelProtocolError)throw e;throw new InfrastructureError('Model request failed: '+e.message);}
+      catch(e){if(requestSignal.aborted)throw new ModelTimeoutError('Model request deadline exceeded');if(e instanceof InfrastructureError)throw e;if(e instanceof ModelProtocolError)throw e;throw new InfrastructureError('Model request unavailable');}
       const msg=r?.message;
       if(!msg||typeof msg!=='object'||Array.isArray(msg)||(msg.content!==undefined&&msg.content!==null&&typeof msg.content!=='string')||(msg.tool_calls!==undefined&&msg.tool_calls!==null&&!Array.isArray(msg.tool_calls)))throw new ModelProtocolError('Invalid model message protocol');
       if(Number.isFinite(r.usage?.prompt_tokens)&&Number.isFinite(r.usage?.completion_tokens)){
@@ -504,7 +522,7 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
     const invoke=async(call,{rejected}={})=>{
         if(stats.toolCalls>=budget.maxToolCalls)throw new BenchmarkBudgetError('Tool budget exceeded');
         if(mission.mode!=='agent')throw new Error('Tool calls on direct mission');
-        if(missionSignal.aborted)throw new Error('Mission timeout or cancellation');
+        if(missionSignal.aborted)throw new ModelTimeoutError('Mission budget exhausted');
         stats.toolCalls++;
         const toolStart=performance.now(), name=call.function?.name, rawArgs=call.function?.arguments??'{}';
         let args, result;
@@ -526,13 +544,15 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
             result=await sandbox.execute(dir,name,args,{timeoutMs:Math.min(remaining,20000),signal:missionSignal});
           }
         }
+        if(!result||typeof result.ok!=='boolean')throw new InfrastructureError('Sandbox tool response unavailable');
         if(result.ok)stats.successfulCalls++;else stats.toolFailures++;
         trace.push({type:'tool',name,args:args??rawArgs,ok:!!result.ok,result,elapsedMs:performance.now()-toolStart});
         return result;
     };
     if(framework){
       const out=await framework.run({initialMessages:messages,tools,complete,invoke,signal:missionSignal,budget,model:adapter.model??'badgr-local'});
-      content=String(out.content??'');status=out.status??'completed';error=out.error;
+      if(!out||typeof out.content!=='string'||!MEASURED_MISSION_STATES.has(out.status)&&!UNSCORED_MISSION_STATES.has(out.status))throw new InfrastructureError('Framework terminal disposition unverified');
+      content=out.content;status=out.status;error=out.error;
     }else{
       for(let i=0;i<budget.maxIterations;i++){
         const r=await complete(messages),msg=r.message??{};
@@ -554,13 +574,13 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
     }
   }catch(e){
     error=e.message;
-    status=signal?.aborted?'cancelled':mission.version===AGENTIC_PROTOCOL&&gradingInProgress?'infrastructure_failure':missionSignal.aborted||/timed out|Mission timeout/i.test(e.message)?'timeout':e instanceof BenchmarkBudgetError?'budget_exceeded':e instanceof ModelProtocolError?'model_protocol_failure':'infrastructure_failure';
+    status=signal?.aborted?'cancelled':gradingInProgress||e instanceof InfrastructureError?'infrastructure_failure':e instanceof ModelTimeoutError?'timeout':e instanceof BenchmarkBudgetError?'budget_exceeded':e instanceof ModelProtocolError?'model_protocol_failure':'infrastructure_failure';
   }finally{if(dir)try{await sandbox.cleanup(dir)}catch(e){status='infrastructure_failure';error='Cleanup failed: '+e.message;score.strictSuccess=false;score.functionalSuccess=false;}}
   stats.tokensReported=stats.iterations>0&&stats.usageTurns===stats.iterations;
   return redact({id:mission.id,version:mission.version,category:mission.category,mode:mission.mode,seed,budget,model:adapter.model??null,adapter:adapter.kind??'custom',framework:framework?.id??'reference',frameworkVersion:framework?.version??null,isolation,status,error: error??null,...score,stats,finishReason,content,trace,failureDiagnostic:diagnoseFailure({mission,result:{...score,status,stats,finishReason,content,trace}}),elapsedSeconds:(performance.now()-start)/1000,caseHash:createHash('sha256').update(JSON.stringify(mission)).digest('hex'),fixtureHash:createHash('sha256').update(JSON.stringify(mission.fixture??{})).digest('hex'),...(prior.length?{priorMessagesHash:createHash('sha256').update(JSON.stringify(prior)).digest('hex')}: {})});
 }
 export function summarize(results) {
- const measured=results.filter(r=>!['infrastructure_failure','cancelled','disabled'].includes(r.status));
+ const measured=results.filter(r=>MEASURED_MISSION_STATES.has(r.status));
  const seconds=measured.reduce((s,r)=>s+r.elapsedSeconds,0);
  const strict=measured.filter(r=>r.strictSuccess).length,functional=measured.filter(r=>r.functionalSuccess).length;
  const totalToolCalls=measured.reduce((s,r)=>s+r.stats.toolCalls,0),successfulCalls=measured.reduce((s,r)=>s+r.stats.successfulCalls,0);
@@ -573,13 +593,13 @@ export function summarize(results) {
  const mean=n?seconds/n:null;
  const avg=(f)=>n?measured.reduce((sum,r)=>sum+f(r),0)/n:null;
  const wilson=n?{lower:Math.max(0,(rate+z*z/(2*n)-z*Math.sqrt((rate*(1-rate)+z*z/(4*n))/n))/(1+z*z/n)),upper:Math.min(1,(rate+z*z/(2*n)+z*Math.sqrt((rate*(1-rate)+z*z/(4*n))/n))/(1+z*z/n))}:null;
- return {failurePatterns:summarizeFailurePatterns(results),attempted:results.length,measured:n,infrastructureFailures:results.filter(r=>r.status==='infrastructure_failure').length,cancelled:results.filter(r=>r.status==='cancelled').length,disabled:results.filter(r=>r.status==='disabled').length,strictSuccesses:strict,functionalSuccesses:functional,strictSuccessRate:rate,wilson95:wilson,functionalSuccessRate:n?functional/n:null,elapsedSeconds:seconds,correctTasksPerMinute:seconds>0?60*strict/seconds:null,timePerSuccessfulTask:strict?seconds/strict:null,toolCallSuccessRate:totalToolCalls?successfulCalls/totalToolCalls:null,validToolArgumentRate:totalToolCalls?1-measured.reduce((s,r)=>s+r.stats.invalidArguments,0)/totalToolCalls:null,toolSelectionPassRate:agentCases.length?agentCases.filter(r=>r.checks?.requiredTools===true).length/agentCases.length:null,multiStepSuccessRate:multistepCases.length?multistepCases.filter(r=>r.strictSuccess).length/multistepCases.length:null,recoverySuccessRate:recoveryCases.length?recoveryCases.filter(r=>r.strictSuccess).length/recoveryCases.length:null,latencySeconds:{mean,stddev:n>1?Math.sqrt(latencies.reduce((s,t)=>s+(t-mean)**2,0)/(n-1)):null,p50:pct(.50),p90:pct(.90),p95:pct(.95)},timeoutRate:n?measured.filter(r=>r.status==='timeout').length/n:null,invalidJSON:measured.reduce((s,r)=>s+(r.stats.invalidJSON??0),0),prematureTermination:measured.filter(r=>r.status==='model_failure'&&r.checks?.requiredTools===false).length,timeouts:measured.filter(r=>r.status==='timeout').length,
+ return {failurePatterns:summarizeFailurePatterns(results),attempted:results.length,measured:n,infrastructureFailures:results.filter(r=>!MEASURED_MISSION_STATES.has(r.status)&&r.status!=='cancelled'&&r.status!=='disabled').length,cancelled:results.filter(r=>r.status==='cancelled').length,disabled:results.filter(r=>r.status==='disabled').length,strictSuccesses:strict,functionalSuccesses:functional,strictSuccessRate:rate,wilson95:wilson,functionalSuccessRate:n?functional/n:null,elapsedSeconds:seconds,correctTasksPerMinute:seconds>0?60*strict/seconds:null,timePerSuccessfulTask:strict?seconds/strict:null,toolCallSuccessRate:totalToolCalls?successfulCalls/totalToolCalls:null,validToolArgumentRate:totalToolCalls?1-measured.reduce((s,r)=>s+r.stats.invalidArguments,0)/totalToolCalls:null,toolSelectionPassRate:agentCases.length?agentCases.filter(r=>r.checks?.requiredTools===true).length/agentCases.length:null,multiStepSuccessRate:multistepCases.length?multistepCases.filter(r=>r.strictSuccess).length/multistepCases.length:null,recoverySuccessRate:recoveryCases.length?recoveryCases.filter(r=>r.strictSuccess).length/recoveryCases.length:null,latencySeconds:{mean,stddev:n>1?Math.sqrt(latencies.reduce((s,t)=>s+(t-mean)**2,0)/(n-1)):null,p50:pct(.50),p90:pct(.90),p95:pct(.95)},timeoutRate:n?measured.filter(r=>r.status==='timeout').length/n:null,invalidJSON:measured.reduce((s,r)=>s+(r.stats.invalidJSON??0),0),prematureTermination:measured.filter(r=>r.status==='model_failure'&&r.checks?.requiredTools===false).length,timeouts:measured.filter(r=>r.status==='timeout').length,
  invalidArguments:measured.reduce((s,r)=>s+r.stats.invalidArguments,0),hallucinatedTools:measured.reduce((s,r)=>s+r.stats.hallucinatedTools,0),repeatedCalls:measured.reduce((s,r)=>s+r.stats.repeatedCalls,0),meanIterations:n?measured.reduce((s,r)=>s+r.stats.iterations,0)/n:null,completionTokensPerSuccessfulTask:strict&&measured.every(r=>r.stats.tokensReported)?measured.reduce((s,r)=>s+r.stats.completionTokens,0)/strict:null};
 }
 export async function runSuite({level='quick',cases=buildCases(level),adapter,sandbox,signal,onResult,budget,framework}={}){
  const results=[];let isolation, isolationError;
  if(cases.some(c=>c.mode==='agent')){
-   try{if(!sandbox)throw new Error('No sandbox configured');isolation=await sandbox.verify();}
+   try{if(!sandbox)throw new Error('No sandbox configured');isolation=await sandbox.verify();if(isolation?.verified!==true)throw new InfrastructureError('Agent isolation unverified');}
    catch(e){isolationError=e.message;}
  }
  for(const mission of cases){
