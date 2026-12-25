@@ -850,6 +850,42 @@
       "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
       "recordedAt": "2026-12-25T00:55:59.980Z",
       "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "7965148105ca1efd09b5a1e2efab131a8929bbe137373f2e66e1d5a8d3280cc8",
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "recordedAt": "2026-12-25T01:02:17.805Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "e3c28ade0916ce415f2f10c00edc6f04f00e4005a391ebeae38f10aaf0644aac",
+      "protocolSha256": "29d1d349b342233a58afa15fef4076e6cf78b2db0386b03462a963c32888a26e",
+      "recordedAt": "2026-12-25T01:01:52.815Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "e3c28ade0916ce415f2f10c00edc6f04f00e4005a391ebeae38f10aaf0644aac",
+      "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
+      "recordedAt": "2026-12-25T01:01:56.223Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "489ead1614d2eefe3a50a445ef0670d0f8ba0c1a92ef5120ae398363f83ead1f",
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "recordedAt": "2026-12-25T01:07:44.592Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "1219fc863fc5851965e55c1ba6391cc8b4eae771b825a03ae6b75c7f47374d5f",
+      "protocolSha256": "29d1d349b342233a58afa15fef4076e6cf78b2db0386b03462a963c32888a26e",
+      "recordedAt": "2026-12-25T01:07:19.604Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "1219fc863fc5851965e55c1ba6391cc8b4eae771b825a03ae6b75c7f47374d5f",
+      "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
+      "recordedAt": "2026-12-25T01:07:22.997Z",
+      "evidence": "guarded-run-record-at"
     }
   ]
 }
