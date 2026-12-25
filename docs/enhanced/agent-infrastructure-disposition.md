@@ -19,7 +19,10 @@ unchanged; no host execution fallback is introduced.
 
 Mission classification distinguishes a deadline actually observed during
 the model request from a sandbox/transport/judge failure whose error text
-merely mentions timeout. A hidden judge operation that throws is
+merely mentions timeout. A setup deadline reached before any actual model
+request is infrastructure; an adapter that returns after the observed
+request deadline cannot earn success. A measured mission requires an
+actual model request attempt. A hidden judge operation that throws is
 unmeasured in every protocol, even after the model has completed its
 answer. Missing required model output within the trusted workspace is
 still a normal model failure, as is an unsafe/mismatched expected output

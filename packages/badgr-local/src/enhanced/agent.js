@@ -503,13 +503,14 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
     const tools=mission.mode==='agent'?TOOLS:[];
     const complete=async (history,{allowedToolNames}={})=>{
       if(stats.iterations>=budget.maxIterations)throw new BenchmarkBudgetError('Iteration budget exceeded');
-      if(missionSignal.aborted)throw new ModelTimeoutError('Mission budget exhausted');
+      if(missionSignal.aborted){if(stats.iterations===0)throw new InfrastructureError('Mission setup deadline expired before model request');throw new ModelTimeoutError('Mission budget exhausted');}
       stats.iterations++;
       const callStart=performance.now();
       const requestSignal=AbortSignal.any([missionSignal,AbortSignal.timeout(budget.requestTimeoutMs)]);
       let r;
       try{r=await adapter.complete({messages:[...history],tools:allowedToolNames===undefined?tools:tools.filter(t=>allowedToolNames.includes(t.function.name)),seed,budget,signal:requestSignal});}
       catch(e){if(requestSignal.aborted)throw new ModelTimeoutError('Model request deadline exceeded');if(e instanceof InfrastructureError)throw e;if(e instanceof ModelProtocolError)throw e;throw new InfrastructureError('Model request unavailable');}
+      if(requestSignal.aborted)throw new ModelTimeoutError('Model request deadline exceeded');
       const msg=r?.message;
       if(!msg||typeof msg!=='object'||Array.isArray(msg)||(msg.content!==undefined&&msg.content!==null&&typeof msg.content!=='string')||(msg.tool_calls!==undefined&&msg.tool_calls!==null&&!Array.isArray(msg.tool_calls)))throw new ModelProtocolError('Invalid model message protocol');
       if(Number.isFinite(r.usage?.prompt_tokens)&&Number.isFinite(r.usage?.completion_tokens)){
@@ -566,6 +567,7 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
       }
       if(status==='model_failure'&&!error){status='budget_exceeded';error='Iteration budget exceeded';}
     }
+    if(MEASURED_MISSION_STATES.has(status)&&stats.iterations===0)throw new InfrastructureError('No model request was attempted');
     if(status==='completed'){
       gradingInProgress=true;
       score=await scoreMission({mission,dir,content,trace,sandbox,signal:missionSignal,timeoutMs:Math.min(20000,Math.max(1,budget.timeoutMs-(performance.now()-start)))});
@@ -574,7 +576,7 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
     }
   }catch(e){
     error=e.message;
-    status=signal?.aborted?'cancelled':gradingInProgress||e instanceof InfrastructureError?'infrastructure_failure':e instanceof ModelTimeoutError?'timeout':e instanceof BenchmarkBudgetError?'budget_exceeded':e instanceof ModelProtocolError?'model_protocol_failure':'infrastructure_failure';
+    status=signal?.aborted?'cancelled':gradingInProgress||e instanceof InfrastructureError||stats.iterations===0?'infrastructure_failure':e instanceof ModelTimeoutError?'timeout':e instanceof BenchmarkBudgetError?'budget_exceeded':e instanceof ModelProtocolError?'model_protocol_failure':'infrastructure_failure';
   }finally{if(dir)try{await sandbox.cleanup(dir)}catch(e){status='infrastructure_failure';error='Cleanup failed: '+e.message;score.strictSuccess=false;score.functionalSuccess=false;}}
   stats.tokensReported=stats.iterations>0&&stats.usageTurns===stats.iterations;
   return redact({id:mission.id,version:mission.version,category:mission.category,mode:mission.mode,seed,budget,model:adapter.model??null,adapter:adapter.kind??'custom',framework:framework?.id??'reference',frameworkVersion:framework?.version??null,isolation,status,error: error??null,...score,stats,finishReason,content,trace,failureDiagnostic:diagnoseFailure({mission,result:{...score,status,stats,finishReason,content,trace}}),elapsedSeconds:(performance.now()-start)/1000,caseHash:createHash('sha256').update(JSON.stringify(mission)).digest('hex'),fixtureHash:createHash('sha256').update(JSON.stringify(mission.fixture??{})).digest('hex'),...(prior.length?{priorMessagesHash:createHash('sha256').update(JSON.stringify(prior)).digest('hex')}: {})});

@@ -65,3 +65,11 @@ console.log(JSON.stringify({response:{ok:false,result:{exitCode:1,stdout:'',stde
   await set('normal');const actual=await box.execute(dir,'run_python',{code:'pass'});assert.equal(actual.ok,false);assert.equal(actual.result.exitCode,1);
  }finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('setup deadline before first model attempt stays unmeasured and late model answer cannot earn success',async()=>{
+ let calls=0;const s=sandbox(async()=>assert.fail('no tool expected'));s.verify=async()=>{await new Promise(r=>setTimeout(r,35));return {verified:true};};
+ const a={complete:async()=>{calls++;return {message:answer('DONE')};}};
+ const noAttempt=await runMission(mission,{sandbox:s,adapter:a,budget:{timeoutMs:10,requestTimeoutMs:1000}});unmeasured(noAttempt);assert.equal(noAttempt.stats.iterations,0);assert.equal(calls,0);
+ const late=await runMission(direct,{budget:{timeoutMs:1000,requestTimeoutMs:10},adapter:{complete:async()=>{await new Promise(r=>setTimeout(r,35));return {message:answer(direct.expected.final.value)};}}});
+ assert.equal(late.status,'timeout');assert.equal(late.strictSuccess,false);assert.equal(late.stats.iterations,1);assert.equal(summarize([late]).measured,1);
+ const noFrameworkAttempt=await runMission(direct,{framework:{id:'fixture',run:async()=>({status:'completed',content:direct.expected.final.value})},adapter:a});unmeasured(noFrameworkAttempt);assert.equal(calls,0);
+});
