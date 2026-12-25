@@ -2,10 +2,11 @@
 // install, benchmark, deletion, model download, or external API authority.
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import {constants as FS} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {ENGINE_CATALOG_SEED} from './engine-catalog-seed.js';
-import {canonicalPathEqual,exactStat,sameFullMetadata} from './file-identity.js';
+import {canonicalPathEqual,exactStat,sameFullMetadata,normalWindowsPath} from './file-identity.js';
 
 const GITHUB = 'https://api.github.com';
 const HF = 'https://huggingface.co';
@@ -332,6 +333,43 @@ export async function collectEngineDiscovery({seed=ENGINE_CATALOG_SEED,prior=nul
     sources,backoff:[...blocked].map(([origin,until])=>({origin,until:iso(until)})).slice(0,30),versionHistory:[...versionHistory.values()].sort((a,b)=>b.observedAt.localeCompare(a.observedAt)||versionKey(a).localeCompare(versionKey(b))).slice(0,MAX_CANDIDATES),attempts:[...attempted].map(([key,at])=>({key,at})).sort((a,b)=>b.at.localeCompare(a.at)||a.key.localeCompare(b.key)).slice(0,MAX_SOURCES),candidates:projected,stats,notice:'Metadata only; discovered candidates are unverified and cannot authorize installation, launches, benchmarks, or model downloads.'};
 }
 
+// NTFS may expose a real local directory in the OS temporary path using
+// DOS 8.3 spelling. Match only that shape, then prove every component via
+// native lstat/realpath. No junction, reparse symlink, or unrelated alias.
+export function windowsShortDirectoryPrefixes(selected,canonical){
+  const a=normalWindowsPath(selected),b=normalWindowsPath(canonical);
+  if(!a||!b)return null;
+  const ra=path.win32.parse(a).root,rb=path.win32.parse(b).root;
+  if(ra.toLowerCase()!==rb.toLowerCase())return null;
+  const aa=a.slice(ra.length).split('\\'),bb=b.slice(rb.length).split('\\');
+  if(aa.length!==bb.length||aa.length>64||aa.some(x=>!x)||bb.some(x=>!x))return null;
+  let changed=false;const pairs=[];
+  for(let i=0;i<aa.length;i++){
+    if(aa[i].toLowerCase()!==bb[i].toLowerCase()){
+      if(!/^[A-Za-z0-9_$!#%&'()@^`{}-]{1,6}~[1-9][0-9]{0,5}(?:\.[A-Za-z0-9_$!#%&'()@^`{}-]{1,3})?$/i.test(aa[i])||aa[i].split('.')[0].length>8)return null;
+      changed=true;
+    }
+    pairs.push([path.win32.join(ra,...aa.slice(0,i+1)),path.win32.join(rb,...bb.slice(0,i+1))]);
+  }
+  return changed?pairs:null;
+}
+export function windowsTemporaryDirectoryPrefixes(selected,canonical,tempRoot,canonicalTempRoot){
+  const a=normalWindowsPath(selected),b=normalWindowsPath(canonical),root=normalWindowsPath(tempRoot),actualRoot=normalWindowsPath(canonicalTempRoot);
+  if(!a||!b||!root||!actualRoot||!windowsShortDirectoryPrefixes(root,actualRoot))return null;
+  const relative=path.win32.relative(root,a);
+  if(!relative||path.win32.isAbsolute(relative)||relative==='..'||relative.startsWith('..\\')||!canonicalPathEqual(path.win32.join(actualRoot,relative),b,'win32'))return null;
+  return windowsShortDirectoryPrefixes(a,b);
+}
+async function verifyWindowsShortDirectory(selected,canonical){
+  const root=path.resolve(os.tmpdir()),actualRoot=await fs.realpath(root);
+  const prefixes=windowsTemporaryDirectoryPrefixes(selected,canonical,root,actualRoot);
+  if(!prefixes)return false;
+  for(const [a,b] of prefixes){
+    const x=await exactStat(o=>fs.lstat(a,o)),y=await exactStat(o=>fs.lstat(b,o));
+    if(!x.isDirectory()||!y.isDirectory()||x.isSymbolicLink()||y.isSymbolicLink()||!sameFullMetadata(x,y)||!canonicalPathEqual(await fs.realpath(a),b))return false;
+  }
+  return true;
+}
 async function validateHome(home){
   if(typeof home!=='string'||!path.isAbsolute(home))throw Error('Discovery cache requires selected absolute app home');
   const resolved=path.resolve(home),st=await exactStat(o=>fs.lstat(resolved,o));
@@ -340,7 +378,8 @@ async function validateHome(home){
   // arbitrary ancestor or selected-directory symlink is accepted. Windows
   // uses the shared local-drive canonical path normalization.
   const alias=process.platform==='darwin'&&/^\/(?:var|tmp)\//.test(resolved)&&actual==='/private'+resolved;
-  if(!st.isDirectory()||st.isSymbolicLink()||!(canonicalPathEqual(actual,resolved)||alias))throw Error('Unsafe discovery cache home');
+  const shortAlias=process.platform==='win32'&&!canonicalPathEqual(actual,resolved)&&await verifyWindowsShortDirectory(resolved,actual);
+  if(!st.isDirectory()||st.isSymbolicLink()||!(canonicalPathEqual(actual,resolved)||alias||shortAlias))throw Error(process.platform==='win32'?'Unsafe discovery cache home: native local canonical path or temporary-directory alias unverified':'Unsafe discovery cache home');
   const target=await exactStat(o=>fs.lstat(actual,o));
   if(!target.isDirectory()||target.isSymbolicLink()||!sameFullMetadata(st,target)||!canonicalPathEqual(await fs.realpath(actual),actual))throw Error('Unsafe discovery cache home identity');
   if(process.platform!=='win32'&&(st.mode&0o022||typeof process.getuid==='function'&&st.uid!==process.getuid()))throw Error('Unsafe discovery cache ownership');

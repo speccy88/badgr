@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {collectEngineDiscovery,engineDiscoveryDue,normalizeEngineDiscoveryOptions,readEngineDiscoveryCache,writeEngineDiscoveryCache} from '../../src/enhanced/engine-discovery.js';
+import {collectEngineDiscovery,engineDiscoveryDue,normalizeEngineDiscoveryOptions,readEngineDiscoveryCache,writeEngineDiscoveryCache,windowsShortDirectoryPrefixes,windowsTemporaryDirectoryPrefixes} from '../../src/enhanced/engine-discovery.js';
 import {ENGINE_CATALOG_SEED} from '../../src/enhanced/engine-catalog-seed.js';
 const now=Date.parse('2026-12-25T03:00:00Z'),stamp='2026-12-24T01:00:00Z',sha='a'.repeat(40);
 const item=(name='independent/new-engine',extra={})=>({full_name:name,default_branch:'main',license:{spdx_id:'MIT'},pushed_at:stamp,topics:['llm-inference','speculative-decoding'],archived:false,fork:false,...extra});
@@ -159,4 +159,18 @@ test('native private temp spelling round-trips; arbitrary home and parent aliase
     await assert.rejects(writeEngineDiscoveryCache(unsafe,state),/Unsafe discovery cache home/);
   }
   assert.equal(await fs.readFile(path.join(home,'engine-discovery-v1.json'),'utf8').then(x=>JSON.parse(x).schemaVersion),1);
+});
+
+test('Windows DOS short directory shape permits only exact local components before native proof',()=>{
+ const p=windowsShortDirectoryPrefixes('C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\test','c:\\Users\\runneradmin\\AppData\\Local\\Temp\\test');
+ assert.equal(p.length,6);assert.deepEqual(p[1],['C:\\Users\\RUNNER~1','c:\\Users\\runneradmin']);
+ for(const [a,b] of [ ['C:\\Users\\alias\\Temp','C:\\Users\\runneradmin\\Temp'], ['C:\\Users\\RUNNER~1\\alias','C:\\Users\\runneradmin\\different'], ['D:\\Users\\RUNNER~1','C:\\Users\\runneradmin'], ['C:\\Users\\TOOLONG~1','C:\\Users\\runneradmin'], ['C:\\Users\\RUNNER~1','C:\\other\\runneradmin'], ['\\\\server\\share\\RUNNER~1','\\\\server\\share\\runneradmin'] ]) assert.equal(windowsShortDirectoryPrefixes(a,b),null);
+});
+
+test('Windows short alias must descend from exactly resolved OS temporary root, never an arbitrary alias',()=>{
+ const root='C:\\Users\\RUNNER~1\\AppData\\Local\\Temp',actual='C:\\Users\\runneradmin\\AppData\\Local\\Temp';
+ assert.ok(windowsTemporaryDirectoryPrefixes(root+'\\badgr\\private',actual+'\\badgr\\private',root,actual));
+ assert.equal(windowsTemporaryDirectoryPrefixes(root+'X\\badgr',actual+'X\\badgr',root,actual),null);
+ assert.equal(windowsTemporaryDirectoryPrefixes(root+'\\badgr\\LINK~1',actual+'\\badgr\\different',root,actual),null);
+ assert.equal(windowsTemporaryDirectoryPrefixes('C:\\other\\RUNNER~1\\test','C:\\other\\runneradmin\\test',root,actual),null);
 });
