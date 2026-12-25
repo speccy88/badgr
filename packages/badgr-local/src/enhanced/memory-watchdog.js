@@ -167,7 +167,7 @@ export function createMemoryWatchdog({
  kind,limits={},getChild,sample=sampleMemoryTelemetry,signal,onBreach,optimization,
  platform=process.platform,intervalMs=200,sampleTimeoutMs=1400,now=()=>performance.now(),initialCounters=null
 }={}){
- if(!['llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'].includes(kind))throw new Error('Unsupported watchdog runtime');
+ if(!['llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'].includes(kind)&&!(kind==='mlx-lm'&&platform==='darwin'&&process.platform==='darwin'&&process.arch==='arm64'))throw new Error('Unsupported watchdog runtime');
  if(typeof getChild!=='function'||typeof sample!=='function')throw new Error('Watchdog requires child and telemetry providers');
  const cap=budgetNumber(limits.maxMemoryBytes??DEFAULT_MAX_MEMORY_BYTES,'maxMemoryBytes');
  const ramReserve=budgetNumber(limits.minRamBytes??2*GIB,'minRamBytes');
@@ -350,6 +350,7 @@ export function createMemoryWatchdog({
   owned??=c;
   stats.residency=load.residency??null;
   if(kind==='llama.cpp-cuda'&&load.residency!=='gpu-reported-full')return breach('gpu_residency_unverified','CUDA runtime did not prove full model-layer GPU residency; partial offload/fallback prohibited',c);
+  if(kind==='mlx-lm'&&(load.kind!=='mlx-lm'||load.engineId!=='mlx-lm'||load.residency!=='unified-native'||load.nativeMetalVerified!==true||load.device!=='mlx.core.gpu'||load.format!=='mlx-safetensors'||!(/^[a-f0-9]{64}$/.test(load.artifactManifestDigest??''))))return breach('gpu_residency_unverified','MLX-LM requires exact owned native unified Metal evidence; no API or CPU fallback',c);
   if(inflight)await inflight;
   phase='inference';
   if(!await check())return false;

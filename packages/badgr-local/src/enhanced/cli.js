@@ -26,6 +26,20 @@ const HELP=`Usage: badgr enhance <command> [options]
   simulate --config FILE        Compare hypothetical profiles and entered costs
   engines [--binary PATH] [--inventory-only] [--site-packages DIR]
                                Read engine installation hints and dry-run optimization slate
+  engine-platform [--site-packages DIR]
+                               Unified read-only engine inventory (no executable probes)
+  engine-discover [--refresh] [--interval-minutes N] [--dry-run]
+                               Optional due metadata-only one-cycle catalog refresh
+  engine-discovery-status        Cached discovery metadata; no network
+  engine-archive                 Read private finalized engine observations/status (no raw traces)
+  engine-probe --engine ID --binary ABSOLUTE --sha256 HASH [--archive]
+                               Explicit selected pinned executable capability probe
+  engine-probe --engine ID --endpoint LOOPBACK [--archive]
+                               Attached protocol-only probe (never engine residency proof)
+  engine-research-plan --config FILE --dry-run
+                               Preview bounded engine/configuration research; never dispatch
+  engine-managed-plan --config FILE --dry-run
+                               Exact selected managed artifact/workload preview through existing scheduler
   probe --config FILE           Check a local runtime without starting/downloading models
   perf --config FILE            Benchmark attached or explicitly configured local runtime
   native-bench --config FILE    Run an installed llama-bench binary (pp512/tg128)
@@ -82,7 +96,7 @@ Automation preferences (automation-config):
 
 Use Node.js 22.13+ for enhanced SQLite. Original 'badgr benchmark' stays unchanged.`;
 const automationOptions={'enabled':'enabled','interval-hours':'intervalHours','mode':'mode','retention':'retention','owned-cache-policy':'ownedCachePolicy','fit-policy':'fitPolicy','runtime':'runtime','binary':'binary','model-root':'modelRoots','min-model-gib':'minModelGiB','max-model-gib':'maxModelGiB','max-memory-gib':'maxMemoryGiB','cuda-load-margin-mib':'cudaLoadMarginMiB','ssd-mode':'ssdMode','max-ssd-gib':'maxSsdGiB','ssd-cache-path':'ssdCachePath','max-download-gib':'maxDownloadGiB','max-candidates':'maxCandidates','max-run-minutes':'maxRunMinutes','query':'query','context-tokens':'contextTokens','max-context-tokens':'maxContextTokens','sandbox-image':'sandboxImage','allow-downloads':'allowDownloads','local-only':'localOnly','allow-missing-temperature':'allowMissingTemperature','discovery-repos':'discoveryRepos','discovery-pages':'discoveryPages','benchmark-mode':'benchmarkMode','research-mode':'researchMode','research-knobs':'researchKnobs','max-research-configs':'maxResearchConfigs','promotion-mode':'promotionMode','promotion-protocol':'promotionProtocol','practical-followup':'practicalFollowup','practical-followup-cases':'practicalFollowupCases','promotion-cases':'promotionCases','promotion-min-strict':'promotionMinStrict','promotion-min-correct-per-minute':'promotionMinCorrectPerMinute','max-job-minutes':'maxJobMinutes','ai-research':'aiResearch','ai-model':'aiModel','ai-daily-call-limit':'aiDailyCallLimit','ai-judge':'aiJudge','ai-judge-model':'aiJudgeModel','ai-judge-cases':'aiJudgeCases','policy-mode':'policyMode','policy-model':'policyModel','policy-daily-call-limit':'policyDailyCallLimit','max-pending-downloads':'maxPendingDownloads','stabilization-seconds':'stabilizationSeconds','stabilization-wait-seconds':'stabilizationWaitSeconds','delete-terminal-failures':'deleteTerminalFailures','staged-study':'stagedStudy','staged-study-hours':'stagedStudyHours','staged-study-minutes':'stagedStudyMinutes','domain-study':'domainStudy','domain-study-policy':'domainStudyPolicy','domain-cases':'domainCases','domain-minutes':'domainMinutes','domain-tier':'domainTier','domain-resume':'domainResume','domain-backfill':'domainBackfill','domain-backfill-reacquire':'domainBackfillReacquire','professional-cases':'professionalCases'};
-const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(Object.keys(automationOptions).filter(k=>k!=='model-root').map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true},'inventory-only':{type:'boolean'},'site-packages':{type:'string',multiple:true}};
+const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(Object.keys(automationOptions).filter(k=>k!=='model-root').map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true},'inventory-only':{type:'boolean'},'site-packages':{type:'string',multiple:true},engine:{type:'string'},sha256:{type:'string'},endpoint:{type:'string'},refresh:{type:'boolean'},archive:{type:'boolean'},'interval-minutes':{type:'string'}};
 function configFile(f,maxBytes=4*1024*1024){
  if(!f)return {};
  const stat=fs.statSync(f);if(!stat.isFile()||stat.size>maxBytes)throw new Error('JSON file exceeds size limit');
@@ -112,6 +126,39 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   if(configCommands.has(command)&&!o.config)throw new Error('--config FILE required');
   const c=configFile(o.config),print=x=>say(JSON.stringify(x,null,2));
   if(lockedCommands.has(command)||(['scheduled-run','download-model'].includes(command)&&!o['dry-run']))release=acquireLock(dir);
+  if(command==='engine-discovery-status'||command==='engine-discover'){
+   const {engineDiscoveryStatus,runEngineDiscoveryCycle}=await import('./engine-discovery-cycle.js');
+   if(command==='engine-discovery-status'){print(await engineDiscoveryStatus({home:dir}));return 0;}
+   const options=o['interval-minutes']!==undefined?{intervalMinutes:Number(o['interval-minutes'])}:{};
+   print(await runEngineDiscoveryCycle({home:dir,enabled:o.refresh===true,dryRun:o['dry-run']===true,options,signal:abort.signal}));return 0;
+  }
+  if(command==='engine-archive'){
+   const {listEngineArchive,listEngineStatuses,listEngineCapabilities}=await import('./engine-observation-archive.js');store=await openStore(dir);
+   print({schemaVersion:1,local:listEngineArchive({store}),external:listEngineArchive({store,external:true}),statuses:listEngineStatuses({store}),capabilities:listEngineCapabilities({store})});return 0;
+  }
+  if(command==='engine-platform'){
+   const {enginePlatformInventory}=await import('./engine-platform.js');
+   const {ENGINE_CATALOG_SEED}=await import('./engine-catalog-seed.js');
+   print(await enginePlatformInventory({catalog:ENGINE_CATALOG_SEED,sitePackages:o['site-packages']??[]}));return 0;
+  }
+  if(command==='engine-probe'){
+   const {probeEngineAdapter,createAttachedEngineAdapter}=await import('./engine-platform.js');
+   const {ENGINE_CATALOG_SEED}=await import('./engine-catalog-seed.js');
+   if(!o.engine||!!o.endpoint===!!o.binary)throw Error('Select one engine and either an explicit pinned binary or loopback endpoint');
+   let row;
+   if(o.endpoint){if(o.sha256)throw Error('Endpoint probes cannot claim a binary SHA');const adapter=createAttachedEngineAdapter(o.engine,{baseURL:o.endpoint,catalog:ENGINE_CATALOG_SEED});row=await adapter.probe();}
+   else row=await probeEngineAdapter(o.engine,{binary:o.binary,expectedSha256:o.sha256,signal:abort.signal,catalog:ENGINE_CATALOG_SEED});
+   if(o.archive){const {archiveEngineCapability}=await import('./engine-observation-archive.js');release=acquireLock(dir);store=await openStore(dir);const archiveId=archiveEngineCapability({store,record:row});print({...row,archiveId});}else print(row);
+   return row.availability==='probe-verified'?0:2;
+  }
+  if(command==='engine-managed-plan'){
+   if(!o.config||!o['dry-run'])throw Error('Managed engine planner requires config and --dry-run; no new live CLI dispatch');
+   const {benchmarkManagedEngine}=await import('./engine-platform.js');print(await benchmarkManagedEngine(c,{home:dir,dryRun:true,signal:abort.signal}));return 0;
+  }
+  if(command==='engine-research-plan'){
+   if(!o['dry-run']||!o.config)throw Error('Engine research preview requires --config FILE --dry-run; this command never launches a model');
+   const {planEngineResearch}=await import('./multi-engine-research.js');print(planEngineResearch(c));return 0;
+  }
   if(command==='engines'){
    const {engineRegistry,installedEngineCapabilities}=await import('./engine-profile.js');
    const {inspectExecutable}=await import('./runtime.js');

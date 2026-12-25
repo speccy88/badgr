@@ -11,6 +11,7 @@ It is for local-model enthusiasts, developers, and researchers who want to know 
 | Area | Capability |
 |---|---|
 | Discover | Local model directories, Ollama manifests and optional bounded Hugging Face metadata discovery |
+| Engines | Evidence-first project catalog, read-only installation hints, explicit pinned metadata probes and bounded research preview; native support is measured separately |
 | Evaluate fit | Architecture-aware weights, KV cache and runtime-overhead estimates; context ladders |
 | Measure | Local OpenAI-compatible and Ollama endpoints, managed llama.cpp, native llama-bench and MLX measurements |
 | Optimize | Bounded measured tuning with held-out validation |
@@ -20,6 +21,8 @@ It is for local-model enthusiasts, developers, and researchers who want to know 
 | Preserve evidence | Private SQLite history, local dashboard, JSON/CSV/HTML/Markdown/SVG exports and chart PNG |
 | Automate | Adjustable discovery cadence, automatic or manual selection, exact-identity deduplication, verified downloads, retention policies, and archived results |
 | Use anywhere | Responsive web UI, interactive terminal UI for SSH/headless machines, and scriptable CLI for cron and agents |
+
+See the [engine platform guide](docs/enhanced/engine-platform.md) for the new inference engine inventory, capability evidence, and guarded-workflow boundaries.
 
 ## Design philosophy
 

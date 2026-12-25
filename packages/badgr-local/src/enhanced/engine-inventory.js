@@ -51,11 +51,20 @@ async function metadataHint(dir,entry,allowed){
  }catch{return null;}finally{await handle?.close();}
 }
 /** No subprocesses, endpoint requests, model reads, downloads, imports or writes. */
-export async function inventoryEngineInstallations({pathValue=process.env.PATH??'',platform=process.platform,sitePackages=[]}={}){
+export async function inventoryEngineInstallations({pathValue=process.env.PATH??'',platform=process.platform,sitePackages=[],declarations=[]}={}){
  if(!Array.isArray(sitePackages)||sitePackages.length>MAX_METADATA_ROOTS||sitePackages.some(p=>typeof p!=='string'||!path.isAbsolute(p)))throw Error('Select at most four absolute site-packages directories');
+ if(!Array.isArray(declarations)||declarations.length>128)throw Error('Invalid bounded engine declaration hints');
+ const hints={...names},additional={};
+ const safeName=x=>typeof x==='string'&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)&&!x.includes('..');
+ for(const d of declarations){
+  if(!d||typeof d.id!=='string'||!/^[a-z][a-z0-9.-]{0,63}$/.test(d.id)||Object.hasOwn(additional,d.id))throw Error('Invalid engine declaration hint ID');
+  const safePackage=x=>safeName(x)||typeof x==='string'&&/^@[A-Za-z0-9][A-Za-z0-9._-]{0,39}\/[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(x)&&!x.includes('..');
+  if(!Array.isArray(d.executables)||d.executables.length>16||d.executables.some(x=>!safeName(x))||!Array.isArray(d.packages)||d.packages.length>16||d.packages.some(x=>!safePackage(x)))throw Error('Invalid read-only engine declaration hint');
+  const old=hints[d.id]??{};hints[d.id]={executables:[...new Set([...(old.executables??[]),...d.executables])],packages:[...new Set([...(old.packages??[]),...d.packages.filter(safeName).map(normalize)])]};additional[d.id]={managed:false,source:null};
+ }
  const dirs=absoluteUnique(String(pathValue).split(path.delimiter),MAX_PATH_DIRS);
  const roots=absoluteUnique(sitePackages,MAX_METADATA_ROOTS);
- const packagesAllowed=new Set(Object.values(names).flatMap(x=>x.packages??[]));
+ const packagesAllowed=new Set(Object.values(hints).flatMap(x=>x.packages??[]));
  const packages=[],scan={pathDirectories:dirs.length,metadataRoots:roots.length,unreadableRoots:0,metadataTruncated:false,pathTruncated:absoluteUnique(String(pathValue).split(path.delimiter),MAX_PATH_DIRS+1).length>MAX_PATH_DIRS};
  for(const root of roots){
   let n=0;
@@ -68,8 +77,8 @@ export async function inventoryEngineInstallations({pathValue=process.env.PATH??
   }catch{scan.unreadableRoots++;}
  }
  const {registered,roadmap}=engineRegistry(),engines=[];
- for(const [id,description] of Object.entries({...registered,...roadmap})){
-  const spec=names[id]??{},hits=[];
+ for(const [id,description] of Object.entries({...additional,...registered,...roadmap})){
+  const spec=hints[id]??{},hits=[];
   for(const executable of spec.executables??[]){let count=0;for(const dir of dirs){if(await executableHint(dir,executable,platform))count++;}
    if(count)hits.push({name:executable,count,source:'path-executable-name-only'});}
   const matched=packages.filter(p=>spec.packages?.includes(p.package)).sort((a,b)=>a.version.localeCompare(b.version));

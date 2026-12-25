@@ -8,7 +8,7 @@ import {validateDualWorkflow,loadDualDispatch,assertDualHardware,assertDualLease
 import {createDualFailureWitness} from './dual-rating-failure.js';
 import {assertDualPostLoadIdentity} from './dual-rating-evidence.js';
 import {agenticDomainBudget} from './dual-rating-selection.js';
-import {verifyHashProofs} from './coverage-resume.js';
+import {verifyHashProofs,lockedHash,collectRunningEngineFingerprint} from './coverage-resume.js';
 import {normalizeGeneralModelReference,verifyGeneralModel} from './general-model-identity.js';
 import {GENERAL_PROTOCOL} from './general-intelligence.js';
 import {closedBookNativeEnvironment,closedBookLauncherEnvironment} from './general-isolation.js';
@@ -66,6 +66,12 @@ const INFERENCE_PROMPTS=[
  {id:'long-explanation',messages:[{role:'user',content:'Explain in at least 600 words how a public library organizes its collection and helps its readers. Begin directly and continue until the length limit.'}]},
  {id:'long-description',messages:[{role:'user',content:'Describe a fictional botanical garden in at least 600 words, with concrete sensory detail. Begin directly and continue until the length limit.'}]}
 ];
+// Exact existing fixture identity for the new metadata planner. No change to
+// prompts, warmup, repetitions, generation, dispatch or measurement.
+export function scheduledInferenceWorkloadDescriptor(){
+ return Object.freeze({protocol:'badgr.automation-inference.v1',promptsDigest:stableHash(INFERENCE_PROMPTS),expectedCases:INFERENCE_PROMPTS.length,repetitions:1,warmups:1,maxOutputTokens:128,cacheState:'runtime-warmed'});
+}
+
 const MANAGED=new Set(['llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal']);
 const isHash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/i.test(x);
 const integer=(v,d,min,max,k)=>{const n=v??d;if(!Number.isInteger(n)||n<min||n>max)throw Error('Invalid '+k);return n};
@@ -75,6 +81,7 @@ function candidate(c){
  if(path.extname(c.modelPath).toLowerCase()!=='.gguf'||/-\d{5}-of-\d{5}\.gguf$/i.test(c.modelPath))throw Error('Scheduled execution currently requires a single-file GGUF');
  if(c.backend.binary!==undefined&&(typeof c.backend.binary!=='string'||!c.backend.binary||c.backend.binary.length>4096))throw Error('Invalid operator-selected runtime binary');
  const options={kind:c.backend.kind,binary:c.backend.binary??'llama-server',config:c.backend.config??{}};
+ if(c.backend.expectedExecutableSha256!==undefined){if(!isHash(c.backend.expectedExecutableSha256)||!path.isAbsolute(options.binary))throw Error('Pinned runtime requires an absolute executable and SHA-256');options.expectedExecutableSha256=c.backend.expectedExecutableSha256;}
  if(c.backend.engineProfile!==undefined){
   const e=c.backend.engineProfile;if(!e||typeof e!=='object'||Array.isArray(e)||e.id!=='llama.cpp'||Object.keys(e).some(k=>!['id','variantLabel'].includes(k))||(e.variantLabel!==undefined&&(typeof e.variantLabel!=='string'||e.variantLabel.length>1024)))throw Error('Invalid scheduled llama.cpp engine profile');
   options.engineProfile={...e};
@@ -91,7 +98,7 @@ function candidate(c){
  if(Object.values(options.config).some(v=>typeof v==='object'||typeof v==='function'))throw Error('Backend config must contain scalar supported launch knobs');
  if(c.backend.kind==='llama.cpp-cpu'&&options.config.gpuLayers!==undefined&&options.config.gpuLayers!==0)throw Error('CPU run must not offload to GPU');
  const sha256=c.sha256.toLowerCase(),artifactId='sha256:'+sha256;
- const key=artifactId+':'+stableHash({kind:options.kind,binary:options.binary,config:options.config,engineProfile:options.engineProfile??null,optimization:options.optimization??null}).slice(0,32);
+ const key=artifactId+':'+stableHash({kind:options.kind,binary:options.expectedExecutableSha256??options.binary,config:options.config,engineProfile:options.engineProfile??null,optimization:options.optimization??null,...(options.expectedExecutableSha256?{expectedExecutableSha256:options.expectedExecutableSha256}:{})}).slice(0,32);
  const modality=lfm3ArtifactModality(sha256,c.revision),modelName=modality==='text-only-decoder'?c.modelName.slice(0,180)+' (text-only decoder)':c.modelName;
  return {id:c.id,key,artifactId,sha256,revision:/^[a-f0-9]{40}$/.test(c.revision??'')?c.revision:null,modelPath:c.modelPath,modelName,backend:options,...(c.generalModel!==undefined?{generalModel:normalizeGeneralModelReference(c.generalModel)}:{}),...(c.pythonModel!==undefined?{pythonModel:normalizeGeneralModelReference(c.pythonModel)}:{})};
 }
@@ -288,6 +295,17 @@ function backendAdapter(backend,load,expected){
  }}
 }
 function persist(store,kind,payload){const row=envelope(kind,redact(payload));store.add(row);return row.id}
+// Optional exact executable pin for the new registry bridge. Legacy
+// candidates do not acquire additional privileges or change identity.
+export async function pinnedScheduledExecutable(candidate,{signal,previous}={}){
+ const selected=candidate?.backend?.binary,expected=candidate?.backend?.expectedExecutableSha256;
+ if(expected===undefined)return null;
+ if(!isHash(expected)||typeof selected!=='string'||!path.isAbsolute(selected))throw Error('Pinned runtime requires exact absolute selection');
+ signal?.throwIfAborted();const actual=await fs.realpath(selected);
+ if(previous){if(actual!==previous.file||previous.sha256!==expected)throw Error('Pinned executable identity changed');await verifyHashProofs([previous],signal);return previous;}
+ const proof=await lockedHash(actual,{signal,maxBytes:256*2**20,returnProof:true});if(proof.sha256!==expected||await fs.realpath(selected)!==actual)throw Error('Pinned executable SHA-256 mismatch');
+ return proof;
+}
 function normalizedPlan(plan,candidates){
  const byId=new Map(candidates.map(x=>[x.id,x]));
  if(byId.size!==candidates.length)throw Error('Duplicate candidate ID');
@@ -356,6 +374,9 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   try{
    const c=byKey.get(id);if(!c)return {allowed:false};if(python)await pythonCheckpoint(signal);
    if(dual){if(!dualWitness||now()>=dualAdmission.expiresAt)throw Error('Dual reserved admission missing or expired');dualWitness.guardEntered();await assertDualLease(dualAdmission,signal);}
+   const pinned=await pinnedScheduledExecutable(c,{signal});
+   if(pinned&&process.platform!=='linux')throw Error('Pinned running native identity proof unavailable on this platform');
+   if(pinned)c.backend.binary=pinned.file; // execute the canonical proven file, not a mutable alias
    let info;try{info=await inspectFile(c,config.modelRoots,s.maxModelBytes);}catch(e){if(dual)dualWitness.guardRefused('preflight-artifact-denied');throw e;}
    if(dual&&(!sameMetadata(info,dualAdmission.owned)||info.actual!==dualAdmission.owned.file))throw Error('Dual owned local file differs');
    if(dual)await dualNativeRecheck(dualNative.proofs,signal);
@@ -365,7 +386,8 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const sandbox=mode==='agent'?sandboxFactory(config.sandboxImage):null;
    if(python&&result.hardware)assertPythonScheduledHardware(pythonAdmission,result.hardware);
    if(dual){if(result.hardware)assertDualHardware(dualAdmission,result.hardware);dualWitness.guardPassed();}
-   prepared.set(id,{info,hardware:result.hardware??null,sandbox});return {allowed:true};
+   if(pinned)await pinnedScheduledExecutable(c,{signal,previous:pinned});
+   prepared.set(id,{info,hardware:result.hardware??null,sandbox,pinned});return {allowed:true};
   }catch(e){guardStops.push({id,reason:e.message});return {allowed:false}}
  };
  const executor=async({id,signal,maxRunMs})=>{
@@ -384,6 +406,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    const dory2ArtifactReceipt=exactDory2InitialConfig(c.backend.config)?issueDory2VerifiedArtifactReceipt(p.info,c,computedSha256):null;
    if(exactDory2InitialConfig(c.backend.config)&&!dory2ArtifactReceipt)throw Error('Dory2 exact artifact receipt unavailable after full SHA verification');
    if(dual)await dualNativeRecheck(dualNative.proofs,signal);
+   if(p.pinned)await pinnedScheduledExecutable(c,{signal,previous:p.pinned});
    const refreshed=await preflight(c,p.info,config,s,home,{store,now});
    hostLoading=refreshed?.hostLoading??null;
    if(!refreshed?.allowed&&!refreshed?.deferable){if(dual)dualWitness.prelaunchRefused('post-checksum-guard-denied');failure=refreshed?.reason??'Resource preflight denied after checksum';return {completed:false}}
@@ -409,6 +432,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
     confirm:async sig=>{
      if(sig.aborted)return {allowed:false,deferable:true,reason:'Stabilization cancelled'};
      if(dual)await dualNativeRecheck(dualNative.proofs,sig);if(python)await pythonCheckpoint(sig);
+     if(p.pinned)await pinnedScheduledExecutable(c,{signal:sig,previous:p.pinned});
      const x=await preflight(c,p.info,config,s,home,{store,now});
      if(x?.hostLoading)hostLoading=x.hostLoading;
      if(x.allowed&&p.sandbox)try{await p.sandbox.verify();}catch{return {allowed:false,deferable:false,reason:'Agent sandbox verification failed'};}
@@ -441,6 +465,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(dual){await dualNativeRecheck(dualNative.proofs,watchdog.signal);await assertDualLease(dualAdmission,watchdog.signal);watchdog.signal.throwIfAborted();}
    if(python){stage='python-artifact-proof';await pythonCheckpoint(watchdog.signal);pythonArtifact=await preparePythonNativeArtifact({store,candidate:c,managedRoot:pythonAdmission.managed,owned:pythonAdmission.owned,watchdog,signal:watchdog.signal});await pythonCheckpoint(watchdog.signal);}
    if(python)pythonAdmission.witness.launchEntered();
+   if(p.pinned)await pinnedScheduledExecutable(c,{signal:watchdog.signal,previous:p.pinned});
    backend=backendFactory({...c.backend,config:launchConfig,...(mode==='general-intelligence'?{generalIntelligence:true}:python?{pythonCodingReference:true,pythonWatchdog:watchdog,pythonArtifactReceipt:pythonArtifact}:dual?.lane==='agentic'?{dualAgenticReference:true}:{}),...(dory2ArtifactReceipt?{dory2ArtifactReceipt}:{}),strictGpu:c.backend.kind==='llama.cpp-cuda',onChildSpawn:child=>{watchdog.childStarted(child);if(python){pythonChild=child;pythonAdmission.witness.childSpawned(child);}if(dual){dualWitness.childSpawned(child);dualChildSeen=true;}},modelPath:p.info.actual,model:c.modelName,startTimeoutMs:Math.max(1000,Math.min(120000,maxRunMs-(now()-start)))});
    stage='load';
    if(dual)dualWitness.launchEntered(backend);
@@ -451,6 +476,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    optimizationEvidence=load.optimization?{load:load.optimization}:null;
    if(c.backend.optimization&&!load.optimization)throw Error('Opted-in SSD optimization did not provide runtime evidence');
    if(!await watchdog.verifyLoaded(load)){failure=watchdog.reason()??'Memory or residency safety check failed';return {completed:false}}
+   if(p.pinned){stage='engine-identity-verification';const stop=AbortSignal.any([watchdog.signal,AbortSignal.timeout(30000)]);await pinnedScheduledExecutable(c,{signal:stop,previous:p.pinned});const mapped=await collectRunningEngineFingerprint({load,backend,signal:stop});const source=await verifyRunnerSource({signal:stop});if(mapped.executable!==p.pinned.sha256||!validSourceProof(source))throw Error('Pinned running native executable or source identity mismatch');engineEvidence={...engineEvidence,platformNativeIdentity:{state:'verified',executableSha256:mapped.executable,libraries:mapped.libraries,sourceDigest:stableHash(source)}};stop.throwIfAborted();}
 
    if(python){
     stage='python-direct-closed-book';await pythonCheckpoint(watchdog.signal);

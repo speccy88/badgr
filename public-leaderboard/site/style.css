@@ -32,3 +32,7 @@ table{min-width:2350px}th{white-space:normal;min-width:105px}th:nth-child(-n+4){
 .architecture-badge{display:block;font-size:.78rem;color:var(--muted);margin-top:.25rem;line-height:1.25}
 
 #rating-python-controls[hidden],#rating-python-table[hidden]{display:none}
+
+#engine-observation-controls[hidden],#engine-observation-table[hidden]{display:none}
+
+#engine-measured-matrix[hidden],#engine-matrix-table[hidden]{display:none}#engine-matrix-table table{min-width:680px}#engine-matrix-table td{min-width:130px}#engine-matrix-table td:first-child{min-width:230px}

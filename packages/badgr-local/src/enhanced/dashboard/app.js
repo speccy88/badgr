@@ -1,5 +1,6 @@
 import {appendModelCardLinks,catalogModelIdentity} from './model-card.js';
 import {initAutomation} from './automation-ui.js';
+import {loadEngineInventory} from './engine-ui.js';
 import {isRun,hardwareLabel,inferenceView,latestMeasuredInference,agentView,tuningView} from './presentation.js';
 import {initSimulator} from './simulator-ui.js';
 import {chartWithExport,matchedPlot} from './charts.js';
@@ -85,7 +86,8 @@ function renderRuntimes(){
  else {const candidate=[...sel.options].find(o=>o.value&&o.textContent.endsWith('detected'));if(candidate)sel.value=candidate.value;}
 }
 function renderHistory(){const kind=id('filter').value;const subset=rows.filter(r=>!kind||kind===r.kind);id('history').replaceChildren(...(subset.length?subset.map(details):[empty('No matching records.')]));}
-for(const b of document.querySelectorAll('[data-tab]'))b.addEventListener('click',()=>{for(const x of document.querySelectorAll('main>section'))x.hidden=x.id!==b.dataset.tab;for(const x of document.querySelectorAll('[data-tab]'))x.classList.toggle('selected',x===b);if(b.dataset.tab==='matrix'){void loadMatrix();}});
+id('engine-refresh')?.addEventListener('click',()=>void loadEngineInventory());
+for(const b of document.querySelectorAll('[data-tab]'))b.addEventListener('click',()=>{for(const x of document.querySelectorAll('main>section'))x.hidden=x.id!==b.dataset.tab;for(const x of document.querySelectorAll('[data-tab]'))x.classList.toggle('selected',x===b);if(b.dataset.tab==='matrix'){void loadMatrix();}if(b.dataset.tab==='engines'){void loadEngineInventory();}});
 id('filter').addEventListener('change',renderHistory);
 id('hardware-select').addEventListener('change',renderRuntimes);
 id('recommend-form').addEventListener('submit',async ev=>{ev.preventDefault();const target=id('recommend-results');target.replaceChildren(empty('Calculating matched sets…'));try{

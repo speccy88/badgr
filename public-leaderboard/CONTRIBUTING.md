@@ -409,3 +409,17 @@ The schema validates consistency; it is not independent attestation of another
 operator's measurement. No raw model code, prompt, outputs, sandbox markers,
 private paths, or synthetic test fixtures may enter the registry. No automatic
 publication/CLI is enabled by this source. Match exact profiles before ranking.
+
+### Independent multi-engine observations
+
+The separate `engine-contributions/` registry uses `engine-observation-v1`.
+Never relabel legacy records or capability probes as new controlled results.
+Only review actual guarded, independently reconstructed native evidence for a
+supported proof lane. Canonical digest-named observation files carry exact
+engine/runtime, artifact bytes, hardware/workload/effective-setting identities,
+explicit comparison categories, statuses and null unavailable metrics. No raw
+responses, prompts, host paths, endpoint credentials or synthetic fixture data.
+Controlled rankings require identical artifact and common verified settings,
+workload, hardware and metric measurement method. Best-achievable and
+observational categories are informational, not combined quality/speed ranks.
+See `docs/enhanced/engine-observations.md` for the proof and extension contract.

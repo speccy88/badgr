@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// Read-only terminal/API projection; native CLI/server routing stays separate.
+import {validateEngineObservation,ENGINE_METRICS,engineMetricComparable} from './engine-observation-contract.js';
+const states={measured:'Measured',partial:'Partial',failed:'Failed',unsupported:'Unsupported',untested:'Untested'};
+const scopes={controlled:'Controlled','best-achievable':'Best-achievable (informational)',observational:'Observational'};
+const number=v=>Number(v.toFixed(2)).toString();
+export function engineObservationTableRows(observations,{metric='generationTokensPerSecond',profile=null}={}){
+ if(!Array.isArray(observations)||observations.length>10000||!ENGINE_METRICS.includes(metric))throw Error('Invalid engine view request');const rows=observations.map(o=>validateEngineObservation(o)).filter(o=>profile===null||o.comparison.fingerprint===profile),present=rows.filter(o=>o.metrics[metric].state==='measured');const matched=!!profile&&present.length>=2&&new Set(present.map(o=>o.engine.engineId+'@'+o.engine.buildDigest)).size>=2&&present.every(o=>engineMetricComparable(present[0],o,metric));
+ return {comparison:matched?'Matched controlled comparison':'Informational only',count:rows.length,metric,rows:rows.map(o=>{const m=o.metrics[metric],q=o.metrics.strictCorrectFraction,value=m.state==='unavailable'?'Unavailable':metric.endsWith('Bytes')?number(m.value/2**30)+' GiB':metric==='strictCorrectFraction'?number(m.value*100)+'%':number(m.value);return {engine:o.engine.project,version:o.engine.version??'Unavailable',backend:o.engine.backend,model:o.artifact.repository,quantization:o.artifact.quantization,format:o.artifact.format,hardware:o.hardware.devices.map(d=>d.name??d.kind.toUpperCase()+' model unavailable').join(', '),workload:o.workload.protocol,scope:scopes[o.comparison.scope],status:states[o.outcome.state],coverage:`${o.outcome.measuredCases}/${o.outcome.requestedCases}`,metric:value,metricMethod:m.method??'Unavailable',quality:q.state==='measured'?number(q.value*100)+'%':'Unavailable',recordedAt:o.recordedAt};})};
+}

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import { openStore } from './store.js';
 import {archivedModelCards} from './dashboard/model-card.js';
-const assets=new Map([['/','index.html'],['/app.js','app.js'],['/automation-ui.js','automation-ui.js'],['/matrix-ui.js','matrix-ui.js'],['/matrix.css','matrix.css'],['/presentation.js','presentation.js'],['/model-card.js','model-card.js'],['/simulator-ui.js','simulator-ui.js'],['/charts.js','charts.js'],['/style.css','style.css']]);
+const assets=new Map([['/','index.html'],['/app.js','app.js'],['/automation-ui.js','automation-ui.js'],['/matrix-ui.js','matrix-ui.js'],['/engine-ui.js','engine-ui.js'],['/matrix.css','matrix.css'],['/presentation.js','presentation.js'],['/model-card.js','model-card.js'],['/simulator-ui.js','simulator-ui.js'],['/charts.js','charts.js'],['/style.css','style.css']]);
 const types={html:'text/html; charset=utf-8',js:'application/javascript; charset=utf-8',css:'text/css; charset=utf-8'};
 const enc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function csvRecords(records){
@@ -32,7 +32,7 @@ export async function createDashboard({dir,port=8765,demo=false,automationApi}={
   const store=await openStore(dir);
   let actualPort=null;
   const token=randomBytes(32).toString('hex');
-  let job={active:false},jobController=null,jobPromise=null,discovering=false;
+  let job={active:false},jobController=null,jobPromise=null,discovering=false,engineInventoryCache=null,engineInventoryPromise=null;
   const sendJson=(reply,status,data)=>reply(status,'application/json',JSON.stringify(data));
   const authorized=req=>{
     const candidate=req.headers['x-badgr-token'];
@@ -110,6 +110,18 @@ export async function createDashboard({dir,port=8765,demo=false,automationApi}={
       if(req.method!=='GET')return reply(405,'text/plain','Read-only dashboard');
       if(assets.has(url.pathname)){
         const f=assets.get(url.pathname);return reply(200,types[f.split('.').pop()],await fs.readFile(new URL('./dashboard/'+f,import.meta.url)));
+      }
+      if(url.pathname==='/api/engine-discovery'){
+        if(demo)return sendJson(reply,200,{schemaVersion:1,status:'demonstration-disabled',candidateCount:0,versionCount:0,candidates:[],notice:'No actual discovery in demonstration mode.'});
+        const {engineDiscoveryStatus}=await import('./engine-discovery-cycle.js');return sendJson(reply,200,await engineDiscoveryStatus({home:dir}));
+      }
+      if(url.pathname==='/api/engines'){
+        if(demo)return sendJson(reply,200,{schemaVersion:1,records:[],scan:null,notice:'Demonstration mode does not inspect the host.'});
+        if(!engineInventoryCache||Date.now()-engineInventoryCache.at>60000){
+          engineInventoryPromise??=Promise.all([import('./engine-platform.js'),import('./engine-catalog-seed.js')]).then(([p,c])=>p.enginePlatformInventory({catalog:c.ENGINE_CATALOG_SEED})).then(value=>{engineInventoryCache={at:Date.now(),value};return value;}).finally(()=>{engineInventoryPromise=null;});
+          return sendJson(reply,200,await engineInventoryPromise);
+        }
+        return sendJson(reply,200,engineInventoryCache.value);
       }
       if(url.pathname==='/api/records'){
         const kind=url.searchParams.get('kind');
