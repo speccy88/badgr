@@ -7,7 +7,7 @@ import {validSourceProof} from './coverage-finalization.js';
 import {hardwareProfile} from './coverage-resume.js';
 import {validateGeneralModelDescriptor,revalidateGeneralModelEvidence} from './general-model-identity.js';
 import {CLOSED_BOOK_FILTER_SHA,CLOSED_BOOK_LAUNCHER_SHA} from './general-isolation.js';
-import {PYTHON_PROTOCOL,PYTHON_PROTOCOL_DIGEST,PYTHON_CONFIG_DIGEST,PYTHON_CASES,buildPythonCodingRequest,pythonCaseHash,pythonCodingRequestDigest,extractPythonSource,matchPythonGroupOutput,summarizePythonCoding} from './python-coding.js';
+import {PYTHON_PROTOCOL,PYTHON_PROTOCOL_DIGEST,PYTHON_CONFIG_DIGEST,PYTHON_CASES,buildPythonCodingRequest,pythonCaseHash,pythonCodingRequestDigest,extractPythonSource,pythonGroupDisposition,summarizePythonCoding} from './python-coding.js';
 const req=(v,msg)=>{if(!v)throw Error(msg)};
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const equal=(a,b)=>stableHash(a)===stableHash(b);
@@ -54,9 +54,9 @@ function reconstructAttempt({store,ref,batch,cohort,life,groupIds,nonces}){
   if(!parsed){req(v.disposition==='invalid-answer'&&v.sourceDigest===null&&v.sandbox===null&&v.execution===null,'Invalid answer must not execute');status='failed';}
   else{
    const x=v.execution;
-   req(equal(v,k.trial.groupReceipts[i])&&['passed','failed'].includes(v.disposition)&&v.sourceDigest===parsed.sourceDigest&&equal(v.sandbox,m.sandbox)&&keys(x,'containerNonce,workspaceNonce,marker,result,cleanup')&&containerId(x.containerNonce)&&workspaceId(x.workspaceNonce)&&/^BADGR_PYTHON_[a-f0-9-]{36}$/.test(x.marker)&&x.containerNonce!==x.workspaceNonce&&[x.containerNonce,x.workspaceNonce,x.marker].every(n=>!nonces.has(n))&&keys(x.result,'ok,exitCode,stdout,stderr')&&typeof x.result.ok==='boolean'&&Number.isInteger(x.result.exitCode)&&x.result.exitCode>=0&&x.result.exitCode<=255&&typeof x.result.stdout==='string'&&Buffer.byteLength(x.result.stdout)<=30000&&typeof x.result.stderr==='string'&&Buffer.byteLength(x.result.stderr)<=30000&&cleanupValid(x.cleanup),'Exact isolated subprocess/positive cleanup receipt missing');
+   req(equal(v,k.trial.groupReceipts[i])&&['passed','failed'].includes(v.disposition)&&v.sourceDigest===parsed.sourceDigest&&equal(v.sandbox,m.sandbox)&&keys(x,'containerNonce,workspaceNonce,marker,result,cleanup')&&containerId(x.containerNonce)&&workspaceId(x.workspaceNonce)&&/^BADGR_PYTHON_[a-f0-9-]{36}$/.test(x.marker)&&x.containerNonce!==x.workspaceNonce&&[x.containerNonce,x.workspaceNonce,x.marker].every(n=>!nonces.has(n))&&cleanupValid(x.cleanup),'Exact isolated subprocess/positive cleanup receipt missing');
    for(const n of [x.containerNonce,x.workspaceNonce,x.marker])nonces.add(n);
-   status=x.result.ok&&x.result.exitCode===0&&matchPythonGroupOutput(x.result.stdout,x.marker,c.groups[i].expected)?'passed':'failed';req(v.disposition===status,'Archived group disposition differs from regrade');
+   status=pythonGroupDisposition(x.result,x.marker,c.groups[i].expected);req(status!=='unmeasured'&&v.disposition===status,'Archived subprocess disposition unavailable or differs from regrade');
   }
   receipts.push({index:i,receiptDigest:gr.digest,passed:status==='passed',disposition:parsed?'executed':'invalid-answer'});return rowGroup(i,status);
  });

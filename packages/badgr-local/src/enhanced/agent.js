@@ -50,6 +50,31 @@ function bounded(cmd,args,{stdin='',timeoutMs=15000,maxOutput=MAX_OUTPUT, signal
     } catch(e){finish(e);}
   });
 }
+// Python coding uses the trusted handler's inner subprocess result, not
+// the outer Podman process status. A signal, malformed envelope, inconsistent
+// success flag or out-of-bound receipt supplies no attributable model outcome.
+const exactObjectKeys=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join(',')===keys;
+export function validPythonCodingSubprocessResult(r){
+  return !!(exactObjectKeys(r,'exitCode,ok,stderr,stdout')&&typeof r.ok==='boolean'&&Number.isInteger(r.exitCode)&&r.exitCode>=0&&r.exitCode<=255&&r.ok===(r.exitCode===0)&&typeof r.stdout==='string'&&Buffer.byteLength(r.stdout)<=30000&&typeof r.stderr==='string'&&Buffer.byteLength(r.stderr)<=30000);
+}
+// The candidate subprocess is captured by the trusted isolated handler. Its
+// outer protocol also returns disposable state; no returned state is restored
+// to the host for direct Python grading. Reject malformed state/envelope.
+export function decodePythonCodingEnvelope(r){
+  if(r?.code!==0||r.signal!==null||typeof r.stdout!=='string'||Buffer.byteLength(r.stdout)>MAX_STATE*2+MAX_OUTPUT)return null;
+  try{
+    const parsed=JSON.parse(r.stdout);
+    if(!exactObjectKeys(parsed,'response,state')||!exactObjectKeys(parsed.response,'ok,result')||!exactObjectKeys(parsed.response.result,'exitCode,stderr,stdout')||!parsed.state||typeof parsed.state!=='object'||Array.isArray(parsed.state))return null;
+    let total=0;const entries=Object.entries(parsed.state);if(entries.length>MAX_FILES)return null;
+    for(const [name,encoded] of entries){
+      safeRel(name);if(typeof encoded!=='string'||encoded.length>Math.ceil(MAX_FILE/3)*4)return null;
+      const bytes=Buffer.from(encoded,'base64');if(bytes.toString('base64')!==encoded||bytes.length>MAX_FILE)return null;
+      total+=bytes.length;if(total>MAX_STATE)return null;
+    }
+    const v={ok:parsed.response.ok,...parsed.response.result};
+    return validPythonCodingSubprocessResult(v)?v:null;
+  }catch{return null;}
+}
 const TOOL_HANDLER=String.raw`
 import json, os, pathlib, csv, sqlite3, subprocess, sys, stat, base64
 root=pathlib.Path("/work")
@@ -252,7 +277,7 @@ export class PodmanSandbox {
   async executePythonCodingGroup({source,code,timeoutMs=12000,signal}={}){
     if(!this.#verifiedImage||typeof source!=='string'||Buffer.byteLength(source)>16384||typeof code!=='string'||Buffer.byteLength(code)>16384||!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>12000)throw new InfrastructureError('Invalid strict Python coding judge input');
     const workspaceNonce=randomUUID(),dir=await this.createWorkspace({'candidate.py':source});let proof,response,workspaceLstatCode;
-    try{proof=await this.#runPythonStrict(['python','-I','-B','-c',TOOL_HANDLER],JSON.stringify({tool:'run_python',args:{code},state:await readState(dir)}),{timeoutMs,signal});const r=proof.result;if(r.code===0){try{const parsed=JSON.parse(r.stdout);const v=parsed.response;if(typeof v?.ok==='boolean'&&Number.isInteger(v?.result?.exitCode)&&typeof v.result.stdout==='string'&&typeof v.result.stderr==='string')response={ok:v.ok,exitCode:v.result.exitCode,stdout:v.result.stdout,stderr:v.result.stderr};}catch{}}}
+    try{proof=await this.#runPythonStrict(['python','-I','-B','-c',TOOL_HANDLER],JSON.stringify({tool:'run_python',args:{code},state:await readState(dir)}),{timeoutMs,signal});response=decodePythonCodingEnvelope(proof.result);}
     finally{workspaceLstatCode=await this.#cleanupPythonWorkspace(dir);}
     return {containerNonce:proof.containerNonce,workspaceNonce,result:response??null,cleanup:{...proof.cleanup,workspaceLstatCode}};
   }

@@ -2,7 +2,7 @@
 // Control-plane only: no real Podman, model, downloaded code or host Python.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {PodmanSandbox} from '../../src/enhanced/agent.js';
+import {PodmanSandbox,validPythonCodingSubprocessResult,decodePythonCodingEnvelope} from '../../src/enhanced/agent.js';
 import {PYTHON_CASES,PYTHON_PROTOCOL,PYTHON_PROTOCOL_DIGEST,PYTHON_CONFIG_DIGEST,buildPythonCodingRequest,assertPythonCodingRequest,extractPythonSource,matchPythonGroupOutput,pythonCaseHash,pythonCodingRequestDigest,gradePythonCodingTrial,summarizePythonCoding} from '../../src/enhanced/python-coding.js';
 const hex='a'.repeat(64),p={protocol:PYTHON_PROTOCOL,protocolDigest:PYTHON_PROTOCOL_DIGEST,effectiveConfigDigest:PYTHON_CONFIG_DIGEST,artifactSha256:hex,runtimeIdentityDigest:hex,sourceClosureDigest:hex,executionIsolationDigest:hex,hardwareIdentityDigest:hex,runtimeKind:'synthetic',modelAlias:'fixture',sandboxImageId:'sha256:'+hex,directTextVerified:true,toolsDisabledVerified:true,externalNetworkDeniedVerified:true,independentTurnsVerified:true,watchdogArmed:true};
 const caseId=PYTHON_CASES[0].id,text='def solve(rows):\n    return {}',response={actualInference:true,isolationVerified:true,responseModel:p.modelAlias,toolCalls:0,externalRequests:0,elapsedMs:1,text,finishReason:'stop',returnedToolCalls:0};
@@ -36,3 +36,25 @@ test('all 36 hidden expected outcomes independently cross-checked with JS refere
 test('full raw text syntax failure is a measured code failure only from actual typed subprocess evidence',async t=>{const m=sandboxMocks(t,()=>({ok:false,result:{exitCode:1,stdout:'',stderr:'SyntaxError'}}));const r=await gradePythonCodingTrial({caseId,response,provenance:p});assert.equal(r.status,'measured');assert.equal(r.groups.every(g=>g.status==='failed'),true);assert.deepEqual(m.clean,m.work);});
 
 test('strict Python verification receives active guard cancellation and cannot begin another hidden group after abort',async t=>{const a=new AbortController();let calls=0;t.mock.method(PodmanSandbox.prototype,'verifyPythonCoding',async({signal})=>{assert.equal(signal,a.signal);a.abort();return {verified:true,imageId:p.sandboxImageId,adapter:'rootless-podman',memoryMiB:256,cpus:1,maxPids:64,verification:{containerNonce:nonce(100),cleanup:cleanupProof}};});t.mock.method(PodmanSandbox.prototype,'executePythonCodingGroup',()=>{calls++;throw Error('must not enter')});await assert.rejects(gradePythonCodingTrial({caseId,response,provenance:p,signal:a.signal}),/abort/i);assert.equal(calls,0);});
+
+test('closed actual Python judge envelope distinguishes candidate exit from outer infrastructure and malformed state',()=>{
+ const inner={ok:false,result:{exitCode:1,stdout:'',stderr:'SyntaxError'}};
+ const good={code:0,signal:null,stdout:JSON.stringify({response:inner,state:{'candidate.py':'YQ=='}}),stderr:''};
+ assert.deepEqual(decodePythonCodingEnvelope(good),{ok:false,exitCode:1,stdout:'',stderr:'SyntaxError'});
+ const pass={ok:true,exitCode:0,stdout:'result',stderr:''};assert.ok(validPythonCodingSubprocessResult(pass));
+ for(const r of [{...pass,ok:false},{...pass,exitCode:1},{...pass,exitCode:-9,ok:false},{...pass,exitCode:256,ok:false},{...pass,stdout:'é'.repeat(15001)},{...pass,extra:true},null])assert.equal(validPythonCodingSubprocessResult(r),false);
+ for(const r of [{...good,code:125},{...good,code:126},{...good,code:127},{...good,signal:'SIGKILL'},{...good,stdout:'not JSON'},...[
+  {response:inner,state:null},{response:inner,state:{'../escape':'YQ=='}},{response:inner,state:{'candidate.py':'not-canonical-base64'}},{response:inner,state:{},extra:true},
+  {response:{ok:false,error:'handler unavailable'},state:{}},{response:{ok:true,result:{exitCode:1,stdout:'',stderr:''}},state:{}},
+  {response:{ok:false,result:{exitCode:-9,stdout:'',stderr:''}},state:{}}
+ ].map(value=>({...good,stdout:JSON.stringify(value)}))])assert.equal(decodePythonCodingEnvelope(r),null);
+});
+test('live grading quarantines inconsistent, signalled and oversized candidate receipts; no zero',async t=>{
+ sandboxMocks(t,(i)=>i===0?{ok:true,result:{exitCode:1,stdout:'',stderr:''}}:i===1?{ok:false,result:{exitCode:-9,stdout:'',stderr:''}}:{ok:false,result:{exitCode:1,stdout:'é'.repeat(15001),stderr:''}});
+ const r=await gradePythonCodingTrial({caseId,response,provenance:p});assert.equal(r.status,'partial-unmeasured');assert.deepEqual(r.groups.map(x=>x.status),['unmeasured','unmeasured','unmeasured']);assert.ok(r.groupReceipts.every(x=>x.execution.result===null));
+ const score=summarizePythonCoding({trials:[r],provenance:p,guardPassed:true});assert.equal(score.groups.measured,0);assert.equal(score.groups.fraction,null);assert.equal(score.strict.fraction,null);
+});
+test('actual bounded inner exit and malformed answer retain measured negative outcomes',async t=>{
+ sandboxMocks(t,(i,marker)=>i===0?{ok:false,result:{exitCode:1,stdout:'',stderr:'SyntaxError'}}:i===1?{ok:true,result:{exitCode:0,stdout:marker+':"wrong"\n',stderr:''}}:{ok:true,result:{exitCode:0,stdout:marker+':{}\n',stderr:''}});
+ const r=await gradePythonCodingTrial({caseId,response,provenance:p});assert.equal(r.status,'measured');assert.deepEqual(r.groups.map(x=>x.status),['failed','failed','passed']);
+});

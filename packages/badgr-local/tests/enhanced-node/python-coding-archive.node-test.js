@@ -60,3 +60,17 @@ test('actual grader and native receipt builder produce exact archived case shape
  t.mock.method(PodmanSandbox.prototype,'executePythonCodingGroup',async({code})=>{const marker=/MARKER="(BADGR_PYTHON_[a-f0-9-]+)"/.exec(code)[1],i=index++;return {containerNonce:nonce(2+i),workspaceNonce:nonce(10+i),result:{ok:true,exitCode:0,stdout:marker+':'+JSON.stringify(PYTHON_CASES[0].groups[i].expected)+'\n',stderr:''},cleanup};});
  const a=f.map.get('a-0').payload;const trial=await gradePythonCodingTrial({caseId:PYTHON_CASES[0].id,response:r,provenance:p});a.caseRecord.trial=trial;const projected=pythonArchiveCasePayloads({cohort:f.cohort,caseRecord:a.caseRecord});for(const [i,g] of a.groups.entries())f.map.get(g.id).payload.receipt=projected.groupPayloads[i].receipt;f.refresh();f.seal();const o=pythonPublicObservation(f);assert.equal(o.strict.correct,11);assert.equal(o.groups.passed,33);assert.equal(validatePythonObservation(o),true);});
 test('unbranded writer cannot create records and deterministic orphan reservation permanently prevents replay',async()=>{let writes=0;const store={add:()=>++writes,get:()=>null,list:()=>[],ingest:()=>++writes};await assert.rejects(createPythonCodingWriter({store,scope:{automationIdentity:'a',scheduleRunId:'r'},backend:{pythonCodingReference:true}}),/Exact exclusive/);assert.equal(writes,0);const f=fixture({count:11});f.seal();const c=PYTHON_CASES[11],id=pythonReservationId(f.cohort.identity,c.id);f.map.set(id,{schema:1,id,at,kind:'plan',payload:{kind:'python-coding-reservation',cohortId:f.cohort.identity}});assert.throws(()=>recoverPythonCohort(f),/Unfinalized Python reservation/);});
+
+test('replay refuses inconsistent or signalled subprocess receipts even when all archive links and stored failed disposition agree',()=>{
+ for(const result of [
+  {ok:true,exitCode:1,stdout:'',stderr:''},{ok:false,exitCode:0,stdout:'',stderr:''},
+  {ok:false,exitCode:-9,stdout:'',stderr:''},{ok:false,exitCode:256,stdout:'',stderr:''},
+  {ok:false,exitCode:1,stdout:'é'.repeat(15001),stderr:''}
+ ]){
+  const f=fixture(),g=f.map.get('g-0-1').payload.receipt;assert.equal(g.disposition,'failed');
+  g.execution.result=result;f.map.get('a-0').payload.caseRecord.trial.groupReceipts[1]=g;f.refresh();
+  assert.throws(f.finalize,/subprocess disposition unavailable/);
+ }
+ // Genuine historical typed failure remains valid, same result.
+ const f=fixture();f.seal();const o=pythonPublicObservation(f);assert.equal(o.strict.correct,10);assert.equal(o.groups.passed,32);
+});

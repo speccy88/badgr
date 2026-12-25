@@ -1,4 +1,4 @@
-# Tool-free Python coding capability (source prototype)
+# Tool-free Python coding capability (guarded implementation; activation restricted)
 
 Existing Agentic Python grades the ability to inspect and modify a disposable
 workspace with native tools, preserve files, satisfy hidden test groups, and
@@ -46,8 +46,15 @@ nonfinite values, extra lines/objects, malformed JSON and wrong array order.
 Object key order is immaterial. The marker is not a malicious-code
 security attestation; actual sandbox isolation remains mandatory. Each group is
 bounded to 12 s, case judging to 45 s after the existing bounded verification;
-cancellation/cleanup failure is not scored. A typed failed candidate subprocess
-is measured failure; missing outer sandbox evidence is unmeasured.
+cancellation/cleanup failure is not scored. A typed failed candidate subprocess with bounded nonnegative exit code
+(0–255), coherent success flag (true iff exit 0), and bounded stdout/stderr
+is measured; wrong output, syntax failure and actual nonzero normal exit
+remain negative outcomes. A signalled/unknown exit, contradictory status,
+malformed outer handler response or missing/unsafe state is unmeasured
+infrastructure, not a model zero. The same closed disposition validator is
+used during live grading and independent archive replay. Positive container
+and workspace cleanup is still mandatory. Valid historical typed receipts,
+fixture/protocol identity and denominators do not change.
 
 A case passes strictly iff all three independently measured groups pass. Report
 `strict.correct/attempted/measured/total=12` and `groups.passed/measured/total=36`.
@@ -57,33 +64,22 @@ measured counts. Even a complete source-only scorecard has
 cannot authenticate caller-supplied native isolation or a physical lifecycle.
 No old result is relabelled or merged with this denominator.
 
-## Remaining integration (not implemented)
+## Implemented scope and remaining physical validation
 
-* Add a dedicated owned guarded adapter request method derived from the exact
-  Python protocol, rather than reuse `generateGeneral` (its strict request
-  validator only admits General cases). Reuse existing closed-book direct-text
-  isolation and actual no-tools/no-network/runtime artifact proofs; no borrowed
-  runtime, no generic chat fallback.
-* Capture actual model response evidence including reported alias, finish reason,
-  no actual or returned tool calls, strict watchdog, elapsed time and request
-  digest. Run the judge only inside that current guarded lifecycle and pinned
-  sandbox; archive exact raw trial provenance and cleanup (with source digest,
-  no generated answer in public output), finalize only after complete guard and
-  exact archived ownership/runtime/source/hardware/roster proofs. Distinguish
-  absent, incomplete, measured zero and measured positive states.
-* Add an independent archive-backed cohort and public contribution schema, with
-  fixture ID/protocol/config/sandbox identity, 12-case/36-group denominators and
-  strict measured/finalization evidence. Do not combine or replace existing
-  Agentic/General scores. Separate UI column ‘Python generation (no tools)’;
-  Agentic Python remains ‘Python workspace/tool workflow’. No public ranking
-  until the independent physical finalizer is implemented and verified.
-* Add actual guarded tests on supported hardware only after review. The current
-  tests control the existing sandbox interface with synthetic responses; they
-  do not run a model, Podman container or any source on host Python. Independent
-  JavaScript reference implementations cross-check all 36 expected outcomes;
-  these are fixture checks, not measured Python or model results.
+The direct Python lane has a dedicated native request, owned runtime proof,
+strict sandbox, bounded scheduled workflow, archive writer and independently
+replayed public schema. Those implementations are described below. The
+ordinary autonomous discovery path does not activate it, and this source
+correction neither changes admission nor launches a model. The separate
+public Python registry only ranks complete verified 12-case/36-group
+observations; no Agentic or General score is relabelled or merged.
+An incomplete/unavailable direct Python result is not a measured zero.
+The supported actual native closure is the exact Linux x64 CUDA path with
+verified closed-book execution and pinned rootless Podman. Independent
+fixture tests exercise adapters and archive regrading; they do not claim
+physical model results, native Mac support, or standalone host Python use.
 
-## Typed native request prototype (no scheduler wiring)
+## Typed native request and guarded closure
 
 The internal Python-only managed reference uses the same exact official b13688
 Linux x64 CUDA capability and verified closed-book seccomp launcher as General,
@@ -108,8 +104,8 @@ pre/post guard checkpoints. `collectPythonCodingCohort` verifies current clean
 source closure, actual loaded official mapped engine, hardware, pinned artifact
 and system rootless Podman. `runPythonCodingCase` accepts only its in-process
 bound cohort, denies concurrent/duplicate attempts, and rechecks guard and file
-before and after native generation and judge. No scheduler, CLI, background
-job, public contribution or automatic benchmark path invokes these functions.
+before and after native generation and judge. The internal guarded scheduled wrapper invokes these functions; no ordinary
+automatic benchmark path, CLI bypass or borrowed runtime can activate them.
 
 New Python judge-only system Podman methods require canonical root-owned
 `/usr/bin/podman`, exact installed pinned image, verified rootless/cgroup limits,
@@ -118,10 +114,10 @@ container nonce (force-remove exit 0 and subsequent container-exists exit 1),
 workspace nonce and absence (lstat ENOENT). Missing cleanup causes failure;
 legacy Agentic sandbox behavior is unchanged. Raw marker/stdout/exit and exact
 input/source/response digests remain private for independent archive regrading.
-A future finalizer must validate the closed cohort, exact receipt/roster/groups,
+The independent finalizer validates the closed cohort, exact receipt/roster/groups,
 source/artifact/runtime/guard/cleanup and actual independent scheduled lifecycle;
-only then may it emit a sanitized separate Python score contribution. This
-prototype does not claim actual physical verification.
+only then may it emit a sanitized separate Python score contribution. Source
+validation alone does not claim actual physical verification.
 
 ## Internal scheduled lifecycle integration (source only)
 
