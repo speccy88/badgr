@@ -10,7 +10,7 @@ import dgram from 'node:dgram';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
-import {evaluateDarwinClosedBookFixture,verifyOnlyAppSandboxEntitlement,requireSignedEntitlementXml} from '../../src/enhanced/darwin-closedbook-review.js';
+import {evaluateDarwinClosedBookFixture,verifyOnlyAppSandboxEntitlement,requireSignedEntitlementXml,classifySyntheticChildFailure} from '../../src/enhanced/darwin-closedbook-review.js';
 const identity={device:'100',inode:'123',size:22},entitlements={'com.apple.security.app-sandbox':true};
 const keys=['path','tcp4','tcp6','udp4','udp6','listen4','listen6'];
 const row=state=>({...Object.fromEntries(keys.map(k=>[k,{state,errno:state==='allowed'?0:1}])),taskEntitlements:{appSandbox:state==='allowed'?'absent':'true',networkClient:'absent',networkServer:'absent'},fd:{readOnly:true,pread:true,fileStream:true,mmapSharedRead:true,mmapPrivateRead:true,...identity}});
@@ -29,13 +29,27 @@ test('explicit raw codesign XML format gate rejects human-readable DER and malfo
  for(const bad of ['','[Dict]\n [Key] com.apple.security.app-sandbox\n [Value] [Bool] true',xml.slice(0,-10),'noise '+xml,xml+'garbage',xml.replace('</plist>','\0</plist>'),xml+' '.repeat(65536)])assert.throws(()=>requireSignedEntitlementXml(bad),/raw XML unavailable/);
  assert.throws(()=>verifyOnlyAppSandboxEntitlement({'com.apple.security.app-sandbox':true,'com.apple.security.network.client':false}));
 });
+test('native child failure diagnostics preserve phase, exit and bounded categorical evidence only',()=>{
+ const d=classifySyntheticChildFailure({phase:'sandboxed',reason:'exit-failure',exitCode:1,signal:'SIGABRT',stderrPresent:true,stdoutBytes:1,stderrBytes:65537,elapsedMs:42,stderr:'PRIVATE',argv:['PRIVATE'],pid:123});
+ assert.equal(d.phase,'sandboxed');assert.equal(d.reason,'exit-failure');assert.equal(d.exitCode,1);assert.equal(d.signal,'SIGABRT');assert.equal(d.stderrBytes,65536);assert.equal(d.approvedNative,false);assert.doesNotMatch(JSON.stringify(d),/PRIVATE|argv|pid/);
+ assert.equal(classifySyntheticChildFailure({phase:'control',reason:'timeout',signal:'unverified raw output'}).signal,'other');
+ assert.throws(()=>classifySyntheticChildFailure({phase:'PRIVATE',reason:'exit-failure'}));assert.throws(()=>classifySyntheticChildFailure({phase:'control',reason:'PRIVATE'}));
+});
 const hosted=process.platform==='darwin'&&process.arch==='arm64'&&process.env.GITHUB_ACTIONS==='true'&&process.env.CI==='true';
 const run=promisify(execFile),fixedEnv={PATH:'/usr/bin:/bin',LC_ALL:'C',HOME:process.env.HOME};
 const source=fileURLToPath(new URL('./fixtures/darwin-closedbook/probe.c',import.meta.url)),plist=fileURLToPath(new URL('./fixtures/darwin-closedbook/entitlements.plist',import.meta.url));
 const payload=Buffer.from('BADGR_SYNTHETIC_FD_V1\n');
 function tcp(host){const peer=net.createServer(socket=>{peer.count++;socket.destroy();});peer.count=0;return new Promise((resolve,reject)=>{peer.once('error',reject);peer.listen({host,port:0,ipv6Only:host==='::1'},()=>resolve(peer));});}
 function udp(type,host){const peer=dgram.createSocket(type);peer.count=0;peer.on('message',b=>{if(b.toString('utf8')==='BADGR_LOCAL_ONLY_V1')peer.count++;else peer.count+=1000;});return new Promise((resolve,reject)=>{peer.once('error',reject);peer.bind(0,host,()=>resolve(peer));});}
-function invoke(binary,ports,file,fd){return new Promise((resolve,reject)=>{const c=spawn(binary,[...ports.map(String),file],{env:fixedEnv,stdio:['ignore','pipe','pipe',fd],windowsHide:true});let out='',err='',expired=false;const timer=setTimeout(()=>{expired=true;c.kill('SIGKILL');},10000);c.stdout.on('data',b=>{out+=b;if(out.length>4096){expired=true;c.kill('SIGKILL');}});c.stderr.on('data',b=>{err+=b;if(err.length>4096){expired=true;c.kill('SIGKILL');}});c.once('error',e=>{clearTimeout(timer);reject(e);});c.once('close',(code,signal)=>{clearTimeout(timer);if(expired||code!==0||signal||err.trim())reject(Error('Synthetic native child failed or timed out'));else try{resolve(JSON.parse(out));}catch{reject(Error('Synthetic native child response invalid'));}});});}
+function invoke(phase,binary,ports,file,fd){return new Promise((resolve,reject)=>{
+ const started=performance.now();let child,stdout='',stderr='',stdoutBytes=0,stderrBytes=0,forcedFailure=null,settled=false,timer;
+ const fail=(reason,exitCode=null,signal=null)=>{if(settled)return;settled=true;clearTimeout(timer);const d=classifySyntheticChildFailure({phase,reason,exitCode,signal,stderrPresent:stderr.trim()!=='',stdoutBytes,stderrBytes,elapsedMs:Math.ceil(performance.now()-started)});console.log(JSON.stringify(d));reject(Error('Synthetic native child failed: '+phase+' / '+reason));};
+ try{child=spawn(binary,[...ports.map(String),file],{env:fixedEnv,stdio:['ignore','pipe','pipe',fd],windowsHide:true});}catch{fail('spawn-failure');return;}
+ const stop=reason=>{if(!forcedFailure){forcedFailure=reason;child.kill('SIGKILL');}};
+ timer=setTimeout(()=>stop('timeout'),10000);
+ for(const [stream,isErr] of [[child.stdout,false],[child.stderr,true]])stream.on('data',b=>{if(isErr){stderrBytes+=b.length;if(stderrBytes<=4096)stderr+=b;else stop('output-cap');}else{stdoutBytes+=b.length;if(stdoutBytes<=4096)stdout+=b;else stop('output-cap');}});
+ child.once('error',()=>fail('spawn-failure'));child.once('close',(code,signal)=>{if(settled)return;if(forcedFailure||code!==0||signal||stderr.trim()){fail(forcedFailure??(code!==0||signal?'exit-failure':'stderr-present'),code,signal);return;}let parsed;try{parsed=JSON.parse(stdout);}catch{fail('malformed-response',code,signal);return;}clearTimeout(timer);settled=true;resolve(parsed);});
+});}
 const tick=()=>new Promise(r=>setTimeout(r,250));
 test('actual hosted Darwin arm64 App Sandbox only fixture: positive control, kernel-denied local socket, inherited read-only synthetic FD', {skip:!hosted,timeout:90000},async()=>{
  const dir=await fs.mkdtemp(path.join(os.homedir(),'.badgr-closedbook-fixture-')),control=path.join(dir,'control'),sandboxed=path.join(dir,'sandboxed'),file=path.join(dir,'outside-synthetic.txt'),entFile=path.join(dir,'signed-entitlements.plist');let fd,peers=[];
@@ -48,8 +62,8 @@ test('actual hosted Darwin arm64 App Sandbox only fixture: positive control, ker
   const parsed=JSON.parse((await run('/usr/bin/plutil',['-convert','json','-o','-',entFile],{env:fixedEnv,timeout:5000,maxBuffer:65536})).stdout);verifyOnlyAppSandboxEntitlement(parsed);
   peers.push(await tcp('127.0.0.1'));peers.push(await tcp('::1'));peers.push(await udp('udp4','127.0.0.1'));peers.push(await udp('udp6','::1'));
   const ports=peers.map(p=>p.address().port);
-  const c=await invoke(control,ports,file,fd.fd);await tick();const first=peers.map(p=>p.count);
-  const a=await invoke(sandboxed,ports,file,fd.fd);await tick();const second=peers.map((p,i)=>p.count-first[i]);
+  const c=await invoke('control',control,ports,file,fd.fd);await tick();const first=peers.map(p=>p.count);
+  const a=await invoke('sandboxed',sandboxed,ports,file,fd.fd);await tick();const second=peers.map((p,i)=>p.count-first[i]);
   const got={controlTcp4:first[0],controlTcp6:first[1],controlUdp4:first[2],controlUdp6:first[3],sandboxTcp4:second[0],sandboxTcp6:second[1],sandboxUdp4:second[2],sandboxUdp6:second[3]};
   // Diagnostic before the gate: no raw output, paths, ports or process/inode
   // identities even if the actual kernel refuses one of the hypotheses.

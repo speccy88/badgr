@@ -14,6 +14,13 @@ export function requireSignedEntitlementXml(value){
 export function verifyOnlyAppSandboxEntitlement(value){
  req(exact(value,['com.apple.security.app-sandbox'])&&value['com.apple.security.app-sandbox']===true,'Exact sole App Sandbox entitlement required; network or extra privileges forbidden');return true;
 }
+// Categorical diagnostics only. Never include child output, argv, path,
+// PID, port or host details. A failed child never becomes an observation.
+export function classifySyntheticChildFailure({phase,reason,exitCode=null,signal=null,stderrPresent=false,stdoutBytes=0,stderrBytes=0,elapsedMs=0}={}){
+ req(['control','sandboxed'].includes(phase)&&['spawn-failure','timeout','output-cap','exit-failure','stderr-present','malformed-response'].includes(reason),'Invalid synthetic phase or failure category');
+ const bounded=n=>Number.isSafeInteger(n)&&n>=0?Math.min(n,65536):null;
+ return {nativeFixture:'darwin-app-sandbox-child-failure',phase,reason,exitCode:Number.isInteger(exitCode)&&exitCode>=0&&exitCode<=255?exitCode:null,signal:['SIGABRT','SIGKILL','SIGTERM','SIGSEGV','SIGBUS','SIGILL','SIGSYS','SIGINT','SIGTRAP','SIGPIPE','SIGHUP'].includes(signal)?signal:signal===null?null:'other',stderrPresent:stderrPresent===true,stdoutBytes:bounded(stdoutBytes),stderrBytes:bounded(stderrBytes),elapsedMs:bounded(elapsedMs),approvedNative:false,modelExecuted:false};
+}
 function validProbe(x,identity,state){
  req(exact(x,[...modes,'fd','taskEntitlements'])&&exact(x.fd,['readOnly','pread','fileStream','mmapSharedRead','mmapPrivateRead','device','inode','size'])&&x.fd.readOnly===true&&x.fd.pread===true&&x.fd.fileStream===true&&x.fd.mmapSharedRead===true&&x.fd.mmapPrivateRead===true&&positive(x.fd.device)&&positive(x.fd.inode)&&x.fd.device===identity.device&&x.fd.inode===identity.inode&&Number.isSafeInteger(x.fd.size)&&x.fd.size===identity.size,'Exact inherited read-only synthetic file proof unavailable');
  req(exact(x.taskEntitlements,['appSandbox','networkClient','networkServer'])&&x.taskEntitlements.appSandbox===(state==='allowed'?'absent':'true')&&x.taskEntitlements.networkClient==='absent'&&x.taskEntitlements.networkServer==='absent','Actual task entitlement values unknown or unexpected');
