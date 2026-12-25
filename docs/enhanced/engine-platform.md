@@ -45,3 +45,49 @@ The typed managed bridge prepares one explicit local GGUF identity (full file SH
 MLX-LM has a separate explicit manual native worker, with true Apple Silicon requirement, external volume and exact artifact/runtime closure checks, independent physical-footprint/swap/pageout/resource guard. It is not a llama.cpp Metal alias or an HTTP inference proxy. The adapter is source-tested; a verified physical native benchmark and finalized archive handler are still required. See [MLX native adapter](mlx-owned-native.md).
 
 The initial planner is a bounded **preview**, not a scheduler that trusts caller evidence or selects a winner by default. Controlled comparisons and best-achievable profiles, cold/warm and exact work identity remain separate. See [research preview](multi-engine-research-preview.md) and [declared project catalog](ENGINE-CATALOG.md). No new engine installs, weights, services, hardware tests or OS jobs are launched by this milestone.
+
+### Review exact engine build/version regressions
+
+```sh
+badgr enhance engine-archive --baseline-build BASELINE_SHA256 --candidate-build CANDIDATE_SHA256
+```
+
+Select two distinct archived build digests (not a name, release tag, or
+download URL). The existing private archive command now supports an
+optional typed version-review pair. It uses the ordinary existing
+SQLite archive open and existing immutable finalization/status replay
+validators; it does not create a missing archive, append observations,
+switch engines, alter settings, download, install, launch or publish.
+The report is replay-validated store input, **not** a separately attested
+filesystem snapshot. No imported summaries, public legacy rows or
+capability advertisements become measured evidence.
+
+For each eligible profile, the build/version is the only intended
+comparison variable: same engine project/adapter/backend/format, immutable
+artifact and tokenizer, exact detected hardware, benchmark source closure,
+workload and predeclared request roster, template, seed, requested and
+verified effective settings, cache/optimization semantics, and guard
+policy. The complete executable/library fingerprints and reported versions
+must be distinct, internally consistent archived identities; this does
+not establish which compiler flags or implementation changes caused a
+difference. Other configurations remain separate re-evaluation profiles.
+Identical version labels with different builds do not establish a version
+upgrade. At least three separate complete guarded lifecycles/sample proofs
+per side are required; duplicates, partial/failed/unmeasured matching
+requests and unknown metric methods stay unranked. The reader uses 64-row
+pages and a combined 512-record sentinel, 20,000 linked reads and 128 MiB
+replay budget.
+
+Generation throughput, exact native TTFT, guarded host memory and (CUDA)
+guarded device memory are compared only with complete shared measurement
+methods. A 5% conservative interval rule considers **all** matched runs:
+a candidate must have separated generation-rate gain and no other axis
+outside the tolerance; a separated adverse interval is a reason to retain
+the baseline for performance; overlaps, missing values or incomplete
+runs require more testing. Nothing is normalized to zero or cherry-picked.
+These are descriptive intervals, not statistical significance or causal
+claims. Current independently verified engine archive v1 measures Linux
+owned llama.cpp inference only; Agentic and General ratings remain
+unmeasured by it. Even a favorable performance candidate has no production
+promotion, rollback, execution or publication authority. Independent
+quality and controlled runtime validation are still required.

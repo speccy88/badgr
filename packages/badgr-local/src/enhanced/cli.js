@@ -1,5 +1,6 @@
 import {parseArgs} from 'node:util';
 import fs from 'node:fs';
+import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {openStore,defaultEnhancedHome,envelope,acquireLock,recoverLock} from './store.js';
 import {createDashboard,csvRecords,htmlReport,markdownReport,svgReport} from './dashboard.js';
@@ -32,6 +33,8 @@ const HELP=`Usage: badgr enhance <command> [options]
                                Optional due metadata-only one-cycle catalog refresh
   engine-discovery-status        Cached discovery metadata; no network
   engine-archive                 Read private finalized engine observations/status (no raw traces)
+  engine-archive --baseline-build SHA --candidate-build SHA
+                               Review exact matched engine version evidence (no activation)
   engine-probe --engine ID --binary ABSOLUTE --sha256 HASH [--archive]
                                Explicit selected pinned executable capability probe
   engine-probe --engine ID --endpoint LOOPBACK [--archive]
@@ -103,7 +106,7 @@ Automation preferences (automation-config):
 
 Use Node.js 22.13+ for enhanced SQLite. Original 'badgr benchmark' stays unchanged.`;
 const automationOptions={'enabled':'enabled','interval-hours':'intervalHours','mode':'mode','retention':'retention','owned-cache-policy':'ownedCachePolicy','fit-policy':'fitPolicy','runtime':'runtime','binary':'binary','model-root':'modelRoots','min-model-gib':'minModelGiB','max-model-gib':'maxModelGiB','max-memory-gib':'maxMemoryGiB','cuda-load-margin-mib':'cudaLoadMarginMiB','ssd-mode':'ssdMode','max-ssd-gib':'maxSsdGiB','ssd-cache-path':'ssdCachePath','max-download-gib':'maxDownloadGiB','max-candidates':'maxCandidates','max-run-minutes':'maxRunMinutes','query':'query','context-tokens':'contextTokens','max-context-tokens':'maxContextTokens','sandbox-image':'sandboxImage','allow-downloads':'allowDownloads','local-only':'localOnly','allow-missing-temperature':'allowMissingTemperature','discovery-repos':'discoveryRepos','discovery-pages':'discoveryPages','benchmark-mode':'benchmarkMode','research-mode':'researchMode','research-knobs':'researchKnobs','max-research-configs':'maxResearchConfigs','promotion-mode':'promotionMode','promotion-protocol':'promotionProtocol','practical-followup':'practicalFollowup','practical-followup-cases':'practicalFollowupCases','promotion-cases':'promotionCases','promotion-min-strict':'promotionMinStrict','promotion-min-correct-per-minute':'promotionMinCorrectPerMinute','max-job-minutes':'maxJobMinutes','ai-research':'aiResearch','ai-model':'aiModel','ai-daily-call-limit':'aiDailyCallLimit','ai-judge':'aiJudge','ai-judge-model':'aiJudgeModel','ai-judge-cases':'aiJudgeCases','policy-mode':'policyMode','policy-model':'policyModel','policy-daily-call-limit':'policyDailyCallLimit','max-pending-downloads':'maxPendingDownloads','stabilization-seconds':'stabilizationSeconds','stabilization-wait-seconds':'stabilizationWaitSeconds','delete-terminal-failures':'deleteTerminalFailures','staged-study':'stagedStudy','staged-study-hours':'stagedStudyHours','staged-study-minutes':'stagedStudyMinutes','domain-study':'domainStudy','domain-study-policy':'domainStudyPolicy','domain-cases':'domainCases','domain-minutes':'domainMinutes','domain-tier':'domainTier','domain-resume':'domainResume','domain-backfill':'domainBackfill','domain-backfill-reacquire':'domainBackfillReacquire','professional-cases':'professionalCases'};
-const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(Object.keys(automationOptions).filter(k=>k!=='model-root').map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true},'inventory-only':{type:'boolean'},'site-packages':{type:'string',multiple:true},engine:{type:'string'},sha256:{type:'string'},endpoint:{type:'string'},refresh:{type:'boolean'},archive:{type:'boolean'},'interval-minutes':{type:'string'},backend:{type:'string'},'cutoff-at':{type:'string'},authorize:{type:'boolean'},execute:{type:'boolean'}};
+const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(Object.keys(automationOptions).filter(k=>k!=='model-root').map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true},'inventory-only':{type:'boolean'},'site-packages':{type:'string',multiple:true},engine:{type:'string'},sha256:{type:'string'},endpoint:{type:'string'},refresh:{type:'boolean'},archive:{type:'boolean'},'interval-minutes':{type:'string'},backend:{type:'string'},'cutoff-at':{type:'string'},authorize:{type:'boolean'},execute:{type:'boolean'},'baseline-build':{type:'string'},'candidate-build':{type:'string'}};
 function configFile(f,maxBytes=4*1024*1024){
  if(!f)return {};
  const stat=fs.statSync(f);if(!stat.isFile()||stat.size>maxBytes)throw new Error('JSON file exceeds size limit');
@@ -150,6 +153,15 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
    if(command==='engine-research-revoke'){print(await m.revokeOwnedEngineResearch({home:dir,confirm:o.authorize===true}));return 0;}
    if(o.execute!==true||o['dry-run']===true)throw Error('Exact --execute required; no default live engine research');
    const r=await m.runOwnedEngineResearch({home:dir,signal:abort.signal});print(r);return r.status==='settled'&&r.settlementState==='guarded-inference-observed'?0:2;
+  }
+  if(command==='engine-archive'&&(o['baseline-build']!==undefined||o['candidate-build']!==undefined)){
+   if(!Object.keys(o).every(k=>['home','baseline-build','candidate-build'].includes(k)))throw Error('Unexpected engine version review option');
+   const {reviewEngineVersion,validateEngineVersionPair}=await import('./engine-version-review.js');
+   const baselineBuild=o['baseline-build'],candidateBuild=o['candidate-build'];validateEngineVersionPair(baselineBuild,candidateBuild);
+   // Existing private archive entry point, not a new independently attested
+   // read-only snapshot. No new records or execution authority are created.
+   if(!fs.existsSync(dir)||!fs.existsSync(path.join(dir,'records.sqlite')))throw Error('Existing private engine archive required; nothing opened');
+   store=await openStore(dir);const result=reviewEngineVersion({store,baselineBuild,candidateBuild});say(JSON.stringify(result,null,2));return ['archive-evidence-unverified','archive-bound-exceeded'].includes(result.status)?2:0;
   }
   const c=configFile(o.config),print=x=>say(JSON.stringify(x,null,2));
   if(lockedCommands.has(command)||(['scheduled-run','download-model'].includes(command)&&!o['dry-run']))release=acquireLock(dir);
