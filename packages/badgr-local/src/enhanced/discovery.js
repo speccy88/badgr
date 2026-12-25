@@ -1,6 +1,7 @@
 import {nominalQuantizationBits} from './quality-hints.js';
 import {enrichRotatingHeaders,pinnedHeaderDescriptor} from './header-rotation.js';
 import {deriveModelArchitectureEvidence} from './architecture-evidence.js';
+import {ggufRepositoryMetadataScope} from './artifact-metadata-scope.js';
 import {createHash} from 'node:crypto';
 /** Metadata-only discovery. No model weights are downloaded or executable code imported.
  * HF Hub API and local cache support; custom providers supply normalized rows.
@@ -185,24 +186,47 @@ export async function discoverHfRepo(repo,opts={}){
  const variants=groupWeightFiles(files,{repo,config:config??info.config,tags:info.tags,treeComplete});
  const enriched=[];let headerProbes=0;
  const probeSet=new Set(chooseGgufHeaderProbes(variants,opts));
- // GGUF headers, optional and explicitly bounded. Never downloads an entire model.
+ const unknownShape=()=>({metadataSource:'repository-metadata-ambiguous',metadataComplete:false});
+ // Repository/API/config/base declarations are not per-artifact shape. For
+ // heterogeneous or nested GGUFs keep them unknown until exact pinned header
+ // succeeds; metadata-only rechecks never relax live fit or download guards.
  for(const v of variants){
-  let vshape=shape;
+  const scope=v.format==='gguf'?ggufRepositoryMetadataScope(files,v.files[0]?.path,{complete:treeComplete}):null;
+  const artifactOnly=scope?.scope==='artifact-only';
+  let vshape=artifactOnly?unknownShape():shape,architectureEvidence=null,headerProbe=null;
+  const scoped={...v,repo,revision,source:'huggingface',id:repo+'@'+(revision??'unresolved')+':'+v.stem,gated:!!info.gated,private:!!info.private,...(scope?{repositoryMetadataScope:scope.scope,repositoryMetadataReason:scope.reason}:{})};
   if(opts.enrichGgufHeaders===true&&probeSet.has(v)&&headerProbes<(opts.maxHeaderProbes??Infinity)&&v.format==='gguf'&&revision&&v.complete&&!info.gated&&!info.private&&v.files[0]?.path){
-   headerProbes++;try{const header=await fetchRemoteGgufHeader(repo,revision,v.files[0].path,opts);vshape={...shape,...Object.fromEntries(Object.entries(fromGguf(header)).filter(([,val])=>val!==null&&val!==undefined))};}catch{/* repository metadata survives unavailable header */}
+   headerProbes++;
+   try{
+    if(artifactOnly){
+     const maxHeaderBytes=boundedInt(opts.maxHeaderBytes,1024*1024,8*1024*1024);
+     const header=await fetchPinnedGgufHeader(scoped,{fetchImpl:opts.fetchImpl,signal:opts.signal,maxHeaderBytes});
+     if(header.complete===true){vshape=fromGguf(header);architectureEvidence=header.modelArchitectureEvidence??null;headerProbe={status:'complete',reason:'exact-immutable-prefix'};}
+     else headerProbe={status:'truncated',reason:'bounded-header-truncated'};
+    }else{
+     const header=await fetchRemoteGgufHeader(repo,revision,v.files[0].path,opts),h=fromGguf(header);
+     if(header.complete===true&&shape.architecture!=null&&h.architecture!=null&&shape.architecture!==h.architecture){
+      // The legacy small non-strict prefix cannot resolve a real pin conflict.
+      // Defer to the strict immutable path; do not inherit unrelated counts.
+      vshape=unknownShape();headerProbe={status:'conflict',reason:'repository-header-family-mismatch'};
+     }else vshape={...shape,...Object.fromEntries(Object.entries(h).filter(([,val])=>val!==null&&val!==undefined))};
+    }
+   }catch{/* Unknown artifact-only data remains unknown; legacy scoped repo metadata survives unavailable header. */}
   }
-  enriched.push({...v,shape:vshape});
+  enriched.push({...scoped,shape:vshape,...(headerProbe?{headerProbe}:{}),...(architectureEvidence?{modelArchitectureEvidence:architectureEvidence}:{})});
  }
- return {repo,revision,source:'huggingface',publicEvaluationHints:qualityHints,baseModel:baseOf(info),publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
-  createdAt:info.createdAt??null,modifiedAt:info.lastModified??null,downloads:info.downloads??null,likes:info.likes??null,gated:!!info.gated,private:!!info.private,pipeline:info.pipeline_tag??null,
-  totalParameters:shape.totalParameters,activeParameters:null,toolCalling:info.tags?.some(t=>/^(tool-calling|function-calling)$/.test(t))?'declared':null,
-  reasoning:info.tags?.includes('reasoning')?'declared':null,multimodal:/image-text|any-to-any|audio-text/.test(info.pipeline_tag??'')?'declared':null,chatTemplate:info.gguf?.chat_template?'declared':null,
-  treeComplete,shape,variants:enriched.map(v=>({...v,repo,revision,publicEvaluationHints:qualityHints,baseModel:baseOf(info),publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
-    createdAt:info.createdAt??null,modifiedAt:info.lastModified??null,downloads:info.downloads??null,likes:info.likes??null,pipeline:info.pipeline_tag??null,
-    totalParameters:shape.totalParameters,activeParameters:null,toolCalling:info.tags?.some(t=>/^(tool-calling|function-calling)$/.test(t))?'declared':null,
-    reasoning:info.tags?.includes('reasoning')?'declared':null,multimodal:/image-text|any-to-any|audio-text/.test(info.pipeline_tag??'')?'declared':null,
-    chatTemplate:info.gguf?.chat_template?'declared':null,source:'huggingface',id:repo+'@'+(revision??'unresolved')+':'+v.stem,
-    urls:revision&&!info.gated&&!info.private?v.files.map(f=>HUB+'/'+id+'/resolve/'+revision+'/'+f.path.split('/').map(encodeURIComponent).join('/')):[],gated:!!info.gated}))};
+ const unsafeRepo=enriched.some(v=>v.repositoryMetadataScope==='artifact-only');
+ const repoShape=unsafeRepo?unknownShape():shape,repoClaims=unsafeRepo?[]:qualityHints;
+ return {repo,revision,source:'huggingface',publicEvaluationHints:repoClaims,baseModel:unsafeRepo?null:baseOf(info),publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
+  createdAt:info.createdAt??null,modifiedAt:info.lastModified??null,downloads:info.downloads??null,likes:info.likes??null,gated:!!info.gated,private:!!info.private,pipeline:unsafeRepo?null:info.pipeline_tag??null,
+  totalParameters:unsafeRepo?null:shape.totalParameters,activeParameters:null,toolCalling:!unsafeRepo&&info.tags?.some(t=>/^(tool-calling|function-calling)$/.test(t))?'declared':null,
+  reasoning:!unsafeRepo&&info.tags?.includes('reasoning')?'declared':null,multimodal:!unsafeRepo&&/image-text|any-to-any|audio-text/.test(info.pipeline_tag??'')?'declared':null,chatTemplate:!unsafeRepo&&info.gguf?.chat_template?'declared':null,
+  treeComplete,shape:repoShape,variants:enriched.map(v=>{const artifactOnly=v.repositoryMetadataScope==='artifact-only',exact=v.modelArchitectureEvidence?.parameterScope==='artifact-header',safeRepoScope=!artifactOnly&&v.headerProbe?.status!=='conflict';return {...v,repo,revision,publicEvaluationHints:safeRepoScope?qualityHints:[],baseModel:safeRepoScope?baseOf(info):null,publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
+    createdAt:info.createdAt??null,modifiedAt:info.lastModified??null,downloads:info.downloads??null,likes:info.likes??null,pipeline:safeRepoScope?info.pipeline_tag??null:null,
+    totalParameters:exact?v.modelArchitectureEvidence.totalParameters:safeRepoScope?shape.totalParameters:null,activeParameters:exact?v.modelArchitectureEvidence.activeParameters:null,toolCalling:safeRepoScope&&info.tags?.some(t=>/^(tool-calling|function-calling)$/.test(t))?'declared':null,
+    reasoning:safeRepoScope&&info.tags?.includes('reasoning')?'declared':null,multimodal:safeRepoScope&&/image-text|any-to-any|audio-text/.test(info.pipeline_tag??'')?'declared':null,
+    chatTemplate:safeRepoScope&&info.gguf?.chat_template?'declared':null,source:'huggingface',id:repo+'@'+(revision??'unresolved')+':'+v.stem,
+    urls:revision&&!info.gated&&!info.private?v.files.map(f=>HUB+'/'+id+'/resolve/'+revision+'/'+f.path.split('/').map(encodeURIComponent).join('/')):[],gated:!!info.gated};})};
 }
 export async function discoverHuggingFace(opts={}){
  const {query='',maxPages=3,pageSize=100,maxRepos=25,sort='lastModified',formats=['gguf','mlx'],repositories=[],since=null,pipelineTag=null}=opts;

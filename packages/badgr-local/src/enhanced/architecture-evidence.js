@@ -3,6 +3,7 @@
 import {createHash} from 'node:crypto';
 import {stableHash} from './store.js';
 import {pinnedHeaderDescriptor} from './header-rotation.js';
+import {ggufRepositoryMetadataScope,artifactOnlyGguf,headerOnlyArchitectureEvidence,headerEvidenceMatchesArtifact} from './artifact-metadata-scope.js';
 const HUB='https://huggingface.co',MAX_API=2**21,MAX_CONFIG=2**20,MAX_CARD=65536,TTL=30*86400000;
 const SHA=/^[a-f0-9]{64}$/,REV=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/,REPO=/^[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/;
 const FAMILY=/^[A-Za-z0-9_.-]{1,100}$/,KIND=['dense','moe','hybrid-dense','hybrid-moe','unknown'],CAP=['supported','unsupported','unknown'],ROLE=['draft','target-declared','unknown'];
@@ -58,11 +59,18 @@ function headerFacts(h){if(h?.complete!==true||!h.kv)return null;const k=h.kv,a=
  * Conflicting facts are left unknown. No absence-based capability assertions. */
 export function deriveModelArchitectureEvidence(v,{info,apiSha256=null,configBytes=null,cardBytes=null,header=null,headerSha256=null}={}){
  const d=pinnedHeaderDescriptor(v);if(!d||!exactArtifact(d,info))return null;const out=blank(d),sources=[];
- const a=info.gguf?.architecture,apiFacts={architectureFamily:typeof a==='string'&&FAMILY.test(a)?a:undefined,architectureKind:familyKind(a),totalParameters:int(info.gguf?.total)??int(info.safetensors?.total),activeParameters:int(info.gguf?.active_parameters),dflashCapability:a==='dflash'?'supported':undefined,dflashRole:a==='dflash'?'draft':undefined};
- sources.push({facts:apiFacts,record:{kind:'pinned-hf-api',sourceUrl:apiUrl(d),sha256:SHA.test(apiSha256??'')?apiSha256:null},scope:'repository-revision'});
- try{const c=verifiedRaw(d,info,'config.json',configBytes);if(c)sources.push({facts:configFacts(JSON.parse(c.text)),record:c.source,scope:'repository-revision'});}catch{}
- try{const c=verifiedRaw(d,info,'README.md',cardBytes);if(c)sources.push({facts:cardFacts(c.text),record:c.source,scope:'repository-revision'});}catch{}
- const hf=headerFacts(header);if(hf)sources.push({facts:hf,record:{kind:'gguf-header',sourceUrl:headerUrl(d),sha256:SHA.test(headerSha256??'')?headerSha256:null},scope:'artifact-header'});
+ const a=info.gguf?.architecture,hf=headerFacts(header);
+ const scope=ggufRepositoryMetadataScope(info.siblings,d.filename,{complete:true});
+ // Exact artifact header beats a contradictory family declaration; no repo
+ // parameter, config, card or capability survives such a scope mismatch.
+ const repositoryAllowed=scope.scope==='repository-revision'&&!artifactOnlyGguf(v)&&!(hf?.architectureFamily&&typeof a==='string'&&a!==hf.architectureFamily);
+ if(repositoryAllowed){
+  const apiFacts={architectureFamily:typeof a==='string'&&FAMILY.test(a)?a:undefined,architectureKind:familyKind(a),totalParameters:int(info.gguf?.total)??int(info.safetensors?.total),activeParameters:int(info.gguf?.active_parameters),dflashCapability:a==='dflash'?'supported':undefined,dflashRole:a==='dflash'?'draft':undefined};
+  sources.push({facts:apiFacts,record:{kind:'pinned-hf-api',sourceUrl:apiUrl(d),sha256:SHA.test(apiSha256??'')?apiSha256:null},scope:'repository-revision'});
+  try{const c=verifiedRaw(d,info,'config.json',configBytes);if(c)sources.push({facts:configFacts(JSON.parse(c.text)),record:c.source,scope:'repository-revision'});}catch{}
+  try{const c=verifiedRaw(d,info,'README.md',cardBytes);if(c)sources.push({facts:cardFacts(c.text),record:c.source,scope:'repository-revision'});}catch{}
+ }
+ if(hf&&(repositoryAllowed||SHA.test(headerSha256??'')&&header.prefixSha256===headerSha256))sources.push({facts:hf,record:{kind:'gguf-header',sourceUrl:headerUrl(d),sha256:SHA.test(headerSha256??'')?headerSha256:null},scope:'artifact-header'});
  // Scope parameter totals independently; do not conflate a repo-level
  // declaration with exact artifact count or infer active from expert ratios.
  const paramScope=sources.some(s=>s.scope==='artifact-header'&&(s.facts.totalParameters!=null||s.facts.activeParameters!=null))?'artifact-header':'repository-revision';
@@ -87,7 +95,7 @@ export async function collectModelArchitectureEvidence(v,{fetchImpl=fetch,signal
  let d=pinnedHeaderDescriptor(v);const m=contribution?.model;
  if(!d&&m&&typeof m.repository==='string'&&REPO.test(m.repository)&&m.repository.length<=180&&REV.test(m.revision??'')&&SHA.test(m.artifactSha256??''))d={repo:m.repository,revision:m.revision,sha256:m.artifactSha256};
  if(!d||!Number.isSafeInteger(timeoutMs)||timeoutMs<1||timeoutMs>20000||!(cache instanceof Map)||!Number.isSafeInteger(now))return null;
- const key=stableHash(d),prior=cache.get(key);if(!header&&prior?.at<=now&&now-prior.at<TTL&&validateModelArchitectureEvidence(prior.value)&&prior.value.repository===d.repo&&prior.value.revision===d.revision&&prior.value.artifactSha256===d.sha256)return structuredClone(prior.value);
+ const key=stableHash({descriptor:d,scopePolicy:2}),prior=cache.get(key);if(!header&&prior?.at<=now&&now-prior.at<TTL&&validateModelArchitectureEvidence(prior.value)&&prior.value.repository===d.repo&&prior.value.revision===d.revision&&prior.value.artifactSha256===d.sha256&&(!artifactOnlyGguf(v)||headerOnlyArchitectureEvidence(prior.value)))return structuredClone(prior.value);
  const deadline=AbortSignal.any([AbortSignal.timeout(timeoutMs),...(signal?[signal]:[])]),expires=performance.now()+timeoutMs;
  const read=async(url,max)=>{deadline.throwIfAborted();const r=await fetchImpl(url,{headers:{accept:'application/json, text/plain','accept-encoding':'identity'},redirect:'error',signal:deadline});
   if(r.status!==200||r.url&&r.url!==url||Number(r.headers?.get('content-length'))>max){await r.body?.cancel().catch(()=>{});throw Error('Metadata response not bounded or exact');}
@@ -98,7 +106,7 @@ export async function collectModelArchitectureEvidence(v,{fetchImpl=fetch,signal
   // filename or weight size. Recover exactly one matching publisher LFS entry.
   if(!d.filename){if(info?.id!==d.repo||info.sha!==d.revision||info.private!==false||info.gated!==false||!Array.isArray(info.siblings))return null;const rows=info.siblings.filter(f=>(f.lfs?.sha256??f.lfs?.oid)===d.sha256&&typeof (f.rfilename??f.path)==='string'&&/\.gguf$/i.test(f.rfilename??f.path));if(rows.length!==1)return null;const f=rows[0],filename=f.rfilename??f.path;v={repo:d.repo,revision:d.revision,source:'huggingface',format:'gguf',complete:true,gated:false,private:false,stem:filename,id:d.repo+'@'+d.revision+':'+filename,weightBytes:f.size,files:[{path:filename,sizeBytes:f.size,sha256:d.sha256}]};d=pinnedHeaderDescriptor(v);}
   if(!d||!exactArtifact(d,info))return null;const extras={};
-  for(const [name,max,field] of [['config.json',MAX_CONFIG,'configBytes'],['README.md',MAX_CARD,'cardBytes']]){const files=info.siblings.filter(x=>(x.rfilename??x.path)===name);if(files.length!==1||!Number.isSafeInteger(files[0].size)||files[0].size<1||files[0].size>max||!(/^[a-f0-9]{40}$/.test(files[0].blobId??'')))continue;try{extras[field]=await read(rawUrl(d,name),files[0].size);}catch{}}
+  if(ggufRepositoryMetadataScope(info.siblings,d.filename,{complete:true}).scope==='repository-revision'&&!artifactOnlyGguf(v))for(const [name,max,field] of [['config.json',MAX_CONFIG,'configBytes'],['README.md',MAX_CARD,'cardBytes']]){const files=info.siblings.filter(x=>(x.rfilename??x.path)===name);if(files.length!==1||!Number.isSafeInteger(files[0].size)||files[0].size<1||files[0].size>max||!(/^[a-f0-9]{40}$/.test(files[0].blobId??'')))continue;try{extras[field]=await read(rawUrl(d,name),files[0].size);}catch{}}
   const value=deriveModelArchitectureEvidence(v,{info,apiSha256:hash(raw),header,headerSha256,...extras});if(value){cache.set(key,{at:now,value:structuredClone(value)});while(cache.size>128)cache.delete(cache.keys().next().value);}return value;
  }catch{return null;}
 }
@@ -107,7 +115,7 @@ export async function collectModelArchitectureEvidence(v,{fetchImpl=fetch,signal
  * with a shared cache; returns missing facts rather than fabricating rows. */
 export async function collectArchitectureSidecar(variants,{fetchImpl=fetch,signal,cache=new Map(),now=Date.now(),headersByArtifact=new Map()}={}){
  if(!Array.isArray(variants)||variants.length>32)throw Error('Metadata sidecar batch limited to 32 exact artifacts');const models=[],seen=new Set();
- for(const v of variants){if(signal?.aborted)break;const d=pinnedHeaderDescriptor(v);if(!d)continue;const key=stableHash(d);if(seen.has(key))continue;seen.add(key);const evidence=await collectModelArchitectureEvidence(v,{fetchImpl,signal,cache,now,header:headersByArtifact.get(key)??null});if(evidence)models.push(evidence);}
+ for(const v of variants){if(signal?.aborted)break;const d=pinnedHeaderDescriptor(v);if(!d)continue;const key=stableHash(d);if(seen.has(key))continue;seen.add(key);const header=headersByArtifact.get(key)??null;const evidence=await collectModelArchitectureEvidence(v,{fetchImpl,signal,cache,now,header,headerSha256:header?.prefixSha256??null});if(evidence)models.push(evidence);}
  return {schemaVersion:1,models};
 }
 
@@ -128,8 +136,8 @@ export function validateArchitectureSidecar(value){return !!value&&Object.keys(v
 export function architectureMetadataFromArchive(records,contribution){try{
  if(!Array.isArray(records)||records.length>100000||!SHA.test(contribution?.contributionId??''))return null;const m=contribution.model;if(!m||!REPO.test(m.repository??'')||!REV.test(m.revision??'')||!SHA.test(m.artifactSha256??''))return null;const found=new Map();
  for(const row of records){const p=row?.payload;if(row?.schema!==1||row?.kind!=='catalog'||p?.automationCatalog!==true||!Array.isArray(p.variants)||p.variants.length>2000||!Array.isArray(p.headerRotation?.entries)||p.headerRotation.entries.length>512)continue;
-  for(const v of p.variants){if(v?.repo!==m.repository||v.revision!==m.revision||v.files?.[0]?.sha256!==m.artifactSha256||v.headerProbe?.status!=='complete')continue;const d=pinnedHeaderDescriptor(v),e=v.modelArchitectureEvidence;if(!d||!validateModelArchitectureEvidence(e)||e.repository!==m.repository||e.revision!==m.revision||e.artifactSha256!==m.artifactSha256)continue;
-   const matches=p.headerRotation.entries.filter(x=>x?.key===stableHash(d));if(matches.length!==1)continue;const entry=matches[0],digest=stableHash(e);if(entry.status!=='complete'||!same(entry.descriptor,d)||entry.shape?.metadataComplete!==true||entry.shapeDigest!==stableHash(entry.shape)||entry.modelArchitectureEvidenceDigest!==digest||!same(entry.modelArchitectureEvidence,e))continue;found.set(digest,e);
+  for(const v of p.variants){if(v?.repo!==m.repository||v.revision!==m.revision||v.files?.[0]?.sha256!==m.artifactSha256||v.headerProbe?.status!=='complete')continue;const d=pinnedHeaderDescriptor(v),e=v.modelArchitectureEvidence;if(!d||!validateModelArchitectureEvidence(e)||e.repository!==m.repository||e.revision!==m.revision||e.artifactSha256!==m.artifactSha256||!headerEvidenceMatchesArtifact(e,d,{requireHeaderDigest:artifactOnlyGguf(v)})||artifactOnlyGguf(v)&&!headerOnlyArchitectureEvidence(e))continue;
+   const matches=p.headerRotation.entries.filter(x=>x?.key===stableHash(d));if(matches.length!==1)continue;const entry=matches[0],digest=stableHash(e);if(entry.status!=='complete'||entry.metadataScopePolicy!==2&&!headerOnlyArchitectureEvidence(e)||!same(entry.descriptor,d)||entry.shape?.metadataComplete!==true||entry.shapeDigest!==stableHash(entry.shape)||entry.modelArchitectureEvidenceDigest!==digest||!same(entry.modelArchitectureEvidence,e))continue;found.set(digest,e);
   }
  }
  return found.size===1?{schemaVersion:1,contributionId:contribution.contributionId,model:structuredClone(found.values().next().value)}:null;

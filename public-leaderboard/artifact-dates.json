@@ -1,0 +1,176 @@
+{
+  "schemaVersion": 1,
+  "artifacts": [
+    {
+      "repository": "bartowski/open-thoughts_OpenThinker-Agent-v1-GGUF",
+      "revision": "b5c3da09b9086a335ca7d2308dfa1c2a58714b66",
+      "artifactSha256": "d4681373915706b217dd4f6bbd349af2c8974ac0929f17158a73ce2fdf4ff3db",
+      "model": "open-thoughts/OpenThinker-Agent-v1",
+      "releaseDate": "2025-12-05",
+      "sourceUrl": "https://www.openthoughts.ai/blog/agent",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "bartowski/Qwen2.5-7B-Instruct-GGUF",
+      "revision": "8911e8a47f92bac19d6f5c64a2e2095bd2f7d031",
+      "artifactSha256": "5695bf4927ce4a1548abb0f818da42c5ba5bf4b8578fed3d60a68d01ac48d698",
+      "model": "Qwen/Qwen2.5-7B-Instruct",
+      "releaseDate": "2024-09-19",
+      "sourceUrl": "https://qwenlm.github.io/blog/qwen2.5/",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "bartowski/Yi-1.5-6B-Chat-GGUF",
+      "revision": "d91a0cede594cb9f627e4601b8660b55d09dd3c2",
+      "artifactSha256": "43b0f93774533a012d093111db3da621ce97bf84f8021fe0cd57b7161933fb4b",
+      "model": "01-ai/Yi-1.5-6B-Chat",
+      "releaseDate": "2024-05-13",
+      "sourceUrl": "https://github.com/01-ai/Yi-1.5",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "bartowski/Yi-1.5-9B-Chat-GGUF",
+      "revision": "818987823fe7567eb636bd17c49e9a17567e25d8",
+      "artifactSha256": "30851d1741232818b601a9df3a604ebc208132c4b0f2cdaa6313799df6656697",
+      "model": "01-ai/Yi-1.5-9B-Chat",
+      "releaseDate": "2024-05-13",
+      "sourceUrl": "https://github.com/01-ai/Yi-1.5",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "gabriellarson/jupyter-agent-qwen3-4b-thinking-GGUF",
+      "revision": "7aac50d0e787062a6589a42ee44e9188423672f8",
+      "artifactSha256": "3c87ecf4ca9030a328406f88e63aa839702d97560b5f3eea78da9775bf3c6773",
+      "model": "jupyter-agent/jupyter-agent-qwen3-4b-thinking",
+      "releaseDate": "2025-09-10",
+      "sourceUrl": "https://huggingface.co/blog/jupyter-agent-2",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "ggufvault/AgentCPM-Explore-GGUF",
+      "revision": "4476c4956f40fb6ebe1aba790ed84e781c78c4f2",
+      "artifactSha256": "0969b9d05ce26731c89c2e25d3d7da4e6394d6e0d8a375315e2926ae26af7f79",
+      "model": "openbmb/AgentCPM-Explore",
+      "releaseDate": "2026-01-12",
+      "sourceUrl": "https://github.com/OpenBMB/AgentCPM",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "janhq/Jan-v3.5-4B-gguf",
+      "revision": "2b0fcab0066198e78f7c004a0815179fbce13985",
+      "artifactSha256": "682a51b84e3a3bae549be065b7f54380426f5c97cda5786dafb1bc9fca68bf49",
+      "model": "janhq/Jan-v3.5-4B",
+      "releaseDate": "2026-03-20",
+      "sourceUrl": "https://www.jan.ai/research/jan-v3-5-4b",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "Joeyrival/Bonsai-8B-gguf",
+      "revision": "f9aec62a2d1b01824bcea4f44cd4374d43581b80",
+      "artifactSha256": "284a335aa3fb2ced3b1b01fcb40b08aa783e3b70832767f0dd2e3fdfa134bd54",
+      "model": "prism-ml/Bonsai-8B-unpacked",
+      "releaseDate": "2026-03-31",
+      "sourceUrl": "https://prismml.com/news/prismml-launches-worlds-first-1-bit-ai-model",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "LiquidAI/LFM3-1.7B-GGUF",
+      "revision": "cd0c74c575b5c416f3011b5b4c298077f26ca8c2",
+      "artifactSha256": "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4",
+      "model": "LiquidAI/LFM3-1.7B",
+      "releaseDate": "2026-10-27",
+      "sourceUrl": "https://www.liquid.ai/blog/lfm3",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "MaziyarPanahi/Phi-3.5-mini-instruct-GGUF",
+      "revision": "53fbed70b1fbf95c833c095523825cce68ebc063",
+      "artifactSha256": "ca811eca561367d74ca62ca6854e203b3e72b848e352a9be6d8e59343194bd2e",
+      "model": "microsoft/Phi-3.5-mini-instruct",
+      "releaseDate": "2024-08-22",
+      "sourceUrl": "https://techcommunity.microsoft.com/blog/azure-ai-foundry-blog/discover-the-new-multi-lingual-high-quality-phi-3-5-slms/4225280",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+      "revision": "f74adce6aa16316c625447af059dbebe4983757c",
+      "artifactSha256": "cf5862615f10e7d19131ec8c3223c51ac43b63a66a0607b44db2b6943144d607",
+      "model": "Qwen/Qwen2.5-Coder-3B-Instruct",
+      "releaseDate": "2024-11-12",
+      "sourceUrl": "https://qwenlm.github.io/blog/qwen2.5-coder-family/",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "unsloth/Llama-3.2-3B-Instruct-GGUF",
+      "revision": "e7d0997e49c9cb00d88b4c1a6a16aa894b0bbc31",
+      "artifactSha256": "8a03b72d9f457e95a2d0d302b4a24bbae04c106be8e2d0c0d4ecf318b528c29f",
+      "model": "meta-llama/Llama-3.2-3B-Instruct",
+      "releaseDate": "2024-09-25",
+      "sourceUrl": "https://ai.meta.com/blog/llama-3-2-connect-2024-vision-edge-mobile-devices/",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "unsloth/Phi-4-mini-instruct-GGUF",
+      "revision": "78eb92a46fc37e6b524df991ed9aca9bc6aa7b80",
+      "artifactSha256": "b5a981febb25f218762d52411f5a4af6aad8b3a203bb1004a576545350ad08e3",
+      "model": "microsoft/Phi-4-mini-instruct",
+      "releaseDate": "2025-02-26",
+      "sourceUrl": "https://azure.microsoft.com/en-us/blog/empowering-innovation-the-next-generation-of-the-phi-family/",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "unsloth/Qwen3-0.6B-GGUF",
+      "revision": "50968a4468ef4233ed78cd7c3de230dd1d61a56b",
+      "artifactSha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+      "model": "Qwen/Qwen3-0.6B",
+      "releaseDate": "2025-04-29",
+      "sourceUrl": "https://qwenlm.github.io/blog/qwen3/",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "unsloth/Seed-Coder-8B-Instruct-GGUF",
+      "revision": "d94c768a507fc138c3b792b7a65a4db8938a0f15",
+      "artifactSha256": "aefa304d0c9b0cbc0cdda22ed07e16cf9c5ec07a8b3bce040d85fbc17d77c9fd",
+      "model": "ByteDance-Seed/Seed-Coder-8B-Instruct",
+      "releaseDate": "2025-05-08",
+      "sourceUrl": "https://github.com/ByteDance-Seed/Seed-Coder",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "XHToken/Spark-X2.5-1.7B-GGUF",
+      "revision": "10fda371165001fdf5278b26495dea0257a06457",
+      "artifactSha256": "902bde2522394954ac17821b3e5fd0df02defbc6944f122253f2580acf0503f4",
+      "model": "XHToken/Spark-X2.5-1.7B",
+      "releaseDate": "2026-09-01",
+      "sourceUrl": "https://github.com/INTECHNetworks/XHToken-Spark-X2.5",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "Xylolabs/granite-3.0-8b-instruct-GGUF",
+      "revision": "92ce677797c37c3526f451cd81fe1fb1f75725c4",
+      "artifactSha256": "3a6d48665a41c307ca3567fe13b936bf0c98c1ca8e2b928e099c8b9e8f42f2e0",
+      "model": "ibm-granite/granite-3.0-8b-instruct",
+      "releaseDate": "2024-10-21",
+      "sourceUrl": "https://newsroom.ibm.com/2024-10-21-ibm-introduces-granite-3-0-high-performing-ai-models-built-for-business",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "Xylolabs/granite-3.0-8b-instruct-GGUF",
+      "revision": "92ce677797c37c3526f451cd81fe1fb1f75725c4",
+      "artifactSha256": "40f2e4dab9b2c9b49520caec8f2e0fe3c950f29e7060ec9133fa098bf2dcc4af",
+      "model": "ibm-granite/granite-3.0-8b-instruct",
+      "releaseDate": "2024-10-21",
+      "sourceUrl": "https://newsroom.ibm.com/2024-10-21-ibm-introduces-granite-3-0-high-performing-ai-models-built-for-business",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "Xylolabs/Qwen2.5-7B-Instruct-1M-GGUF",
+      "revision": "e444b89022d8df5aa7733617ee6a8d2a4b6a394f",
+      "artifactSha256": "6e7a185588ba941353a6d67b924209b2555b044dab86fd6568f590da6ad7733e",
+      "model": "Qwen/Qwen2.5-7B-Instruct-1M",
+      "releaseDate": "2025-01-27",
+      "sourceUrl": "https://qwenlm.github.io/blog/qwen2.5-1m/",
+      "evidence": "legacy-reviewed-publisher-release-link"
+    }
+  ]
+}

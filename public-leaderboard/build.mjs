@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {validateContribution,MAX_FILE_BYTES,SCHEMA_VERSION} from './schema.mjs';
-import {loadDateMetadata} from './dates.mjs';
+import {loadDateMetadata,loadArtifactDates} from './dates.mjs';
 import {loadArchitectureMetadata,loadArchivedArchitectureMetadata} from './architecture-metadata.mjs';
 import {validateGeneralObservation} from './general-intelligence-schema.mjs';
 import {loadPythonObservations} from './python-coding-registry.mjs';
@@ -47,19 +47,21 @@ export async function loadGeneralObservations(directory=path.join(HERE,'general-
  }
  return rows;
 }
-export async function buildSite({contributionDirectory=path.join(HERE,'contributions'),outDirectory=path.join(HERE,'dist'),dateMetadataFile=path.join(path.dirname(contributionDirectory),'dates.json'),generalDirectory=path.join(path.dirname(contributionDirectory),'general-contributions'),pythonDirectory=path.join(path.dirname(contributionDirectory),'python-contributions'),engineDirectory=path.join(path.dirname(contributionDirectory),'engine-contributions'),architectureMetadataFile=path.join(path.dirname(contributionDirectory),'architecture.json')}={}){
+export async function buildSite({contributionDirectory=path.join(HERE,'contributions'),outDirectory=path.join(HERE,'dist'),dateMetadataFile=path.join(path.dirname(contributionDirectory),'dates.json'),artifactDateMetadataFile=path.join(path.dirname(contributionDirectory),'artifact-dates.json'),generalDirectory=path.join(path.dirname(contributionDirectory),'general-contributions'),pythonDirectory=path.join(path.dirname(contributionDirectory),'python-contributions'),engineDirectory=path.join(path.dirname(contributionDirectory),'engine-contributions'),architectureMetadataFile=path.join(path.dirname(contributionDirectory),'architecture.json')}={}){
  const contributions=await loadContributions(contributionDirectory);
  const dates=await loadDateMetadata(dateMetadataFile,contributions);
+ const artifactDates=await loadArtifactDates(artifactDateMetadataFile,contributions,dates);
  const generalObservations=await loadGeneralObservations(generalDirectory);
  const pythonObservations=await loadPythonObservations(pythonDirectory);
  const engineObservations=await loadEngineObservations(engineDirectory);
  const reviewedArchitecture=await loadArchitectureMetadata(architectureMetadataFile,contributions,generalObservations);
  const architecture=await loadArchivedArchitectureMetadata(reviewedArchitecture,[{directory:contributionDirectory,observations:contributions,idField:'contributionId'},{directory:generalDirectory,observations:generalObservations,idField:'cohortDigest'}]);
- const names=['index.html','style.css','app.js','results.json','.nojekyll'];
+ const names=['index.html','style.css','app.js','results.json','artifact-dates.json','.nojekyll'];
  await fs.mkdir(outDirectory,{recursive:true});
  for(const e of await fs.readdir(outDirectory,{withFileTypes:true}))if(!names.includes(e.name)||!e.isFile()||e.isSymbolicLink())throw Error('Output directory contains unexpected files; use a fresh build directory');
  for(const name of names.slice(0,3))await fs.copyFile(path.join(HERE,'site',name),path.join(outDirectory,name));
  await fs.writeFile(path.join(outDirectory,'results.json'),JSON.stringify({schemaVersion:SCHEMA_VERSION,contributions,dates,generalObservations,architecture,pythonObservations,engineObservations})+'\n');
+ await fs.writeFile(path.join(outDirectory,'artifact-dates.json'),JSON.stringify(artifactDates)+'\n');
  await fs.writeFile(path.join(outDirectory,'.nojekyll'),'');
  return {contributions:contributions.length,results:contributions.reduce((sum,c)=>sum+c.results.length,0)};
 }

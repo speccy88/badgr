@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {fixture,args} from './fixture.mjs';
 import {main,summarizeGuardedArchive,summarizeGuardedDateMetadata} from '../convert.mjs';
-import {validateDateMetadata,canonicalRecordedAt,emptyDateMetadata} from '../dates.mjs';
+import {validateDateMetadata,validateArtifactDates,canonicalRecordedAt,emptyDateMetadata} from '../dates.mjs';
 import {buildSite} from '../build.mjs';
 const checked=()=>summarizeGuardedArchive(fixture(),args);
 function metadata(row=checked()){
@@ -60,4 +60,12 @@ test('actual public converter CLI accepts optional separate date output without 
   assert.throws(()=>main(cli));
   const combined=path.join(dir,'same-output');const same=cli.map(x=>x===output||x===dates?combined:x);assert.throws(()=>main(same),/separate/);assert.deepEqual(await fs.readdir(combined),[]);
  }finally{await fs.rm(dir,{recursive:true,force:true});}
+});
+
+test('artifact release sidecar requires exact known unique identity and legacy review, unknown sibling does not inherit date',()=>{
+ const a=checked(),b=structuredClone(a);b.model.artifactSha256='f'.repeat(64);const legacy=metadata(a),release={...legacy.releases[0],artifactSha256:a.model.artifactSha256,evidence:'legacy-reviewed-publisher-release-link'},data={schemaVersion:1,artifacts:[release]};
+ assert.equal(validateArtifactDates(data,[a,b],legacy),data);
+ for(const edit of [d=>d.artifacts.push(d.artifacts[0]),d=>d.artifacts[0].artifactSha256='e'.repeat(64),d=>d.artifacts[0].model='fixture/unrelated',d=>d.artifacts[0].releaseDate='2026-01-03',d=>d.artifacts[0].sourceUrl='https://example.org/changed',d=>d.artifacts[0].evidence='repository-created-at']){const invalid=structuredClone(data);edit(invalid);assert.throws(()=>validateArtifactDates(invalid,[a,b],legacy),/Invalid date metadata/);}
+ const identity={...release,releaseDate:null,sourceUrl:'https://huggingface.co/'+release.repository+'/resolve/'+release.revision+'/README.md',evidence:'pinned-artifact-model-identity'};
+ assert.equal(validateArtifactDates({schemaVersion:1,artifacts:[identity]},[a,b],legacy).artifacts[0].releaseDate,null);
 });
