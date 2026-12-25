@@ -117,3 +117,53 @@ Publisher references: [0.31.3 stream API](https://github.com/ml-explore/mlx-lm/b
 Tests use synthetic packet and fake private pipe only (never native evidence),
 validate strict model format and parameters, missing metrics, EOS length,
 invalid packet, cancellation, platform refusal and worker API contract.
+
+## External-volume guard hardening (source-only successor)
+
+The volume UUID proof is now distinct from each 200 ms / 1400 ms memory
+watchdog sample. Previously every sample serially ran diskutil with a
+3-second allowance before memory telemetry, and the root inode was recorded
+but not actually compared. That was an observable source-level deadline
+and identity risk, not a measured hardware slowdown.
+
+The native candidate now requires exact diskutil UUID/mountpoint, external
+device and explicit ownership-enabled proof using the strict Darwin metadata
+parser. It holds native no-follow directory descriptors for the exact mounted
+volume root and a private same-device owned storage root. Every watchdog
+sample rechecks named/held device, inode, UID, mode and canonical path,
+mount-device difference from /Volumes, private run/cache directory identity,
+and the 4 GiB storage reserve before actual memory telemetry. Native
+directory checks hold a temporary no-follow descriptor; the model directory
+identity is bound across its full SHA/header review and subsequent request
+boundaries. External model/package files must be owned and not group/world
+writable; the reviewed interpreter may be root-owned but not group/world
+writable. No permission is silently changed.
+
+Full UUID/ownership verification runs at existing lifecycle boundaries and
+independently every 2 seconds during the owned session, with a complete
+3-second wall deadline and maximum 5-second freshness. No late UUID
+success is accepted. A timeout, missing mount, changed named/held identity,
+owner/mode/UUID, stale proof or lost reserve invalidates the volume and
+fails closed. The independent failure callback can terminate only this
+adapter's exact owned direct child. The memory watchdog retains its existing
+sample cadence, deadlines, 8 GiB cap, 2 GiB host reserve, and zero new
+swapout/pageout requirement. There is no automatic mount or internal
+storage fallback.
+
+Final evidence distinguishes actual owned child exit/absence from anchor
+release, external storage validity and final memory/pressure verification;
+unknown cleanup retains the held anchors and no benchmark passes. Volume
+loss cannot be turned into a successful benchmark by a clean child exit.
+Normal eject while handles/child are live is not requested by the adapter;
+physical disconnect and OS in-flight filesystem races remain reactive,
+not kernel-enforced atomic filesystem confinement. An external mount with
+ownership disabled or unsafe permissions is explicitly unsupported; no
+permissions or system setting is altered.
+
+All tests are source/synthetic, including mount device or inode change,
+owner/mode and alias rejection, strict UUID/ownership evidence, expired or
+late proof, bounded hanging check, synthetic unchanged Darwin pressure
+watchdog and direct owned-child kill. No actual external device, MLX
+package installation or native model was accessed. The adapter remains
+off by default and no automatic scheduler, new public observation or
+native import approval is created by this patch.
