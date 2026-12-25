@@ -10,7 +10,7 @@ import dgram from 'node:dgram';
 import {execFile,spawn} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
-import {evaluateDarwinClosedBookFixture,verifyOnlyAppSandboxEntitlement} from '../../src/enhanced/darwin-closedbook-review.js';
+import {evaluateDarwinClosedBookFixture,verifyOnlyAppSandboxEntitlement,requireSignedEntitlementXml} from '../../src/enhanced/darwin-closedbook-review.js';
 const identity={device:'100',inode:'123',size:22},entitlements={'com.apple.security.app-sandbox':true};
 const keys=['path','tcp4','tcp6','udp4','udp6','listen4','listen6'];
 const row=state=>({...Object.fromEntries(keys.map(k=>[k,{state,errno:state==='allowed'?0:1}])),taskEntitlements:{appSandbox:state==='allowed'?'absent':'true',networkClient:'absent',networkServer:'absent'},fd:{readOnly:true,pread:true,fileStream:true,mmapSharedRead:true,mmapPrivateRead:true,...identity}});
@@ -22,6 +22,12 @@ test('synthetic App Sandbox witness requires exact positive/negative proof and n
  assert.throws(()=>evaluateDarwinClosedBookFixture({...p,observed:{...observed,sandboxTcp4:1}}));assert.throws(()=>evaluateDarwinClosedBookFixture({...p,control:row('denied')}));assert.throws(()=>evaluateDarwinClosedBookFixture({...p,identity:{...identity,inode:'124'}}));
  for(const field of ['appSandbox','networkClient','networkServer']){const x=structuredClone(p);x.sandboxed.taskEntitlements[field]='unknown';assert.throws(()=>evaluateDarwinClosedBookFixture(x));}
  for(const ext of [{'com.apple.security.network.client':false},{'com.apple.security.network.server':true},{'com.apple.security.files.user-selected.read-write':true},{'com.apple.security.inherit':true}])assert.throws(()=>verifyOnlyAppSandboxEntitlement({...entitlements,...ext}));
+});
+test('explicit raw codesign XML format gate rejects human-readable DER and malformed framing before plist parsing',()=>{
+ const xml='<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>com.apple.security.app-sandbox</key><true/></dict></plist>\n';
+ assert.equal(requireSignedEntitlementXml(xml),xml);
+ for(const bad of ['','[Dict]\n [Key] com.apple.security.app-sandbox\n [Value] [Bool] true',xml.slice(0,-10),'noise '+xml,xml+'garbage',xml.replace('</plist>','\0</plist>'),xml+' '.repeat(65536)])assert.throws(()=>requireSignedEntitlementXml(bad),/raw XML unavailable/);
+ assert.throws(()=>verifyOnlyAppSandboxEntitlement({'com.apple.security.app-sandbox':true,'com.apple.security.network.client':false}));
 });
 const hosted=process.platform==='darwin'&&process.arch==='arm64'&&process.env.GITHUB_ACTIONS==='true'&&process.env.CI==='true';
 const run=promisify(execFile),fixedEnv={PATH:'/usr/bin:/bin',LC_ALL:'C',HOME:process.env.HOME};
@@ -38,7 +44,7 @@ test('actual hosted Darwin arm64 App Sandbox only fixture: positive control, ker
   await run('/usr/bin/xcrun',['--sdk','macosx','clang','-arch','arm64','-std=c11','-Wall','-Wextra','-Werror','-O2',source,'-framework','Security','-framework','CoreFoundation','-o',control],{env:fixedEnv,timeout:30000,maxBuffer:65536});
   await fs.copyFile(control,sandboxed,F.COPYFILE_EXCL);const digest=bytes=>createHash('sha256').update(bytes).digest('hex');assert.equal(digest(await fs.readFile(control)),digest(await fs.readFile(sandboxed)));await run('/usr/bin/codesign',['--force','--sign','-','--identifier','org.badgr.closedbook.fixture','--entitlements',plist,sandboxed],{env:fixedEnv,timeout:10000,maxBuffer:65536});
   await run('/usr/bin/codesign',['--verify','--strict',sandboxed],{env:fixedEnv,timeout:10000,maxBuffer:65536});
-  const e=await run('/usr/bin/codesign',['-d','--entitlements','-',sandboxed],{env:fixedEnv,timeout:10000,maxBuffer:65536});assert(e.stdout.trim(),'Actual signed entitlements unreadable');await fs.writeFile(entFile,e.stdout,{mode:0o600,flag:'wx'});
+  const e=await run('/usr/bin/codesign',['--display','--entitlements','-','--xml',sandboxed],{env:fixedEnv,timeout:10000,maxBuffer:65536});await fs.writeFile(entFile,requireSignedEntitlementXml(e.stdout),{mode:0o600,flag:'wx'});
   const parsed=JSON.parse((await run('/usr/bin/plutil',['-convert','json','-o','-',entFile],{env:fixedEnv,timeout:5000,maxBuffer:65536})).stdout);verifyOnlyAppSandboxEntitlement(parsed);
   peers.push(await tcp('127.0.0.1'));peers.push(await tcp('::1'));peers.push(await udp('udp4','127.0.0.1'));peers.push(await udp('udp6','::1'));
   const ports=peers.map(p=>p.address().port);

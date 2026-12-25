@@ -108,3 +108,5 @@ Primary sources:
 - https://github.com/ggml-org/llama.cpp/blob/15f786e6581598638840276948a7e6183fc96a83/include/llama.h
 - https://github.com/ggml-org/llama.cpp/blob/15f786e6581598638840276948a7e6183fc96a83/src/llama-model-loader.cpp
 - https://github.com/ggml-org/llama.cpp/blob/15f786e6581598638840276948a7e6183fc96a83/src/llama-mmap.cpp
+
+Hosted macOS evidence note: the first run failed before its synthetic child executed because the default `codesign --display --entitlements -` is a human-readable DER entitlement dump, not a plist. Apple [TN3125](https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles) explicitly documents `--xml` for raw XML extraction. The fixture now requests this exact option, rejects malformed or non-XML output, parses the XML with the system `plutil`, and still requires the exact sole App Sandbox entitlement. No signature, task entitlement, socket, filesystem, native launch, or comparison gate is relaxed. A real hosted fixture must still run before any native capability can be reported.

@@ -5,6 +5,12 @@ const req=(v,m)=>{if(!v)throw Error(m)};
 const modes=['path','tcp4','tcp6','udp4','udp6','listen4','listen6'];
 const exact=(x,keys)=>x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).sort().join(',')===[...keys].sort().join(',');
 const positive=v=>typeof v==='string'&&/^\d{1,20}$/.test(v)&&BigInt(v)>0n;
+// Format gate only: Apple codesign defaults to a human-readable DER dump.
+// The hosted runner must request XML explicitly, then plutil performs the
+// property-list parse and the exact closed entitlement dictionary check.
+export function requireSignedEntitlementXml(value){
+ req(typeof value==='string'&&Buffer.byteLength(value,'utf8')<=65536&&value.startsWith('<?xml ')&&/<plist(?:\s[^>]*)?>/.test(value)&&value.trimEnd().endsWith('</plist>')&&!value.includes('\0'),'Actual signed entitlements raw XML unavailable');return value;
+}
 export function verifyOnlyAppSandboxEntitlement(value){
  req(exact(value,['com.apple.security.app-sandbox'])&&value['com.apple.security.app-sandbox']===true,'Exact sole App Sandbox entitlement required; network or extra privileges forbidden');return true;
 }
