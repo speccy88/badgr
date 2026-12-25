@@ -1,3 +1,7 @@
+import {verifyPythonNativeArtifact} from './python-native-admission.js';
+import {pythonNativeLaunchArgs,verifyPythonNativeDefaults,readPythonNativeResponse,pythonNativeReceipt} from './python-native-protocol.js';
+import {buildPythonCodingRequest,assertPythonCodingRequest} from './python-coding.js';
+import {checkPythonNativeGuard} from './memory-watchdog.js';
 import {generalNativeLaunchArgs,verifyGeneralDefaults} from './general-runtime.js';
 import {closedBookLaunch,parseClosedBookMarker,verifyClosedBookProcess,closedBookLauncherEnvironment,closedBookNativeEnvironment} from './general-isolation.js';
 import {buildGeneralRequest,assertGeneralRequest} from './general-intelligence.js';
@@ -399,13 +403,16 @@ export class ManagedServerBackend extends OpenAIBackend {
     this.dory2ArtifactReceipt=options.dory2ArtifactReceipt;this.dory2Capability=null;this.dory2Config=null;this.dory2Logs='';this.dory2Overflow=false;this.dory2Ready=false;
     this.onChildSpawn=typeof options.onChildSpawn==='function'?options.onChildSpawn:null;
     this.generalIntelligence=options.generalIntelligence===true;
+    this.pythonCodingReference=options.pythonCodingReference===true;this.pythonWatchdog=options.pythonWatchdog;this.pythonArtifactReceipt=options.pythonArtifactReceipt;
+    if(this.pythonCodingReference&&(!this.strictGpu||this.kind!=='llama.cpp'||!this.onChildSpawn||!this.pythonWatchdog||this.optimization.mode!=='none'||!path.isAbsolute(this.binary)||this.generalIntelligence||options.dualAgenticReference===true))fail('invalid_config','Python coding requires exclusive exact owned guarded CUDA native reference runtime');
+    this.closedBook=this.generalIntelligence||this.pythonCodingReference;
     this.dualAgenticReference=options.dualAgenticReference===true;
     if(this.dualAgenticReference&&(!this.strictGpu||this.kind!=='llama.cpp'||!this.onChildSpawn||this.optimization.mode!=='none'||!path.isAbsolute(this.binary)||this.generalIntelligence))fail('invalid_config','Dual Agentic requires exact owned guarded CUDA native reference runtime');
     if(this.generalIntelligence&&(!this.strictGpu||this.kind!=='llama.cpp'||!this.onChildSpawn||this.optimization.mode!=='none'||!path.isAbsolute(this.binary)))fail('invalid_config','General requires exact owned guarded CUDA reference runtime');
     this.generalProof=null;this.generalUnsafe=false;this.generalMarker=null;this.generalMarkerBuffer='';this.generalLaunch=null;
   }
   async probe() {
-    const environment=this.generalIntelligence||this.dualAgenticReference?closedBookNativeEnvironment(this.binary):childEnvironment();
+    const environment=this.closedBook||this.dualAgenticReference?closedBookNativeEnvironment(this.binary):childEnvironment();
     this.help??=await inspectExecutable(this.binary,{execImpl:this.execImpl,environment});
     if(this.kind!=='mlx'&&this.devices===null&&hasFlag(this.help,'--list-devices')){
       try{const r=await this.execImpl(this.binary,['--list-devices'],{timeout:8000,maxBuffer:256000,env:environment});this.devices=String(r.stdout??'')+'\n'+String(r.stderr??'');}catch{this.devices='';}
@@ -414,6 +421,7 @@ export class ManagedServerBackend extends OpenAIBackend {
     return {engine:installedEngineCapabilities({...this.engine,version:this.engineVersion},this.help),strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??this.lastOptimization,kind:this.kind,reachable:true,managed:true,models:this.child?[this.model]:[],tunable:supportedLaunchKnobs(this.kind,this.help),toolCalls:'protocol-supported, model-specific',runtimeResidency:this.residency,accelerationRequested:this.acceleration,deviceListReported:this.devices!==null&&this.devices.length>0};
   }
   async load(model=this.requestedModel,config=this.launchConfig,{signal}={}) {
+    if(this.pythonCodingReference){await checkPythonNativeGuard(this.pythonWatchdog,null,'prelaunch');signal=AbortSignal.any([this.pythonWatchdog.signal,...(signal?[signal]:[])]);if(model!==this.requestedModel)fail('invalid_config','Python exact requested model alias required');await verifyPythonNativeArtifact(this.pythonArtifactReceipt,{watchdog:this.pythonWatchdog,file:this.modelPath,signal});}
     if(!this.modelPath||!path.isAbsolute(this.modelPath)) fail('invalid_config','Managed runtimes require an absolute local modelPath; no remote repository is permitted.');
     const s=await stat(this.modelPath).catch(()=>null);
     if(!s || (this.kind==='mlx'?!s.isDirectory():!s.isFile())) fail('not_installed','Local model artifact not found.');
@@ -452,8 +460,8 @@ export class ManagedServerBackend extends OpenAIBackend {
       this.dory2Config={doryLoops:config.doryLoops,doryKvMode:config.doryKvMode};
     }
     let generalArgs=[],generalCapability=null;
-    if(this.generalIntelligence){
-      try{generalArgs=generalNativeLaunchArgs(this.help,strictArgs,config);generalCapability=await detectLfm3Capability({binary:this.binary,version:this.engineVersion,platform:process.platform,architecture:process.arch,cuda:true,exec:async(file,args)=>{const r=await this.execImpl(file,args,{timeout:8000,maxBuffer:256000,env:closedBookNativeEnvironment(this.binary)});return String(r.stdout??'');}});if(!verifiedLfm3Capability(generalCapability))throw Error('Official b13688 native runtime re-verification failed');}catch(e){fail('unsupported_runtime',e.message);}
+    if(this.closedBook){
+      try{generalArgs=(this.pythonCodingReference?pythonNativeLaunchArgs:generalNativeLaunchArgs)(this.help,strictArgs,config);generalCapability=await detectLfm3Capability({binary:this.binary,version:this.engineVersion,platform:process.platform,architecture:process.arch,cuda:true,exec:async(file,args)=>{const r=await this.execImpl(file,args,{timeout:8000,maxBuffer:256000,env:closedBookNativeEnvironment(this.binary)});return String(r.stdout??'');}});if(!verifiedLfm3Capability(generalCapability))throw Error('Official b13688 native runtime re-verification failed');}catch(e){fail('unsupported_runtime',e.message);}
     }
     const knobs=buildLaunchArgs(this.kind,this.help,config,{dory2Capability:this.dory2Capability});
     await this.unload();
@@ -489,20 +497,21 @@ export class ManagedServerBackend extends OpenAIBackend {
       catch(e){fail('unsupported_parameter',e.message);}
     }
     const start=performance.now(),binary=this.binary.includes('/')&&!path.isAbsolute(this.binary)?path.resolve(this.binary):this.binary;
-    const launch=this.generalIntelligence?await closedBookLaunch(binary,args):this.optimizationStage?.wrap(binary,args)??{binary,args};
-    if(this.generalIntelligence)this.generalLaunch=launch;
+    const launch=this.closedBook?await closedBookLaunch(binary,args):this.optimizationStage?.wrap(binary,args)??{binary,args};
+    if(this.closedBook)this.generalLaunch=launch;
     // Managed launch configuration cannot be silently overridden by inherited runtime argument variables.
-    const environment=this.generalIntelligence?closedBookLauncherEnvironment():this.dualAgenticReference?closedBookNativeEnvironment(this.binary):childEnvironment();
+    const environment=this.closedBook?closedBookLauncherEnvironment():this.dualAgenticReference?closedBookNativeEnvironment(this.binary):childEnvironment();
     for(const key of Object.keys(environment))if(/^LLAMA_ARG_/i.test(key)||key==='GGML_CUDA_ENABLE_UNIFIED_MEMORY')delete environment[key];
     if(this.kind==='mlx'){environment.HF_HUB_OFFLINE='1';environment.TRANSFORMERS_OFFLINE='1';}
     if(this.dory2Config&&(!await revalidateDory2ArtifactReceipt(this.dory2ArtifactReceipt,this.modelPath)||signal?.aborted))fail('unsupported_runtime','Dory2 exact artifact identity changed or launch cancelled');
+    if(this.pythonCodingReference){await verifyPythonNativeArtifact(this.pythonArtifactReceipt,{watchdog:this.pythonWatchdog,file:this.modelPath,signal});await checkPythonNativeGuard(this.pythonWatchdog,null,'prelaunch');}
     try{this.child=this.spawnImpl(launch.binary,launch.args,{stdio:['ignore','pipe','pipe'],windowsHide:true,env:environment,...(this.optimizationStage?{cwd:this.optimizationStage.cwd}:{})});}
     catch(e){await this.unload();throw e;}
     const child=this.child;
     this.exitHook=()=>{try{child.kill('SIGKILL');}catch{}};process.once('exit',this.exitHook);
     let spawnError=false;
     child.once('error',()=>{spawnError=true;});
-    const append=c=>{if(this.generalIntelligence&&!this.generalMarker){this.generalMarkerBuffer=(this.generalMarkerBuffer+String(c)).slice(0,16384);this.generalMarker=parseClosedBookMarker(this.generalMarkerBuffer);}if(this.dory2Config){const part=String(c);if(this.dory2Logs.length+part.length>2*1024*1024)this.dory2Overflow=true;else if(!this.dory2Overflow)this.dory2Logs+=part;}this.logs=(this.logs+String(c)).slice(-256000);const reported=parseResidency(this.logs);if(reported!=='unknown'||!this.strictGpu)this.residency=reported;if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected'){this.residency='unsafe-host-fallback';if(this.generalIntelligence)this.generalUnsafe=true;}if(this.acceleration==='cpu'&&this.residency==='cpu-weights-reported')this.residency='cpu-configured-weights-reported';};
+    const append=c=>{if(this.closedBook&&!this.generalMarker){this.generalMarkerBuffer=(this.generalMarkerBuffer+String(c)).slice(0,16384);this.generalMarker=parseClosedBookMarker(this.generalMarkerBuffer);}if(this.dory2Config){const part=String(c);if(this.dory2Logs.length+part.length>2*1024*1024)this.dory2Overflow=true;else if(!this.dory2Overflow)this.dory2Logs+=part;}this.logs=(this.logs+String(c)).slice(-256000);const reported=parseResidency(this.logs);if(reported!=='unknown'||!this.strictGpu)this.residency=reported;if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected'){this.residency='unsafe-host-fallback';if(this.closedBook)this.generalUnsafe=true;}if(this.acceleration==='cpu'&&this.residency==='cpu-weights-reported')this.residency='cpu-configured-weights-reported';};
     child.stdout?.on('data',append); child.stderr?.on('data',append);
     try{
       this.onChildSpawn?.(child);
@@ -527,19 +536,19 @@ export class ManagedServerBackend extends OpenAIBackend {
             if(this.strictGpu){const proof=strictCudaResidency(this.logs);if(proof.state==='rejected')fail('unsafe_residency',proof.reason);if(proof.state!=='verified'){await sleep(250);continue;}this.residency='gpu-reported-full';}
             let dory2NativeEvidence=null;
             if(this.dory2Config){const evidence=dory2NativeLoadEvidence(this.dory2Logs,this.dory2Config);if(this.dory2Overflow||evidence.state==='rejected')fail('unsafe_residency','Dory2 recurrent CUDA residency rejected');if(evidence.state!=='verified'){await sleep(250);continue;}this.dory2Ready=true;dory2NativeEvidence={...evidence,capability:this.dory2Capability};}
-            if(this.generalIntelligence){
+            if(this.closedBook){
               try{
                 if(this.generalUnsafe||this.model!==this.requestedModel)throw Error('General native model alias or residency unavailable');
                 const isolation=await verifyClosedBookProcess({child,launch:this.generalLaunch,marker:this.generalMarker,port,signal});
                 const props=await jsonRequest(this.fetch,this.baseURL+'/props',{headers:this.authHeaders,timeoutMs:5000,signal});
-                const defaults=verifyGeneralDefaults(props,{alias:this.model,modelPath:this.modelPath,isolation});
+                const defaults=(this.pythonCodingReference?verifyPythonNativeDefaults:verifyGeneralDefaults)(props,{alias:this.model,modelPath:this.modelPath,isolation});
                 this.generalProof={isolation,defaults,capability:generalCapability,port,residencyProof:strictCudaResidency(this.logs)};
               }catch(e){fail('unsupported_runtime',e.message);}
             }
             this.owner=this;
-            return {...(this.generalProof?{generalEvidence:{isolation:this.generalProof.isolation,defaults:this.generalProof.defaults,capability:this.generalProof.capability}}:{}),...(dory2NativeEvidence?{dory2NativeEvidence}:{}),engine:{...this.engine,version:this.engineVersion},strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??null,managed:true,loadMs:performance.now()-start,residency:this.residency,model:this.model,config:{...config},command:{binary:this.binary,args:args.map((v,i)=>args[i-1]==='--api-key'?'<runtime-generated-key>':v)}};
+            return {...(this.generalProof?{[this.pythonCodingReference?'pythonCodingEvidence':'generalEvidence']:{isolation:this.generalProof.isolation,defaults:this.generalProof.defaults,capability:this.generalProof.capability}}:{}),...(dory2NativeEvidence?{dory2NativeEvidence}:{}),engine:{...this.engine,version:this.engineVersion},strictGpu:this.strictGpu,optimization:this.optimizationStage?.info()??null,managed:true,loadMs:performance.now()-start,residency:this.residency,model:this.model,config:{...config},command:{binary:this.binary,args:args.map((v,i)=>args[i-1]==='--api-key'?'<runtime-generated-key>':v)}};
           }
-        }catch(e){if(['launch_failed','unsafe_residency','resource_limit'].includes(e.code)||this.generalIntelligence&&e.code==='unsupported_runtime')throw e;}
+        }catch(e){if(['launch_failed','unsafe_residency','resource_limit'].includes(e.code)||this.closedBook&&e.code==='unsupported_runtime')throw e;}
         await sleep(250);
       }
       fail('timeout',this.strictGpu?'Strict CUDA readiness could not establish complete GPU layer/model/KV evidence within the startup budget.':'Managed runtime did not become ready within the startup budget.');
@@ -547,7 +556,7 @@ export class ManagedServerBackend extends OpenAIBackend {
   }
   async unload(){const c=this.child;await stopChild(c);this.child=null;this.owner=null;if(this.exitHook){process.removeListener('exit',this.exitHook);this.exitHook=null;}if(this.optimizationStage){this.lastOptimization=await this.optimizationStage.close();if(c?.signalCode==='SIGXFSZ'||(c?.exitCode!==null&&c?.exitCode!==undefined&&c.exitCode!==0))this.lastOptimization={...this.lastOptimization,valid:false,reason:'Owned optimization process exited abnormally; cache save not confirmed'};this.optimizationStage=null;}return {ok:this.lastOptimization?.valid!==false,optimization:this.lastOptimization};}
   dory2Evidence(){if(!this.dory2Config)return null;if(this.dory2Overflow)return {state:'rejected',reason:'Dory2 bounded native log evidence exhausted'};const evidence=dory2NativeLoadEvidence(this.dory2Logs,this.dory2Config);return this.dory2Ready&&evidence.state!=='verified'?{state:'rejected',reason:'Dory2 effective loop/cache or CUDA recurrent residency proof lost'}:evidence;}
-  async stats(){const dory=this.dory2Evidence(),general=this.generalIntelligence?(this.generalUnsafe?{state:'rejected',reason:'General native fallback observed'}:this.generalProof?.residencyProof??null):null;return {residency:this.residency,pid:this.child?.pid??null,loaded:!!this.child,strictGpu:this.strictGpu,strictCudaEvidence:this.strictGpu?(general??dory??strictCudaResidency(this.logs)):null,...(dory?{dory2NativeEvidence:dory}:{}),engine:{...this.engine,version:this.engineVersion},optimization:this.optimizationStage?.info()??this.lastOptimization,source:'llama.cpp startup logs when available'};}
+  async stats(){const dory=this.dory2Evidence(),general=this.closedBook?(this.generalUnsafe?{state:'rejected',reason:'General native fallback observed'}:this.generalProof?.residencyProof??null):null;return {residency:this.residency,pid:this.child?.pid??null,loaded:!!this.child,strictGpu:this.strictGpu,strictCudaEvidence:this.strictGpu?(general??dory??strictCudaResidency(this.logs)):null,...(dory?{dory2NativeEvidence:dory}:{}),engine:{...this.engine,version:this.engineVersion},optimization:this.optimizationStage?.info()??this.lastOptimization,source:'llama.cpp startup logs when available'};}
   async generateGeneral(id,{timeoutMs=30000,signal}={}){
     if(!this.generalIntelligence||!this.generalProof||!this.child||this.generalUnsafe||this.residency!=='gpu-reported-full')fail('unsupported_runtime','Owned isolated General runtime unavailable');
     const verify=()=>verifyClosedBookProcess({child:this.child,launch:this.generalLaunch,marker:this.generalMarker,port:this.generalProof.port,previousStart:this.generalProof.isolation.processStart,signal});
@@ -572,7 +581,21 @@ export class ManagedServerBackend extends OpenAIBackend {
     await verify();if(this.generalUnsafe||reasoning||!alias||!Number.isSafeInteger(promptTokens)||promptTokens<=0||!Number.isSafeInteger(outputTokens)||outputTokens>256||finish==='length'&&outputTokens!==256||!['stop','length','tool_calls'].includes(finish)||finish==='tool_calls'&&!returnedTools.size||returnedTools.size&&finish!=='tool_calls'||Buffer.byteLength(text,'utf8')>65536)fail('protocol_error','General native generation/configuration evidence incomplete');
     return {actualInference:true,isolationVerified:true,toolCalls:0,externalRequests:0,returnedToolCalls:returnedTools.size,responseModel:this.model,finishReason:finish,text,elapsedMs};
   }
-  async generate(req){if(this.generalIntelligence)fail('unsupported_parameter','General admits only its exact closed-book request');if(!this.child||this.child.exitCode!==null)fail('not_loaded','Managed runtime must be loaded first.');if(this.optimizationStage?.alarm())fail('resource_limit',this.optimizationStage.alarm());if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected'||this.dory2Config&&this.dory2Evidence()?.state!=='verified'){await this.unload();fail('unsafe_residency','Host residency or fallback reported during strict CUDA generation');}return super.generate(req);}
+  async generatePythonCoding(id,opts={}){
+    if(!opts||typeof opts!=='object'||Array.isArray(opts)||Object.keys(opts).some(k=>!['timeoutMs','signal'].includes(k)))fail('invalid_config','Python native request accepts only timeout/signal');const {timeoutMs=30000,signal}=opts;
+    if(!this.pythonCodingReference||this.generalIntelligence||!this.generalProof||!this.child||this.owner!==this||this.generalUnsafe||this.residency!=='gpu-reported-full'||!verifiedLfm3Capability(this.generalProof.capability))fail('unsupported_runtime','Owned isolated Python native runtime unavailable');
+    if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>30000)fail('invalid_config','Invalid Python coding request timeout');
+    const child=this.child,guard=this.pythonWatchdog,proof=this.generalProof,stop=AbortSignal.any([guard.signal,AbortSignal.timeout(timeoutMs),...(signal?[signal]:[])]);
+    const verify=async()=>{stop.throwIfAborted();if(this.child!==child||this.generalProof!==proof||this.generalUnsafe||this.owner!==this||this.model!==this.requestedModel||this.baseURL!=='http://127.0.0.1:'+proof.port)fail('unsupported_runtime','Python native process identity/residency changed');return verifyClosedBookProcess({child,launch:this.generalLaunch,marker:this.generalMarker,port:proof.port,previousStart:proof.isolation.processStart,signal:stop});};
+    await verifyPythonNativeArtifact(this.pythonArtifactReceipt,{watchdog:guard,file:this.modelPath,signal:stop});const before=await verify(),preGuard=await checkPythonNativeGuard(guard,child,'inference'),body=buildPythonCodingRequest(id,this.model);assertPythonCodingRequest(id,body);stop.throwIfAborted();
+    const start=performance.now(),r=await request(this.fetch,this.v1+'/chat/completions',{method:'POST',headers:this.authHeaders,body,timeoutMs,signal:stop});
+    let parsed;try{parsed=await readPythonNativeResponse(r,{alias:this.model,signal:stop});}catch(e){fail('protocol_error',e.message);}
+    const elapsedMs=performance.now()-start;await verifyPythonNativeArtifact(this.pythonArtifactReceipt,{watchdog:guard,file:this.modelPath,signal:stop});const after=await verify(),postGuard=await checkPythonNativeGuard(guard,child,'inference');stop.throwIfAborted();
+    if(JSON.stringify(before)!==JSON.stringify(after)||!Number.isFinite(elapsedMs)||elapsedMs<=0)fail('protocol_error','Python native isolation or response timing evidence changed');
+    const response={actualInference:true,isolationVerified:true,toolCalls:0,externalRequests:0,responseModel:this.model,elapsedMs,...parsed};
+    return {response,receipt:pythonNativeReceipt({caseId:id,alias:this.model,response,preGuard,postGuard,isolation:after})};
+  }
+  async generate(req){if(this.pythonCodingReference)fail('unsupported_parameter','Python admits only its exact closed-book coding request');if(this.generalIntelligence)fail('unsupported_parameter','General admits only its exact closed-book request');if(!this.child||this.child.exitCode!==null)fail('not_loaded','Managed runtime must be loaded first.');if(this.optimizationStage?.alarm())fail('resource_limit',this.optimizationStage.alarm());if(this.strictGpu&&strictCudaResidency(this.logs).state==='rejected'||this.dory2Config&&this.dory2Evidence()?.state!=='verified'){await this.unload();fail('unsafe_residency','Host residency or fallback reported during strict CUDA generation');}return super.generate(req);}
 }
 
 /** Wrap upstream Badgr LlamaCppRuntime without changing its existing workflow. */
@@ -607,6 +630,7 @@ export function createBackend(options={}){
   if(typeof kind!=='string')fail('invalid_config','Backend kind must be a registered string');
   try{validateEngineProfile(kind,options.engineProfile,options.optimization,{managed:!!options.modelPath&&!options.runtime&&(kind.startsWith('llama.cpp')||kind==='mlx')});}catch(e){fail('invalid_config',e.message);}
   if(options.strictGpu===true&&(!options.modelPath||options.runtime||!(kind==='llama.cpp-cuda'||kind==='llama.cpp'&&options.acceleration==='cuda')))fail('invalid_config','Strict GPU verification requires an owned CUDA executable');
+  if(options.pythonCodingReference===true&&(!options.modelPath||options.runtime||options.strictGpu!==true||!(kind==='llama.cpp-cuda'||kind==='llama.cpp'&&options.acceleration==='cuda')))fail('invalid_config','Python native reference cannot fall back to a borrowed or non-CUDA backend');
   if(options.dualAgenticReference===true&&(!options.modelPath||options.runtime||!(kind==='llama.cpp-cuda'||kind==='llama.cpp'&&options.acceleration==='cuda')))fail('invalid_config','Dual Agentic native reference cannot fall back to a borrowed or non-CUDA backend');
   if(kind==='ollama')return new OllamaBackend(options);
   if(kind==='llama.cpp'&&options.runtime)return new UpstreamLlamaBackend(options);

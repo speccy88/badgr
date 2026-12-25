@@ -388,3 +388,24 @@ New guarded benchmark exports may include a canonical `.architecture/<contributi
 ### What a Python strict-task score means
 
 The dedicated `domain-scorecard-v1` Python group (including cumulative `coverage-resume-v1` reports using that fixture) is an **agent workflow** screen. Its three fixed tasks require native `write_file`, the saved Python file to pass independently executed hidden assertions, and an exact final `DONE` reply, along with any fixture preservation constraints. Failure of even one condition counts as a strict failure. Thus a measured zero strict-task score does not by itself establish that every generated code snippet was incorrect: the file/tool action, functional assertions and final-response format are distinct requirements. Partial coverage is not a full-domain percentage. Independent direct chat-only Python code generation was not measured by this protocol; a future direct-code benchmark must have its own protocol identity and measured outcomes. The historical counts, scores and contribution digests remain unchanged.
+
+### Direct Python code generation (separate protocol)
+
+The tool-free Python coding panel accepts only the exact independent
+`badgr.python-coding.closed-book.v1` protocol: 12 source responses and all 36
+hidden groups, tested after inference in a pinned isolated Python judge. The
+model may not use tools or external network. Report hidden-group correctness,
+fully correct functions and output-format compliance separately; do not pool
+these with Agentic/General, the strict DONE-based Python domain, Quick or Other.
+
+Only after the private code-owned archive has independently finalized all
+12/36 from actual guarded native execution may an authorized operator review
+`pythonPublicObservation` output and add its canonical digest-named JSON to
+`python-contributions/` (two spaces, one trailing newline). That separate
+registry rejects partial or duplicate cohorts, wrong model/runtime/protocol,
+inconsistent counts, and extra/private fields. A genuine measured zero is
+permitted; missing coverage is "Not measured", never a zero or estimated rank.
+The schema validates consistency; it is not independent attestation of another
+operator's measurement. No raw model code, prompt, outputs, sandbox markers,
+private paths, or synthetic test fixtures may enter the registry. No automatic
+publication/CLI is enabled by this source. Match exact profiles before ranking.

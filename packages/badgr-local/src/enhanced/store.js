@@ -89,6 +89,18 @@ export async function openStore(dir = defaultEnhancedHome()) {
         CASE WHEN json_extract(payload,'$.kind') IN ('coverage-finalization','practical-followup-finalization') THEN 1 ELSE 0 END AS finalization
         FROM records LIMIT 10000`).all('sha256:'+sha,sha,sha,sha);
     }
+    // ID/categorical projection for Python session safety. Never sort or
+    // materialize generated source, sandbox output or unrelated catalog rows.
+    function pythonSessionEvidence(){
+      return db.prepare(`SELECT id,kind,digest,
+        json_extract(payload,'$.kind') AS payloadKind,
+        json_extract(payload,'$.automationIdentity') AS automationIdentity,
+        json_extract(payload,'$.artifactId') AS artifactId,
+        json_extract(payload,'$.scheduleRunId') AS scheduleRunId
+        FROM records WHERE json_extract(payload,'$.kind') LIKE 'python-coding-%'
+        OR json_extract(payload,'$.benchmarkMode')='python-coding'
+        LIMIT 10001`).all();
+    }
     function add(record) {
       if (record.schema !== SCHEMA_VERSION) throw new Error('Record schema mismatch');
       const e = envelope(record.kind,record.payload,record);
@@ -125,7 +137,7 @@ export async function openStore(dir = defaultEnhancedHome()) {
       catch(e) { db.exec('ROLLBACK'); throw e; }
     }
     return {
-      file,add,list,countSummary,ingest,domainHistoryEvidence,retirementHistoryEvidence,
+      file,add,list,countSummary,ingest,domainHistoryEvidence,retirementHistoryEvidence,pythonSessionEvidence,
       listCoverageFinalizations:cohortId=>{if(!/^[a-f0-9]{64}$/.test(cohortId))throw Error('Invalid coverage cohort');return selectedRows("SELECT id FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='coverage-finalization' AND json_extract(payload,'$.cohortId')=? ORDER BY at DESC,id LIMIT 101",[cohortId]);},
       listCoverageBatches:cohortId=>{if(!/^[a-f0-9]{64}$/.test(cohortId))throw Error('Invalid coverage cohort');return selectedRows("SELECT id FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='coverage-batch' AND json_extract(payload,'$.cohortId')=? ORDER BY at DESC,id LIMIT 101",[cohortId]);},
       findCoverageLifecycle:scheduleRunId=>{safeId(scheduleRunId);const rows=selectedRows("SELECT id FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')='scheduled-result' AND json_extract(payload,'$.scheduleRunId')=? LIMIT 2",[scheduleRunId]);return rows.length===1?rows[0]:null;},
