@@ -82,7 +82,7 @@ Badgr investigation guidance, not measured facts about a host.
 | [LFM3 Metal](https://github.com/Liquid4All/lfm3-metal/tree/18ba8fc8eec73050854254702af37084de235d28) | engine / native | — | Unknown | Unresolved | Model-specific Metal4 batch-1 engine for LFM3-1.7B and VL-2B with paired DFlash2 draft. Requires Apple10+ neural accelerators (M5/M6/A19/A20), not M2. License not located: source viewing alone does not authorize use/redistribution. |
 | [MLX-DSpark](https://github.com/ARahim3/mlx-dspark/tree/70dd0763b7e69fe18f7232578f5e1a0a0f940a62) | wrapper / derived | mlx, mlx-vlm | MIT | [v0.21.4](https://github.com/ARahim3/mlx-dspark/releases/tag/v0.21.4) | MLX speculative plugin/runner with paired draft and target; exact model-family compatibility required. Do not remove quarantine or weaken security to install unsigned app; no automatic installation. |
 | [CTranslate2](https://github.com/OpenNMT/CTranslate2/tree/968caf27170109308fc1522627a1b1d9c630ae2e) | engine / native | — | MIT | [v4.9.5](https://github.com/OpenNMT/CTranslate2/releases/tag/v4.9.5) | Independent C++ generator supports listed decoder models after conversion. Official x86 prebuilt AVX/AVX2/AVX512 dispatch, CUDA CC>=3.5; exact wheel ABI/sm75/INT8 eligibility and GPU proof still required. Experimental Apple MPS is a separate explicit backend. |
-| [Muse Inference](https://github.com/meta-models/muse-inference/tree/2593f4f4ffe11e0786decd688aa620b3f4abf5c8) | wrapper / derived | executorch | Apache-2.0 | Unresolved | Muse-family launcher/server backed by ExecuTorch and native kernels. macOS26.2+ Apple, Linux x64 glibc2.34+/CUDA13.2 or ROCm10.0; INT4 CUDA vision SM80+, NVFP4 SM120 only. Large 30B model fit not established; avoid counting as separate lineage. |
+| [Muse Inference](https://github.com/meta-models/muse-inference/tree/2593f4f4ffe11e0786decd688aa620b3f4abf5c8) | wrapper / derived | executorch | Apache-2.0 | Unresolved | Muse-family launcher/server backed by ExecuTorch and native kernels. macOS26.2+ Apple, Linux x64 glibc2.34+/CUDA13.2 or ROCm10.0; Pinned Glimmer 1.5 INT4 CUDA text and vision SM80+, NVFP4 SM120 only. Named protocol-only probe; no managed execution. Large 30B model fit not established; avoid counting as separate lineage. |
 
 The generic OpenAI-compatible endpoint entry is transport only and has no
 upstream artifact or engine capability claim.
@@ -147,8 +147,19 @@ For an Apple Silicon **M2 / 16 GiB unified memory** example:
 7. Muse Inference requires macOS26.2+ Apple Silicon, or Linux x64 with
    CUDA13.2/ROCm10, and is an ExecuTorch-based Muse launcher with custom kernels.
    Its large 30B artifacts and optional variant constraints must pass the actual
-   memory guard; availability does not imply they fit. CUDA image INT4 requires
-   SM80+, NVFP4 SM120 in its README.
+   memory guard; availability does not imply they fit. The pinned
+   [models.yaml](https://github.com/meta-models/muse-inference/blob/2593f4f4ffe11e0786decd688aa620b3f4abf5c8/models.yaml)
+   declares Glimmer 1.5 CUDA INT4 text and vision minimum SM80 and NVFP4
+   requires SM120. These declarations exclude SM75 for those specific CUDA
+   variants, not every future engine release or other backend. The pinned
+   [README](https://github.com/meta-models/muse-inference/blob/2593f4f4ffe11e0786decd688aa620b3f4abf5c8/README.md)
+   documents `GET /v1/models`, and the
+   [LICENSE](https://github.com/meta-models/muse-inference/blob/2593f4f4ffe11e0786decd688aa620b3f4abf5c8/LICENSE)
+   identifies the project as Apache-2.0. The named adapter is metadata-only,
+   not proof of installed Muse, ExecuTorch, weights or model fit. The
+   [pinned CLI](https://github.com/meta-models/muse-inference/blob/2593f4f4ffe11e0786decd688aa620b3f4abf5c8/python/src/muse_inference/cli.py)
+   imports the Python distribution; a launcher hash alone cannot establish
+   that closure, so Badgr does not execute its version/help command.
 
 For newer Apple neural-accelerator hardware and larger unified memory,
 lfm3-metal, Splash, Sushi and larger-capacity MLX serving are research leads,

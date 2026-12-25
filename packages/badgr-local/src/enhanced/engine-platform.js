@@ -20,6 +20,7 @@ const adapters=Object.freeze({
  'mlx-lm':{adapterKind:'managed',backendKinds:['mlx','mlx-lm'],nativeProbe:false,formats:['mlx','mlx-safetensors'],guardedBackends:[],protocol:'OpenAI-compatible (legacy) / direct native worker (manual opt-in, source-tested only)',nativeOwnedAdapter:'mlx-owned-native'},
  ollama:{adapterKind:'attached',backendKinds:['ollama'],nativeProbe:false,formats:['ollama'],guardedBackends:[],protocol:'Ollama native'},
  'openai-compatible':{adapterKind:'attached',backendKinds:['openai'],nativeProbe:false,formats:[],guardedBackends:[],protocol:'OpenAI-compatible'},
+ 'muse-inference':{adapterKind:'attached',backendKinds:['muse-inference'],nativeProbe:false,formats:[],guardedBackends:[],protocol:'OpenAI-compatible',declaredRelationship:{category:'wrapper',underlyingEngines:['executorch'],source:'https://github.com/meta-models/muse-inference/blob/2593f4f4ffe11e0786decd688aa620b3f4abf5c8/README.md'}},
  'lm-studio':{adapterKind:'attached',backendKinds:['lm-studio'],nativeProbe:false,formats:[],guardedBackends:[],protocol:'OpenAI-compatible'},
  vllm:{adapterKind:'attached',backendKinds:['vllm'],nativeProbe:false,formats:[],guardedBackends:[],protocol:'OpenAI-compatible'},
  'tensorrt-llm':{adapterKind:'attached',backendKinds:['tensorrt-llm'],nativeProbe:false,formats:[],guardedBackends:[],protocol:'OpenAI-compatible'},
@@ -52,7 +53,7 @@ function emptyRecord(a,hint){
   capabilities:{formats:unknown(),backends:unknown(),optimizations:unknown()},
   admission:{state:a.adapterKind==='none'?'blocked':'unverified',reason:a.adapterKind==='none'?'no-code-owned-adapter':'installation-or-protocol-metadata-is-not-guarded-admission'},
   installation:{executableHints:hint?.executableHints??[],packageMetadata:hint?.packageMetadata??[],versionEvidence:hint?.versionEvidence??'unknown'},
-  adapter:{backendKinds:a.backendKinds,guardedBackends:a.guardedBackends,protocol:a.protocol,...(a.nativeOwnedAdapter?{nativeOwnedAdapter:a.nativeOwnedAdapter}:{})},declaration:a.declaration};
+  adapter:{backendKinds:a.backendKinds,guardedBackends:a.guardedBackends,protocol:a.protocol,...(a.nativeOwnedAdapter?{nativeOwnedAdapter:a.nativeOwnedAdapter}:{}),...(a.declaredRelationship?{declaredRelationship:clone(a.declaredRelationship)}:{})},declaration:a.declaration};
 }
 /** The default inventory performs no subprocesses or endpoint requests. The
  * optional declaration catalog may add hints only, never an executable. */
@@ -130,7 +131,7 @@ export function createAttachedEngineAdapter(engineId,{baseURL,kind,apiKey,catalo
  return Object.freeze({engineId,adapterKind:'attached',async probe({signal}={}){
   const value=await probeAttachedMetadata(baseURL,{ollama:engineId==='ollama',signal,apiKey});
   return {engineId,projectId:engineId,implementationFamily:'unknown',execution:{ownership:'borrowed-protocol-only',measurementScope:'none-metadata-only'},provenance:'loopback-protocol-response',adapterKind:'attached',availability:value.ok?'probe-verified':'probe-failed',identity:{version:value.ok?value.version:null,executableDigest:null,probeDigest:null},
-   capabilities:{formats:unknown(),backends:unknown(),optimizations:unknown()},protocol:{reachable:value.ok,modelCount:value.ok?value.modelCount:null,transport:a.protocol},
+   ...(a.declaredRelationship?{declaredRelationship:clone(a.declaredRelationship)}:{}),capabilities:{formats:unknown(),backends:unknown(),optimizations:unknown()},protocol:{reachable:value.ok,modelCount:value.ok?value.modelCount:null,transport:a.protocol},
    admission:{state:'blocked',reason:value.ok?'attached-protocol-is-not-owned-native-execution-proof':value.reason}};
  }});
 }

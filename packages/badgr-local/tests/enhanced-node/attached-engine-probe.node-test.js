@@ -71,3 +71,28 @@ test('actual CLI cancellation during socket body never appends the requested arc
   assert.equal(code,130);assert.equal(output.length,1);const v=JSON.parse(output[0]);checkFailed(v,'cancelled');assert.equal(v.archiveId,undefined);await assert.rejects(fs.stat(home),{code:'ENOENT'});
  });}finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('named Muse is an explicit protocol-only wrapper declaration, not verified ExecuTorch, device, artifact or launch',async()=>{
+ const {listEngineAdapters,probeEngineAdapter,enginePlatformInventory}=await import('../../src/enhanced/engine-platform.js'),{ENGINE_CATALOG_SEED}=await import('../../src/enhanced/engine-catalog-seed.js');
+ const a=listEngineAdapters({catalog:ENGINE_CATALOG_SEED}).find(x=>x.engineId==='muse-inference');assert.equal(a.adapterKind,'attached');assert.equal(a.nativeProbe,false);assert.deepEqual(a.guardedBackends,[]);assert.deepEqual(a.declaredRelationship.underlyingEngines,['executorch']);
+ const inv=await enginePlatformInventory({catalog:ENGINE_CATALOG_SEED,pathValue:''}),m=inv.records.find(x=>x.engineId==='muse-inference');assert.equal(m.implementationFamily,'unknown');assert.equal(m.execution.measurementScope,'none-metadata-only');assert.equal(m.availability,'not-observed');assert.deepEqual(m.adapter.declaredRelationship.underlyingEngines,['executorch']);assert.equal(m.capabilities.formats.state,'unknown');
+ assert.equal(inv.records.find(x=>x.engineId==='lfm3-metal').adapterKind,'none');
+ const native=await probeEngineAdapter('muse-inference',{catalog:ENGINE_CATALOG_SEED,execImpl:()=>assert.fail('native probe executed')});assert.equal(native.admission.state,'blocked');assert.equal(native.identity.version,null);
+ let requests=0;await fixture((req,res)=>{requests++;assert.equal(req.method,'GET');assert.equal(req.url,'/v1/models');json(res,{data:[{id:'glimmer_1_5'},{id:'muse-glimmer-30B'}],version:'0.1.0rc7'});},async url=>{
+  const adapter=row('muse-inference',url);assert.equal(adapter.generate,undefined);assert.equal(adapter.load,undefined);const p=await adapter.probe();assert.equal(p.availability,'probe-verified');assert.equal(p.protocol.modelCount,2);assert.equal(p.admission.state,'blocked');assert.equal(p.execution.ownership,'borrowed-protocol-only');assert.equal(p.implementationFamily,'unknown');assert.deepEqual(p.identity,{version:null,executableDigest:null,probeDigest:null});assert.deepEqual(p.declaredRelationship.underlyingEngines,['executorch']);assert.ok(Object.values(p.capabilities).every(c=>c.state==='unknown'));assert.doesNotMatch(JSON.stringify(p),/glimmer_1_5|muse-glimmer-30B|127\.0\.0\.1/);
+ });assert.equal(requests,1);
+ await fixture((req,res)=>json(res,{data:[{id:17}]}),async url=>checkFailed(await row('muse-inference',url).probe(),'invalid-model-roster'));
+ const controller=new AbortController();await fixture((req,res)=>{res.writeHead(200,{'Content-Type':'application/json'});res.write('{"data":[');setTimeout(()=>controller.abort(),20);},async url=>checkFailed(await row('muse-inference',url).probe({signal:controller.signal}),'cancelled'));
+});
+test('actual Muse CLI archives typed metadata only after harmless local roster verification',async()=>{
+ const cli=fileURLToPath(new URL('../../bin/badgr-local.js',import.meta.url)),run=promisify(execFile),root=await fs.mkdtemp(path.join(os.tmpdir(),'badgr-muse-cli-')),home=path.join(root,'private');
+ try{await fixture((req,res)=>json(res,{data:[{id:'fixture-muse-local'}]}),async url=>{
+  const p=JSON.parse((await run(process.execPath,[cli,'enhance','engine-probe','--home',home,'--engine','muse-inference','--endpoint',url,'--archive'],{timeout:15000})).stdout);
+  assert.equal(p.availability,'probe-verified');assert.equal(p.admission.state,'blocked');assert.match(p.archiveId,/^engine-capability-/);
+  const archive=JSON.parse((await run(process.execPath,[cli,'enhance','engine-archive','--home',home],{timeout:10000})).stdout);assert.equal(archive.local.length,0);assert.equal(archive.statuses.length,0);assert.equal(archive.capabilities.length,1);const c=archive.capabilities[0];assert.equal(c.engineId,'muse-inference');assert.equal(c.adapterKind,'attached');assert.equal(c.measurementScope,'none-metadata-only');assert.equal(c.admissionState,'blocked');assert.deepEqual(c.identity,{version:null,executableDigest:null,probeDigest:null});assert.ok(Object.values(c.capabilities).every(v=>v.state==='unknown'));assert.doesNotMatch(JSON.stringify(archive),/fixture-muse-local|127\.0\.0\.1|executorch/);
+ });await fixture((req,res)=>json(res,{data:[{id:null}]}),async url=>{
+  const failed=await run(process.execPath,[cli,'enhance','engine-probe','--home',home,'--engine','muse-inference','--endpoint',url,'--archive'],{timeout:15000}).then(()=>null,e=>e);
+  assert.equal(failed.code,2);checkFailed(JSON.parse(failed.stdout),'invalid-model-roster');
+  const archive=JSON.parse((await run(process.execPath,[cli,'enhance','engine-archive','--home',home],{timeout:10000})).stdout);
+  assert.equal(archive.local.length,0);assert.equal(archive.statuses.length,0);assert.equal(archive.capabilities.length,2);assert.deepEqual(archive.capabilities.map(c=>c.availability).sort(),['probe-failed','probe-verified']);assert.ok(archive.capabilities.every(c=>c.engineId==='muse-inference'&&c.admissionState==='blocked'));
+ });}finally{await fs.rm(root,{recursive:true,force:true});}
+});

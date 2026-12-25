@@ -2800,12 +2800,17 @@ const catalog = {
           "reviewedAt": "2026-12-25"
         },
         {
+          "url": "https://github.com/meta-models/muse-inference/blob/2593f4f4ffe11e0786decd688aa620b3f4abf5c8/models.yaml",
+          "claim": "Pinned Glimmer 1.5 CUDA variant minimum/maximum compute capability; text and vision INT4 minimum SM80 and NVFP4 requires SM120.",
+          "reviewedAt": "2026-12-25"
+        },
+        {
           "url": "https://github.com/meta-models/muse-inference/releases",
           "claim": "Latest release lookup did not resolve to a stable tagged release; not evidence that no versions exist.",
           "reviewedAt": "2026-12-25"
         }
       ],
-      "notes": "Muse-family launcher/server backed by ExecuTorch and native kernels. macOS26.2+ Apple, Linux x64 glibc2.34+/CUDA13.2 or ROCm10.0; INT4 CUDA vision SM80+, NVFP4 SM120 only. Large 30B model fit not established; avoid counting as separate lineage."
+      "notes": "Muse-family launcher/server backed by ExecuTorch and native kernels. macOS26.2+ Apple, Linux x64 glibc2.34+/CUDA13.2 or ROCm10.0; Pinned Glimmer 1.5 INT4 CUDA text and vision variants declare min SM80, NVFP4 SM120 only. Named loopback protocol metadata only; no native identity or execution. Large 30B model fit not established; avoid counting as separate lineage."
     },
     {
       "id": "openai-compatible",
