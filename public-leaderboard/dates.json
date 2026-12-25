@@ -886,6 +886,24 @@
       "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
       "recordedAt": "2026-12-25T01:07:22.997Z",
       "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "e82e3786efb45b7c96c6896d0bf78c384f1149ff9bce277985bf33c79949cd65",
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "recordedAt": "2026-12-25T01:38:27.403Z",
+      "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "ff7b21c787604fa393f9ed5947ceca9ccdd19252affc7f72d8d71d343b6e3d6e",
+      "protocolSha256": "29d1d349b342233a58afa15fef4076e6cf78b2db0386b03462a963c32888a26e",
+      "recordedAt": "2026-12-25T01:38:06.263Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "ff7b21c787604fa393f9ed5947ceca9ccdd19252affc7f72d8d71d343b6e3d6e",
+      "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
+      "recordedAt": "2026-12-25T01:38:08.084Z",
+      "evidence": "guarded-run-record-at"
     }
   ]
 }

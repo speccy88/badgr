@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "e82e3786efb45b7c96c6896d0bf78c384f1149ff9bce277985bf33c79949cd65",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "echos-keeper/smollm2-1.7b-distilled-gpt-oss-20b-Q8_0-GGUF",
+    "revision": "1a39ee507174a012a5f048d8e80425e633275690",
+    "artifactSha256": "5d3127dfe843c3824a7188eaf6f463192a8439482fd47faf11d1a3fded1adbfc",
+    "architectureFamily": "llama",
+    "architectureKind": "dense",
+    "totalParameters": 1711376384,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/echos-keeper/smollm2-1.7b-distilled-gpt-oss-20b-Q8_0-GGUF/revision/1a39ee507174a012a5f048d8e80425e633275690?blobs=true",
+        "sha256": "f137c1f2eed2391a227286047277d89b32c8045a4396e6bc5749fac997ea8b22",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      },
+      {
+        "kind": "pinned-card",
+        "sourceUrl": "https://huggingface.co/echos-keeper/smollm2-1.7b-distilled-gpt-oss-20b-Q8_0-GGUF/raw/1a39ee507174a012a5f048d8e80425e633275690/README.md",
+        "sha256": "029c41cc865388231b5819318bf6255bbe729f9a7394f73ea4e0ab5b62567b64",
+        "fields": [
+          "architectureFamily"
+        ]
+      },
+      {
+        "kind": "pinned-config",
+        "sourceUrl": "https://huggingface.co/sidcraftscode/smollm2-1.7b-distilled-gpt-oss-20b/raw/3162b660ed957b236b95bef9b3bee2a2c46e1c1b/config.json",
+        "sha256": "06045ac18883bc650a7c28e793a686ea624ebbdb727c7db81b7653f3bc3bd2ea",
+        "fields": [
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}
