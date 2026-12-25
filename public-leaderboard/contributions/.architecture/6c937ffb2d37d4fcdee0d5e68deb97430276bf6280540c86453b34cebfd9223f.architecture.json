@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "6c937ffb2d37d4fcdee0d5e68deb97430276bf6280540c86453b34cebfd9223f",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "mohammadjafari-dev/local-ai-toolkit",
+    "revision": "c404781b98e18b302eff3e1abfb3e663b92bc88f",
+    "artifactSha256": "9165a5218aff1dcf9b48c49b9555379ed7ec901d55543c80e9cafac0af40d047",
+    "architectureFamily": "phi3",
+    "architectureKind": "unknown",
+    "totalParameters": null,
+    "activeParameters": null,
+    "parameterScope": null,
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "gguf-header",
+        "sourceUrl": "https://huggingface.co/mohammadjafari-dev/local-ai-toolkit/resolve/c404781b98e18b302eff3e1abfb3e663b92bc88f/4-Document_Analysis_and_RAG/3-GraphRAG_Extractors/NuExtract_1_5_GraphRAG_Extractor/NuExtract-v1.5-Q8_0.gguf",
+        "sha256": "3fe7dac72b2f0e21cc8c0db4dd0bf3a980f454f22b2ae29363664a84b0ae2e74",
+        "fields": [
+          "architectureFamily"
+        ]
+      }
+    ]
+  }
+}
