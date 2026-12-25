@@ -175,7 +175,14 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
    let row;
    if(o.endpoint){if(o.sha256)throw Error('Endpoint probes cannot claim a binary SHA');const adapter=createAttachedEngineAdapter(o.engine,{baseURL:o.endpoint,catalog:ENGINE_CATALOG_SEED});row=await adapter.probe({signal:abort.signal});}
    else row=await probeEngineAdapter(o.engine,{binary:o.binary,expectedSha256:o.sha256,signal:abort.signal,catalog:ENGINE_CATALOG_SEED});
-   if(o.archive&&!abort.signal.aborted){const {archiveEngineCapability}=await import('./engine-observation-archive.js');release=acquireLock(dir);store=await openStore(dir);const archiveId=archiveEngineCapability({store,record:row});print({...row,archiveId});}else print(row);
+   if(o.archive&&!abort.signal.aborted){
+    const {archiveEngineCapability}=await import('./engine-observation-archive.js');
+    if(!abort.signal.aborted){
+     release=acquireLock(dir);store=await openStore(dir);
+     if(!abort.signal.aborted){const archiveId=archiveEngineCapability({store,record:row});print({...row,archiveId});return row.availability==='probe-verified'?0:2;}
+    }
+   }
+   print(row);
    return abort.signal.aborted?130:row.availability==='probe-verified'?0:2;
   }
   if(command==='engine-managed-plan'){

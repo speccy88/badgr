@@ -21,21 +21,24 @@ function metadataGet(endpoint,suffix,signal,apiKey){
  return new Promise((resolve,reject)=>{
   const transport=endpoint.protocol==='https:'?https:http;
   const headers={host:endpoint.host,accept:'application/json','accept-encoding':'identity',connection:'close',...(apiKey?{authorization:'Bearer '+apiKey}:{})};
-  let req;const rejectWith=code=>{reject(fail(code));req?.destroy();};
+  let req,settled=false,size=0;const parts=[];
+  const rejectWith=code=>{if(settled)return;settled=true;parts.length=0;reject(fail(code));req?.destroy();};
+  const resolveWith=value=>{if(settled)return;settled=true;parts.length=0;resolve(value);};
   try{
    req=transport.request({protocol:endpoint.protocol,hostname:endpoint.hostname,port:endpoint.port,path:endpoint.path+suffix,method:'GET',agent:false,maxHeaderSize:MAX_HEADER,headers,servername:endpoint.servername,rejectUnauthorized:true,signal},res=>{
+    // Install terminal listeners even if we reject headers/status immediately.
+    res.on('error',()=>rejectWith('incomplete-response'));
+    res.on('aborted',()=>rejectWith('incomplete-response'));
+    if(settled){res.destroy();return;}
     if(res.statusCode>=300&&res.statusCode<400)return rejectWith('redirect-denied');
     if(res.statusCode!==200)return rejectWith('http-status');
     const type=res.headers['content-type'],encoding=res.headers['content-encoding'],length=res.headers['content-length'];
     if(typeof type!=='string'||!/^application\/json(?:\s*;[^\r\n]*)?$/i.test(type)||encoding!==undefined&&encoding!=='identity')return rejectWith('unsupported-response');
     if(length!==undefined&&(!/^\d+$/.test(length)||Number(length)>MAX_BODY))return rejectWith('body-limit');
-    let size=0;const parts=[];
-    res.on('data',chunk=>{size+=chunk.length;if(size>MAX_BODY)return rejectWith('body-limit');parts.push(chunk);});
-    res.on('error',()=>rejectWith('incomplete-response'));
-    res.on('aborted',()=>rejectWith('incomplete-response'));
-    res.on('end',()=>{if(!res.complete||signal.aborted)return rejectWith('incomplete-response');try{const text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts));resolve(JSON.parse(text));}catch{rejectWith('invalid-json');}});
+    res.on('data',chunk=>{if(settled)return;size+=chunk.length;if(size>MAX_BODY)return rejectWith('body-limit');parts.push(chunk);});
+    res.on('end',()=>{if(settled)return;if(!res.complete||signal.aborted)return rejectWith('incomplete-response');try{const text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts));resolveWith(JSON.parse(text));}catch{rejectWith('invalid-json');}});
    });
-   req.on('error',e=>reject(fail(e?.code==='HPE_HEADER_OVERFLOW'?'header-limit':'connection-failed')));
+   req.on('error',e=>rejectWith(e?.code==='HPE_HEADER_OVERFLOW'?'header-limit':'connection-failed'));
    req.end();
   }catch{rejectWith('connection-failed');}
  });

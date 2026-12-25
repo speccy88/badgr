@@ -59,3 +59,15 @@ test('actual CLI archives a categorical failed borrowed capability and never sto
   const archive=JSON.parse((await run(process.execPath,[cli,'enhance','engine-archive','--home',home],{timeout:10000})).stdout);assert.equal(archive.local.length,0);assert.equal(archive.capabilities.length,1);assert.equal(archive.capabilities[0].availability,'probe-failed');assert.equal(archive.capabilities[0].admissionState,'blocked');assert.equal(archive.capabilities[0].measurementScope,'none-metadata-only');assert.doesNotMatch(JSON.stringify(archive),/synthetic-private-endpoint-body|127\.0\.0\.1/);
  });}finally{await fs.rm(root,{recursive:true,force:true});}
 });
+test('early status/header rejection and later peer reset settle once, consume terminal errors, and discard partial body',async()=>{
+ for(const [status,headers,reason] of [[503,{'Content-Type':'application/json'},'http-status'],[200,{'Content-Type':'text/plain'},'unsupported-response'],[200,{'Content-Type':'application/json','Content-Length':String(2*2**20+1)},'body-limit'],[200,{'Content-Type':'application/json','Content-Length':'20'},'incomplete-response']]){
+  await fixture((req,res)=>{res.writeHead(status,headers);res.write('x');const socket=res.socket;setTimeout(()=>socket.destroy(),30);},async url=>{checkFailed(await row('vllm',url).probe(),reason);await new Promise(resolve=>setTimeout(resolve,50));});
+ }
+});
+test('actual CLI cancellation during socket body never appends the requested archive or creates its home',async()=>{
+ const {enhancedCli}=await import('../../src/enhanced/cli.js'),root=await fs.mkdtemp(path.join(os.tmpdir(),'badgr-endpoint-cancel-')),home=path.join(root,'private'),output=[];
+ try{await fixture((req,res)=>{res.writeHead(200,{'Content-Type':'application/json'});res.write('{"models":[');setTimeout(()=>process.emit('SIGINT'),20);},async url=>{
+  const code=await enhancedCli(['engine-probe','--home',home,'--engine','ollama','--endpoint',url,'--archive'],{say:x=>output.push(x),err:x=>assert.fail(x)});
+  assert.equal(code,130);assert.equal(output.length,1);const v=JSON.parse(output[0]);checkFailed(v,'cancelled');assert.equal(v.archiveId,undefined);await assert.rejects(fs.stat(home),{code:'ENOENT'});
+ });}finally{await fs.rm(root,{recursive:true,force:true});}
+});
