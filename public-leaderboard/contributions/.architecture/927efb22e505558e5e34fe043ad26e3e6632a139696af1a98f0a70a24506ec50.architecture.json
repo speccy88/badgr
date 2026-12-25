@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "927efb22e505558e5e34fe043ad26e3e6632a139696af1a98f0a70a24506ec50",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "bartowski/katanemo_Arch-Function-Chat-7B-GGUF",
+    "revision": "61b9c2abc88da9c9b11b7a906d08037e77ea1567",
+    "artifactSha256": "b2b16d995a66aae15abd106bd6a00192aff68c619bfd17665cb0fa80b1f52943",
+    "architectureFamily": "qwen2",
+    "architectureKind": "dense",
+    "totalParameters": 7615616512,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/bartowski/katanemo_Arch-Function-Chat-7B-GGUF/revision/61b9c2abc88da9c9b11b7a906d08037e77ea1567?blobs=true",
+        "sha256": "130d31e31bb21a66dc14c3f10057d13eebf472b06e9232b10c3d08076372be0e",
+        "fields": [
+          "architectureFamily",
+          "architectureKind",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}

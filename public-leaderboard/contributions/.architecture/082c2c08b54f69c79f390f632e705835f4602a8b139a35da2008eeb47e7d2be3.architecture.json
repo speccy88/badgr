@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "082c2c08b54f69c79f390f632e705835f4602a8b139a35da2008eeb47e7d2be3",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "saidutta69/Qwen2.5-Coder-3B-Instruct-heretic",
+    "revision": "00a9cafad1806b89a4891af4e6e387672eb1f7d5",
+    "artifactSha256": "16893d8913995e1f665c07272a06b559d7cbe3d3f290e1247be9ffff6ab4e1ef",
+    "architectureFamily": "qwen2",
+    "architectureKind": "dense",
+    "totalParameters": null,
+    "activeParameters": null,
+    "parameterScope": null,
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "gguf-header",
+        "sourceUrl": "https://huggingface.co/saidutta69/Qwen2.5-Coder-3B-Instruct-heretic/resolve/00a9cafad1806b89a4891af4e6e387672eb1f7d5/qwen-heretic-Q5_K_M.gguf",
+        "sha256": "bc25df20dae3f3cdd226be66370b708020be14685b82f8144854dec59702dfcd",
+        "fields": [
+          "architectureFamily",
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "e3d71826354a68ab410d47a1930d46455beb070661a25ce76cd23af34ebe11c3",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "second-state/Yi-6B-Chat-GGUF",
+    "revision": "7b02f12a0dcbecbecdf421b4add19dc383b2bac1",
+    "artifactSha256": "638bb22db311dec304a100f08481b20d2c735bc1e16d3c38c6badd1a6d141a3a",
+    "architectureFamily": "llama",
+    "architectureKind": "unknown",
+    "totalParameters": 6061035520,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/second-state/Yi-6B-Chat-GGUF/revision/7b02f12a0dcbecbecdf421b4add19dc383b2bac1?blobs=true",
+        "sha256": "5e2cf2acef7259f19ae2d8619494cb09fdb518de0992da95b843f3f0ef832f50",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}

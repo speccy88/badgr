@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "a3a22f10a7de9e2b6c6ce4f0fad01bb2e7ff94004c680c53993886bfdef78a61",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "CISCai/Qwen2.5-Coder-7B-Instruct-SOTA-GGUF",
+    "revision": "7e257ade884d574b8804dd5e8f8c28d9649741e7",
+    "artifactSha256": "ec775a1e7a71623e9bcbe180cb93eefcb324653827bdbb0679eca5cc89ae401d",
+    "architectureFamily": "qwen2",
+    "architectureKind": "dense",
+    "totalParameters": null,
+    "activeParameters": null,
+    "parameterScope": null,
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "gguf-header",
+        "sourceUrl": "https://huggingface.co/CISCai/Qwen2.5-Coder-7B-Instruct-SOTA-GGUF/resolve/7e257ade884d574b8804dd5e8f8c28d9649741e7/Qwen2.5-Coder-7B-Instruct.IQ4_XS.gguf",
+        "sha256": "2ff071d23f6cdd99fb593f5918b0ed63ae391abce3b14e16552efff2775d3d85",
+        "fields": [
+          "architectureFamily",
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}

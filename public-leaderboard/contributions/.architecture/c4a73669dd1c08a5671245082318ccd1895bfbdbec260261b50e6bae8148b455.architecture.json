@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "c4a73669dd1c08a5671245082318ccd1895bfbdbec260261b50e6bae8148b455",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "Xylolabs/Qwen3-VL-8B-Instruct-GGUF",
+    "revision": "f7c7a0aec7d35b6eb4aa1a8391fdcf0ee02fc3e7",
+    "artifactSha256": "025d9e4888d5bd18a8c68a32e1b999aa4f8a901e817b97d798d21c5ef0aa9976",
+    "architectureFamily": "qwen3vl",
+    "architectureKind": "unknown",
+    "totalParameters": null,
+    "activeParameters": null,
+    "parameterScope": null,
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "gguf-header",
+        "sourceUrl": "https://huggingface.co/Xylolabs/Qwen3-VL-8B-Instruct-GGUF/resolve/f7c7a0aec7d35b6eb4aa1a8391fdcf0ee02fc3e7/Qwen3-VL-8B-Instruct-Q3_K_M.gguf",
+        "sha256": "08624c3a47366e7db6b6e7d08517596911a60ca3f4009cca7650aa5e6644e4f2",
+        "fields": [
+          "architectureFamily"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "40a56e5e2168f9698cb65f778cd6cfd352c8b385f0a313c2fd5c93c87e2079ce",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "Mawdistical-S1/Synica-12B-GGUF",
+    "revision": "bd48351e534a420ab0ec7f8bc1b0e3acec32355d",
+    "artifactSha256": "f5ced23b48b25bada1bce1cd29d0922e8ef51e47c8e08d14f431991009a8e81c",
+    "architectureFamily": "gemma4",
+    "architectureKind": "unknown",
+    "totalParameters": 11907350576,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/Mawdistical-S1/Synica-12B-GGUF/revision/bd48351e534a420ab0ec7f8bc1b0e3acec32355d?blobs=true",
+        "sha256": "436e107a2da2086e7165b2e6ec13a0782a132263b19c582f145381bafc9fb32a",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}

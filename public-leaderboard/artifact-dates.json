@@ -171,6 +171,78 @@
       "releaseDate": "2025-01-27",
       "sourceUrl": "https://qwenlm.github.io/blog/qwen2.5-1m/",
       "evidence": "legacy-reviewed-publisher-release-link"
+    },
+    {
+      "repository": "bartowski/katanemo_Arch-Function-Chat-7B-GGUF",
+      "revision": "61b9c2abc88da9c9b11b7a906d08037e77ea1567",
+      "artifactSha256": "b2b16d995a66aae15abd106bd6a00192aff68c619bfd17665cb0fa80b1f52943",
+      "model": "katanemo/Arch-Function-Chat-7B",
+      "releaseDate": null,
+      "sourceUrl": "https://huggingface.co/bartowski/katanemo_Arch-Function-Chat-7B-GGUF/resolve/61b9c2abc88da9c9b11b7a906d08037e77ea1567/katanemo_Arch-Function-Chat-7B-IQ4_XS.gguf",
+      "evidence": "pinned-artifact-model-identity"
+    },
+    {
+      "repository": "hexera-org/GmshNet-8B-v0.1-GGUF",
+      "revision": "e3c18340986fabf1d61dfacf8c1313ffbbf538dd",
+      "artifactSha256": "c05b41f1c6116bcc7601568c99a85199d926e9f530af760c40b1860b6c042d06",
+      "model": "hexera-org/GmshNet-8B-v0.1",
+      "releaseDate": null,
+      "sourceUrl": "https://huggingface.co/hexera-org/GmshNet-8B-v0.1-GGUF/resolve/e3c18340986fabf1d61dfacf8c1313ffbbf538dd/GmshNet-8B-v0.1-IQ3_XXS.gguf",
+      "evidence": "pinned-artifact-model-identity"
+    },
+    {
+      "repository": "Xylolabs/Qwen3-VL-8B-Instruct-GGUF",
+      "revision": "f7c7a0aec7d35b6eb4aa1a8391fdcf0ee02fc3e7",
+      "artifactSha256": "025d9e4888d5bd18a8c68a32e1b999aa4f8a901e817b97d798d21c5ef0aa9976",
+      "model": "Qwen/Qwen3-VL-8B-Instruct",
+      "releaseDate": "2025-10-15",
+      "sourceUrl": "https://github.com/QwenLM/Qwen3-VL",
+      "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "saidutta69/Qwen2.5-Coder-3B-Instruct-heretic",
+      "revision": "00a9cafad1806b89a4891af4e6e387672eb1f7d5",
+      "artifactSha256": "16893d8913995e1f665c07272a06b559d7cbe3d3f290e1247be9ffff6ab4e1ef",
+      "model": "saidutta69/Qwen2.5-Coder-3B-Instruct-heretic",
+      "releaseDate": null,
+      "sourceUrl": "https://huggingface.co/saidutta69/Qwen2.5-Coder-3B-Instruct-heretic/resolve/00a9cafad1806b89a4891af4e6e387672eb1f7d5/qwen-heretic-Q5_K_M.gguf",
+      "evidence": "pinned-artifact-model-identity"
+    },
+    {
+      "repository": "Mawdistical-S1/Synica-12B-GGUF",
+      "revision": "bd48351e534a420ab0ec7f8bc1b0e3acec32355d",
+      "artifactSha256": "f5ced23b48b25bada1bce1cd29d0922e8ef51e47c8e08d14f431991009a8e81c",
+      "model": "Mawdistical-S1/Synica-12B-GGUF",
+      "releaseDate": null,
+      "sourceUrl": "https://huggingface.co/Mawdistical-S1/Synica-12B-GGUF/resolve/bd48351e534a420ab0ec7f8bc1b0e3acec32355d/Synica-12B-IQ1_S.gguf",
+      "evidence": "pinned-artifact-model-identity"
+    },
+    {
+      "repository": "eaddario/Ministral-3-14B-Reasoning-2512-GGUF",
+      "revision": "f2a5c4a6dc0e6b6e40a23041de08be3ab5624a87",
+      "artifactSha256": "e91aa66959a48cedb28db6d225f67756ff62cb4b0333f4df24882ee57f8e016c",
+      "model": "mistralai/Ministral-3-14B-Reasoning-2512",
+      "releaseDate": "2025-12-02",
+      "sourceUrl": "https://legal.mistral.ai/ai-governance/models/ministral-3-14b/",
+      "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "CISCai/Qwen2.5-Coder-7B-Instruct-SOTA-GGUF",
+      "revision": "7e257ade884d574b8804dd5e8f8c28d9649741e7",
+      "artifactSha256": "ec775a1e7a71623e9bcbe180cb93eefcb324653827bdbb0679eca5cc89ae401d",
+      "model": "Qwen/Qwen2.5-Coder-7B-Instruct",
+      "releaseDate": "2024-11-12",
+      "sourceUrl": "https://qwenlm.github.io/blog/qwen2.5-coder-family/",
+      "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "second-state/Yi-6B-Chat-GGUF",
+      "revision": "7b02f12a0dcbecbecdf421b4add19dc383b2bac1",
+      "artifactSha256": "638bb22db311dec304a100f08481b20d2c735bc1e16d3c38c6badd1a6d141a3a",
+      "model": "01-ai/Yi-6B-Chat",
+      "releaseDate": "2023-11-23",
+      "sourceUrl": "https://github.com/01-ai/Yi",
+      "evidence": "publisher-release-announcement"
     }
   ]
 }

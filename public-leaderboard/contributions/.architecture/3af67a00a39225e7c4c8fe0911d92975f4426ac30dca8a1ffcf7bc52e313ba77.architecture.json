@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "3af67a00a39225e7c4c8fe0911d92975f4426ac30dca8a1ffcf7bc52e313ba77",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "eaddario/Ministral-3-14B-Reasoning-2512-GGUF",
+    "revision": "f2a5c4a6dc0e6b6e40a23041de08be3ab5624a87",
+    "artifactSha256": "e91aa66959a48cedb28db6d225f67756ff62cb4b0333f4df24882ee57f8e016c",
+    "architectureFamily": "mistral3",
+    "architectureKind": "unknown",
+    "totalParameters": null,
+    "activeParameters": null,
+    "parameterScope": null,
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "gguf-header",
+        "sourceUrl": "https://huggingface.co/eaddario/Ministral-3-14B-Reasoning-2512-GGUF/resolve/f2a5c4a6dc0e6b6e40a23041de08be3ab5624a87/Ministral-3-14B-Reasoning-2512-IQ2_XXS.gguf",
+        "sha256": "8ab8d7e0d6a218c24ad7f47cf4dfd5acb175ea8a534e146996aaf456efe5591b",
+        "fields": [
+          "architectureFamily"
+        ]
+      }
+    ]
+  }
+}

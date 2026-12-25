@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "9acbdba5bf54b8d1272f6465cf1aed1860dc74b809c93510263059f79277057f",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "hexera-org/GmshNet-8B-v0.1-GGUF",
+    "revision": "e3c18340986fabf1d61dfacf8c1313ffbbf538dd",
+    "artifactSha256": "c05b41f1c6116bcc7601568c99a85199d926e9f530af760c40b1860b6c042d06",
+    "architectureFamily": "mistral3",
+    "architectureKind": "unknown",
+    "totalParameters": 8489553920,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/hexera-org/GmshNet-8B-v0.1-GGUF/revision/e3c18340986fabf1d61dfacf8c1313ffbbf538dd?blobs=true",
+        "sha256": "33fc092b9ffdf061ad0f4e0f561b80147a774423fee4525d45dd400a0c75af5e",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}
