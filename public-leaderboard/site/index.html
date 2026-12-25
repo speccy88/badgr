@@ -34,6 +34,7 @@
 </div>
 <p class="muted">Cumulative coverage resume: distinct finalized multi-load measurements only. Partial coverage is informational; absent results remain unmeasured.</p>
 <div id="match-note" class="notice" role="status">Mixed observations are informatively ordered, not ranked. Select an exact protocol for matched comparisons.</div>
+<p id="python-domain-note" class="muted" hidden></p>
 <div class="section-head result-count"><span id="shown" aria-live="polite">Loading benchmarks…</span><span class="muted">Measured submissions · exact denominators</span></div>
 <div class="table-scroll" tabindex="0" aria-label="Scrollable benchmark results">
 <table id="benchmark-table" class="compact-columns"><thead><tr id="heads"></tr></thead><tbody id="results"></tbody></table>
@@ -42,6 +43,7 @@
 <details id="domain-matrix-panel" class="domain-matrix-panel">
 <summary>All-domain evidence matrix</summary>
 <p>One row per exact scorecard, or an explicit missing-evidence row. Uses the explorer's current filters. Distinct dedicated, legacy and cumulative protocols remain separate. Measured domains appear first by default; click a domain to sort only complete measured domain percentages (incomplete and missing last); partial cells show observed successes and coverage, not a full-domain score; this is informational ordering, never a cross-protocol rank.</p>
+<p class="muted"><strong>Python tasks are strict agent-task outcomes, not a general Python rating.</strong> In the dedicated domain-scorecard-v1 and its cumulative reports, the model must use native write_file, save code that passes hidden tests, and reply exactly DONE. A measured 0% only means none of the measured tasks met every requirement. Direct chat-only code generation was not measured by this protocol.</p>
 <label>Evidence view<select id="matrix-tier"><option value="all">All visible scorecards</option><option value="measured">Measured scorecards only</option><option value="dedicated-measured">Measured dedicated / cumulative only</option><option value="dedicated">Dedicated domain / professional</option><option value="coverage-resume-v1">Finalized cumulative coverage</option><option value="legacy-partial">Legacy partial</option><option value="missing">No visible scorecard</option></select></label>
 <p id="matrix-count" role="status" class="muted"></p>
 <div class="table-scroll" tabindex="0" aria-label="Scrollable domain coverage matrix"><table id="domain-matrix"><thead><tr id="matrix-heads"></tr></thead><tbody id="matrix-results"></tbody></table></div>

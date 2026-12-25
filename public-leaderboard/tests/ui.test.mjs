@@ -20,7 +20,7 @@ class E {
  dispatch(name){this.events[name]?.()}
 }
 async function ui(row,dates={schemaVersion:1,releases:[],tests:[]},view='grouped',generalObservations=[],architecture={schemaVersion:1,models:[]}){
- const ids=['count-hardware','count-models','count-results','count-submissions','date-coverage','coverage-hidden','show-coverage-only','hardware-cards','all-hardware','hardware','model','backend','version','quantization','architecture','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty','rating-agentic-rows','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-agentic-note','rating-general-rows','rating-general-profile','rating-general-sort','rating-general-direction','rating-general-note'];
+ const ids=['count-hardware','count-models','count-results','count-submissions','date-coverage','python-domain-note','coverage-hidden','show-coverage-only','hardware-cards','all-hardware','hardware','model','backend','version','quantization','architecture','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty','rating-agentic-rows','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-agentic-note','rating-general-rows','rating-general-profile','rating-general-sort','rating-general-direction','rating-general-note'];
  const options=['hardware','model','backend','version','quantization','architecture','context','suite','workload','protocol','sort','direction','secondary','view','columns','domain','domain-protocol','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-general-profile','rating-general-sort','rating-general-direction'];
  const map=Object.fromEntries(ids.map(id=>[id,new E(options.includes(id)?'select':'div')]));
  map.sort.append(...['hardware','model','peak','limit','speed','quality','useful'].map(x=>new E('option',x,x)));map.sort.value='hardware';
@@ -289,4 +289,18 @@ test('exact architecture evidence is compact, filterable and separates declared 
  change(m,'architecture','hybrid-dense');assert.ok(m.results.children.length>0);assert.ok(m.results.children.every(row=>text(row).includes('Architecture: Hybrid · dense')&&text(row).includes('(repo)')));
  change(m,'architecture','unknown');assert.ok(m.results.children.length>0);assert.ok(m.results.children.every(row=>text(row).includes('Architecture: Unknown')));
  const wrong=structuredClone(c[0]);wrong.model.artifactSha256='e'.repeat(64);const unmatched=await ui(wrong,undefined,'decision',[],traits);assert.match(text(cell(unmatched,0,'model')),/Architecture: Unknown/);
+});
+
+test('Python domain explicitly explains strict tool workflow and separate unmeasured direct-code ability without altering scores',async()=>{
+ const {loadContributions}=await import('../build.mjs');
+ const rows=await loadContributions(),m=await ui(rows,undefined,'observations');
+ assert.equal(m['python-domain-note'].hidden,true);
+ change(m,'domain','python_coding');assert.equal(m['python-domain-note'].hidden,false);
+ assert.match(m['python-domain-note'].textContent,/native write_file.*hidden tests.*exact final reply DONE.*0% strict task score.*direct chat response.*not measured/);
+ const n=m.results.children.length;assert.ok(n>0);assert.ok(m.results.children.some((_,i)=>/0%|0\/[1-3] observed/.test(text(cell(m,i,'domainQuality')))));
+ m['domain-matrix-panel'].open=true;m['domain-matrix-panel'].dispatch('toggle');const idx=m['matrix-heads'].children.findIndex(h=>h.attrs['data-key']==='python_coding');
+ assert.match(text(m['matrix-heads'].children[idx]),/Python tasks \(strict\)/);
+ assert.ok(m['matrix-results'].children.some(row=>typeof row.children[idx].title==='string'&&row.children[idx].title.includes('native write_file')));
+ change(m,'domain','science');assert.equal(m['python-domain-note'].hidden,true);m.reset.dispatch('click');assert.equal(m['python-domain-note'].hidden,true);
+ const html=await fs.readFile(new URL('../site/index.html',import.meta.url),'utf8');assert.match(html,/Python tasks are strict agent-task outcomes, not a general Python rating/);
 });
