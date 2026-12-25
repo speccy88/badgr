@@ -3,7 +3,7 @@
 // filesystem mutation, arbitrary command, credential lookup or cleanup.
 import fs from 'node:fs/promises';
 import {constants as F} from 'node:fs';
-import path from 'node:path';
+import {posix as path} from 'node:path'; // Darwin proof paths are always POSIX, including portable review fixtures.
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createHash} from 'node:crypto';
@@ -13,7 +13,7 @@ import {downloadHfGguf,isOrdinarySingleFileGguf} from './hf-download.js';
 import {fromGguf,readBoundedGgufMetadata} from './gguf.js';
 import {comparePinnedShape} from './resumable-header.js';
 const exec=promisify(execFile),G=2**30,M=2**20;
-const req=(v,m)=>{if(!v)throw Error(m)},hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v),uuid=v=>typeof v==='string'&&/^[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}$/.test(v),canonical=v=>typeof v==='string'&&path.isAbsolute(v)&&path.normalize(v)===v&&!/[\u0000-\u001f\u007f]/.test(v),inside=(root,p)=>canonical(p)&&p.startsWith(root+path.sep);
+const req=(v,m)=>{if(!v)throw Error(m)},hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v),uuid=v=>typeof v==='string'&&/^[A-Fa-f0-9]{8}-(?:[A-Fa-f0-9]{4}-){3}[A-Fa-f0-9]{12}$/.test(v),canonical=v=>typeof v==='string'&&path.isAbsolute(v)&&path.normalize(v)===v&&!v.endsWith('/')&&!/[\\\u0000-\u001f\u007f]/.test(v),inside=(root,p)=>canonical(p)&&p.startsWith(root+path.sep);
 const equal=(a,b)=>stableHash(a??null)===stableHash(b??null);
 const native=()=>process.platform==='darwin'&&process.arch==='arm64'&&Number.isInteger(process.getuid?.())&&process.getuid()>0;
 const shape=(p,fields)=>p&&typeof p==='object'&&!Array.isArray(p)&&Object.keys(p).sort().join(',')===fields.split(',').sort().join(',');

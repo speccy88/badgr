@@ -10,14 +10,15 @@ import {benchmarkManagedEngine} from '../../src/enhanced/engine-platform.js';
 import {reconstructEngineResearchPreview,previewOwnedEngineResearch,validateEngineResearchReviewTicket,ENGINE_RESEARCH_OPT_IN} from '../../src/enhanced/engine-research-admission.js';
 const G=2**30, H=x=>stableHash(x),now=1700000000000;
 function fixture(home='/private-work'){
+ const targetPath=home.startsWith('/Volumes/')?path.posix:path;
  const files=[{path:'src/a.js',sha256:H('file'),gitBlob:'b'.repeat(40)}];
  const source={protocol:'verified-git-closure-v1',commit:'a'.repeat(40),files,closureDigest:H(files)};
- const pin={engineId:'llama.cpp',backend:'cuda',binary:path.join(home,'native','llama-server'),sha256:H('native')};
+ const pin={engineId:'llama.cpp',backend:'cuda',binary:targetPath.join(home,'native','llama-server'),sha256:H('native')};
  const settings={enabled:true,benchmarkMode:'inference',fitPolicy:'safe-fit',ssdMode:'off',runtime:'llama.cpp-cuda',binary:pin.binary,maxCandidates:1,maxModelGiB:8,minModelGiB:0,maxMemoryGiB:8,contextTokens:2048,maxRunMinutes:15,maxJobMinutes:10,query:'',researchMode:'off'};
  const hardware={source:'detected',platform:'linux',architecture:'x64',cpu:{model:'Intel Core i7'},memory:{totalBytes:8*G,availableBytes:6*G,unified:false},gpus:[{vendor:'nvidia',name:'NVIDIA RTX 2060 SUPER',totalBytes:8*G,freeBytes:7*G,unified:false}],disk:{freeBytes:10*G},runtimes:{'llama.cpp-cuda':{available:true,version:'1.2.3',hybrid:true}}};
  const cap=values=>({state:'verified',values,evidence:['native-advertisement']});
  const engine={engineId:'llama.cpp',adapterKind:'managed',availability:'probe-verified',admission:{state:'unverified'},identity:{version:'1.2.3',executableDigest:pin.sha256,probeDigest:H('probe')},capabilities:{formats:cap(['gguf']),backends:cap(['cuda']),optimizations:cap(['contextTokens','gpuLayers'])}};
- const sha=H('artifact'),file=path.join(home,'managed-models','model','model.gguf'),shape={metadataComplete:true,metadataSource:'gguf-header',architecture:'llama',layers:4,hiddenSize:256,attentionHeads:4,kvHeads:2,keyHeadDim:64,valueHeadDim:64,contextLength:8192,vocabSize:256,totalParameters:1000000,quantization:'Q4_K_M'};
+ const sha=H('artifact'),file=targetPath.join(home,'managed-models','model','model.gguf'),shape={metadataComplete:true,metadataSource:'gguf-header',architecture:'llama',layers:4,hiddenSize:256,attentionHeads:4,kvHeads:2,keyHeadDim:64,valueHeadDim:64,contextLength:8192,vocabSize:256,totalParameters:1000000,quantization:'Q4_K_M'};
  const v={id:'variant',source:'huggingface',repo:'publisher/model',revision:'c'.repeat(40),format:'gguf',complete:true,weightBytes:2*G,quantization:'Q4_K_M',shape,files:[{path:'model.gguf',sizeBytes:2*G,sha256:sha}]};
  const proof={sha256:sha,path:file,dev:1,ino:2,size:2*G,mtimeMs:100,regular:true,symlink:false,singleLink:true,header:shape};
  const owned={sha256:sha,file,dev:1,ino:2,size:2*G,mtimeMs:100,sourceVariant:v};
