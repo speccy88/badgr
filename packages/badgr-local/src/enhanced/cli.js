@@ -45,6 +45,10 @@ const HELP=`Usage: badgr enhance <command> [options]
   engine-research-run --execute  Run one new exact already-owned candidate under guards
   engine-research-revoke --authorize
                                Permanently revoke v1 authorization without deleting history
+  darwin-helper-review --volume-root PATH --volume-uuid UUID --dry-run
+                               Review exact external source-bound helper (no compiler/model)
+  darwin-helper-review --volume-root PATH --volume-uuid UUID --build-helper --authorize
+                               Build only the reviewed SDK probe, no helper/model execution
   engine-managed-plan --config FILE --dry-run
                                Exact selected managed artifact/workload preview through existing scheduler
   probe --config FILE           Check a local runtime without starting/downloading models
@@ -103,7 +107,7 @@ Automation preferences (automation-config):
 
 Use Node.js 22.13+ for enhanced SQLite. Original 'badgr benchmark' stays unchanged.`;
 const automationOptions={'enabled':'enabled','interval-hours':'intervalHours','mode':'mode','retention':'retention','owned-cache-policy':'ownedCachePolicy','fit-policy':'fitPolicy','runtime':'runtime','binary':'binary','model-root':'modelRoots','min-model-gib':'minModelGiB','max-model-gib':'maxModelGiB','max-memory-gib':'maxMemoryGiB','cuda-load-margin-mib':'cudaLoadMarginMiB','ssd-mode':'ssdMode','max-ssd-gib':'maxSsdGiB','ssd-cache-path':'ssdCachePath','max-download-gib':'maxDownloadGiB','max-candidates':'maxCandidates','max-run-minutes':'maxRunMinutes','query':'query','context-tokens':'contextTokens','max-context-tokens':'maxContextTokens','sandbox-image':'sandboxImage','allow-downloads':'allowDownloads','local-only':'localOnly','allow-missing-temperature':'allowMissingTemperature','discovery-repos':'discoveryRepos','discovery-pages':'discoveryPages','benchmark-mode':'benchmarkMode','research-mode':'researchMode','research-knobs':'researchKnobs','max-research-configs':'maxResearchConfigs','promotion-mode':'promotionMode','promotion-protocol':'promotionProtocol','practical-followup':'practicalFollowup','practical-followup-cases':'practicalFollowupCases','promotion-cases':'promotionCases','promotion-min-strict':'promotionMinStrict','promotion-min-correct-per-minute':'promotionMinCorrectPerMinute','max-job-minutes':'maxJobMinutes','ai-research':'aiResearch','ai-model':'aiModel','ai-daily-call-limit':'aiDailyCallLimit','ai-judge':'aiJudge','ai-judge-model':'aiJudgeModel','ai-judge-cases':'aiJudgeCases','policy-mode':'policyMode','policy-model':'policyModel','policy-daily-call-limit':'policyDailyCallLimit','max-pending-downloads':'maxPendingDownloads','stabilization-seconds':'stabilizationSeconds','stabilization-wait-seconds':'stabilizationWaitSeconds','delete-terminal-failures':'deleteTerminalFailures','staged-study':'stagedStudy','staged-study-hours':'stagedStudyHours','staged-study-minutes':'stagedStudyMinutes','domain-study':'domainStudy','domain-study-policy':'domainStudyPolicy','domain-cases':'domainCases','domain-minutes':'domainMinutes','domain-tier':'domainTier','domain-resume':'domainResume','domain-backfill':'domainBackfill','domain-backfill-reacquire':'domainBackfillReacquire','professional-cases':'professionalCases'};
-const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(Object.keys(automationOptions).filter(k=>k!=='model-root').map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true},'inventory-only':{type:'boolean'},'site-packages':{type:'string',multiple:true},engine:{type:'string'},sha256:{type:'string'},endpoint:{type:'string'},refresh:{type:'boolean'},archive:{type:'boolean'},'interval-minutes':{type:'string'},backend:{type:'string'},'cutoff-at':{type:'string'},authorize:{type:'boolean'},execute:{type:'boolean'}};
+const opts={home:{type:'string'},config:{type:'string'},file:{type:'string'},kind:{type:'string'},format:{type:'string'},port:{type:'string'},'dry-run':{type:'boolean'},help:{type:'boolean',short:'h'},force:{type:'boolean'},model:{type:'string'},...Object.fromEntries(Object.keys(automationOptions).filter(k=>k!=='model-root').map(k=>[k,{type:'string'}])),'model-root':{type:'string',multiple:true},'inventory-only':{type:'boolean'},'site-packages':{type:'string',multiple:true},engine:{type:'string'},sha256:{type:'string'},endpoint:{type:'string'},refresh:{type:'boolean'},archive:{type:'boolean'},'interval-minutes':{type:'string'},backend:{type:'string'},'cutoff-at':{type:'string'},authorize:{type:'boolean'},execute:{type:'boolean'},'volume-root':{type:'string'},'volume-uuid':{type:'string'},'build-helper':{type:'boolean'}};
 function configFile(f,maxBytes=4*1024*1024){
  if(!f)return {};
  const stat=fs.statSync(f);if(!stat.isFile()||stat.size>maxBytes)throw new Error('JSON file exceeds size limit');
@@ -131,6 +135,12 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   const dir=o.home??defaultEnhancedHome();
   if(o.help){say(HELP);return 0;}
   if(configCommands.has(command)&&!o.config)throw new Error('--config FILE required');
+  if(command==='darwin-helper-review'){
+   if(!Object.keys(o).every(k=>['home','volume-root','volume-uuid','build-helper','authorize','dry-run'].includes(k)))throw Error('Exact Darwin helper review options only');
+   if(o['dry-run']===true&&(o['build-helper']===true||o.authorize===true)||o['dry-run']!==true&&!(o['build-helper']===true&&o.authorize===true))throw Error('Use --dry-run or explicit --build-helper --authorize; helper is never executed');
+   const {reviewDarwinHelperBuild}=await import('./darwin-helper-build.js');
+   say(JSON.stringify(await reviewDarwinHelperBuild({home:dir,volumeRoot:o['volume-root'],volumeUuid:o['volume-uuid'],build:o['build-helper']===true,authorize:o.authorize===true,signal:abort.signal}),null,2));return 0;
+  }
   const researchCommands={
    'engine-research-review':['home'],'engine-research-status':['home'],
    'engine-research-authorize':['home','backend','sha256','cutoff-at','authorize'],
