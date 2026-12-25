@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "f702b1bc7f9a69dbc80ce85e55b8441a84b88726f84e550face87d6b95700483",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "bartowski/Rombos-Coder-V2.5-Qwen-7b-GGUF",
+    "revision": "04357af8953cf93fa70c228bf9894b6251fb904e",
+    "artifactSha256": "1e853c967a19009f64f8cfe01d87c7a8ad3b9bfcfa76055980364f9b91e4b51f",
+    "architectureFamily": "qwen2",
+    "architectureKind": "dense",
+    "totalParameters": 7615616512,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/bartowski/Rombos-Coder-V2.5-Qwen-7b-GGUF/revision/04357af8953cf93fa70c228bf9894b6251fb904e?blobs=true",
+        "sha256": "cf56ecb6128df9215e93e260d72087d1cfc8c0002d4abd2df86d3612dda6b4d3",
+        "fields": [
+          "architectureFamily",
+          "architectureKind",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}

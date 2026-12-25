@@ -261,6 +261,15 @@
       "releaseDate": "2024-05-26",
       "sourceUrl": "https://huggingface.co/shenzhi-wang/Mistral-7B-v0.3-Chinese-Chat",
       "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "bartowski/Rombos-Coder-V2.5-Qwen-7b-GGUF",
+      "revision": "04357af8953cf93fa70c228bf9894b6251fb904e",
+      "artifactSha256": "1e853c967a19009f64f8cfe01d87c7a8ad3b9bfcfa76055980364f9b91e4b51f",
+      "model": "rombodawg/Rombos-Coder-V2.5-Qwen-7b",
+      "releaseDate": null,
+      "sourceUrl": "https://huggingface.co/bartowski/Rombos-Coder-V2.5-Qwen-7b-GGUF/resolve/04357af8953cf93fa70c228bf9894b6251fb904e/Rombos-Coder-V2.5-Qwen-7b-IQ3_XS.gguf",
+      "evidence": "pinned-artifact-model-identity"
     }
   ]
 }
