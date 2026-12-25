@@ -141,3 +141,22 @@ test('incomplete GitHub search does not replace a successful source and malforme
   await fs.writeFile(file,bad,{mode:0o600});
   await assert.rejects(readEngineDiscoveryCache(home));await assert.rejects(writeEngineDiscoveryCache(home,previous));assert.equal(await fs.readFile(file,'utf8'),bad);
 });
+
+// Exercise the actual OS temp path spelling, not only its resolved form.
+test('native private temp spelling round-trips; arbitrary home and parent aliases remain blocked',async(t)=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'badgr-discovery-native-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const home=path.join(root,'actual');await fs.mkdir(home,{mode:0o700});
+  const state=await run({}, {fetchImpl:async()=>res({items:[item()]})});
+  assert.equal(await readEngineDiscoveryCache(home),null);await writeEngineDiscoveryCache(home,state);
+  assert.equal((await readEngineDiscoveryCache(home)).candidates[0].id,state.candidates[0].id);
+  const alias=path.join(root,'alias');
+  // Junctions are a real Windows reparse-point directory alias and do not
+  // require symlink privilege. Never accept them as selected/app ancestors.
+  await fs.symlink(await fs.realpath(home),alias,process.platform==='win32'?'junction':'dir');
+  const child=path.join(home,'child');await fs.mkdir(child,{mode:0o700});
+  for(const unsafe of [alias,path.join(alias,'child')]){
+    await assert.rejects(readEngineDiscoveryCache(unsafe),/Unsafe discovery cache home/);
+    await assert.rejects(writeEngineDiscoveryCache(unsafe,state),/Unsafe discovery cache home/);
+  }
+  assert.equal(await fs.readFile(path.join(home,'engine-discovery-v1.json'),'utf8').then(x=>JSON.parse(x).schemaVersion),1);
+});

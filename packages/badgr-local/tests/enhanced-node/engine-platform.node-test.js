@@ -93,7 +93,7 @@ test('actual private dashboard exposes read-only engine inventory and demonstrat
  try{
   live=await createDashboard({dir:path.join(root,'live'),port:0});const res=await fetch(live.url+'/api/engines');assert.equal(res.status,200);const data=await res.json();assert.ok(data.records.length>=39);assert.ok(data.records.every(x=>x.capabilities.backends.state==='unknown'));
   assert.equal((await fetch(live.url+'/engine-ui.js')).status,200);assert.match(await fetch(live.url+'/').then(r=>r.text()),/Inference engines/);assert.equal((await fetch(live.url+'/api/engines',{method:'POST'})).status,405);
-  demo=await createDashboard({dir:path.join(root,'demo'),port:0,demo:true});const d=await fetch(demo.url+'/api/engines').then(r=>r.json());assert.deepEqual(d.records,[]);assert.match(d.notice,/does not inspect/);const discovery=await fetch(live.url+'/api/engine-discovery').then(r=>r.json());assert.equal(discovery.status,'not-observed');assert.equal(discovery.candidateCount,0);assert.equal((await fetch(demo.url+'/api/engine-discovery').then(r=>r.json())).status,'demonstration-disabled');
+  demo=await createDashboard({dir:path.join(root,'demo'),port:0,demo:true});const d=await fetch(demo.url+'/api/engines').then(r=>r.json());assert.deepEqual(d.records,[]);assert.match(d.notice,/does not inspect/);const discoveryResponse=await fetch(live.url+'/api/engine-discovery');assert.equal(discoveryResponse.status,200);const discovery=await discoveryResponse.json();assert.equal(discovery.status,'not-observed');assert.equal(discovery.candidateCount,0);assert.equal((await fetch(demo.url+'/api/engine-discovery').then(r=>r.json())).status,'demonstration-disabled');
  }finally{await live?.close();await demo?.close();await fs.rm(root,{recursive:true,force:true});}
 });
 

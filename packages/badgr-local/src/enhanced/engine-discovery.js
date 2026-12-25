@@ -5,6 +5,7 @@ import path from 'node:path';
 import {constants as FS} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {ENGINE_CATALOG_SEED} from './engine-catalog-seed.js';
+import {canonicalPathEqual,exactStat,sameFullMetadata} from './file-identity.js';
 
 const GITHUB = 'https://api.github.com';
 const HF = 'https://huggingface.co';
@@ -333,18 +334,25 @@ export async function collectEngineDiscovery({seed=ENGINE_CATALOG_SEED,prior=nul
 
 async function validateHome(home){
   if(typeof home!=='string'||!path.isAbsolute(home))throw Error('Discovery cache requires selected absolute app home');
-  const resolved=path.resolve(home),st=await fs.lstat(resolved);
-  if(!st.isDirectory()||st.isSymbolicLink()||await fs.realpath(resolved)!==resolved)throw Error('Unsafe discovery cache home');
+  const resolved=path.resolve(home),st=await exactStat(o=>fs.lstat(resolved,o));
+  const actual=await fs.realpath(resolved);
+  // Darwin's OS-managed /var and /tmp aliases are legitimate, but no
+  // arbitrary ancestor or selected-directory symlink is accepted. Windows
+  // uses the shared local-drive canonical path normalization.
+  const alias=process.platform==='darwin'&&/^\/(?:var|tmp)\//.test(resolved)&&actual==='/private'+resolved;
+  if(!st.isDirectory()||st.isSymbolicLink()||!(canonicalPathEqual(actual,resolved)||alias))throw Error('Unsafe discovery cache home');
+  const target=await exactStat(o=>fs.lstat(actual,o));
+  if(!target.isDirectory()||target.isSymbolicLink()||!sameFullMetadata(st,target)||!canonicalPathEqual(await fs.realpath(actual),actual))throw Error('Unsafe discovery cache home identity');
   if(process.platform!=='win32'&&(st.mode&0o022||typeof process.getuid==='function'&&st.uid!==process.getuid()))throw Error('Unsafe discovery cache ownership');
-  return resolved;
+  return actual;
 }
 export async function readEngineDiscoveryCache(home){
   const base=await validateHome(home),file=path.join(base,CACHE_FILE);let handle;
   try{
-    const st=await fs.lstat(file);
+    const st=await exactStat(o=>fs.lstat(file,o));
     if(!st.isFile()||st.isSymbolicLink()||st.size>MAX_CACHE||process.platform!=='win32'&&(st.mode&0o077||typeof process.getuid==='function'&&st.uid!==process.getuid()))throw Error('Unsafe discovery cache');
     handle=await fs.open(file,FS.O_RDONLY|(FS.O_NOFOLLOW??0)|(FS.O_NONBLOCK??0));
-    const f=await handle.stat();if(f.ino!==st.ino||f.dev!==st.dev||!f.isFile()||f.size>MAX_CACHE)throw Error('Unsafe discovery cache');
+    const f=await exactStat(o=>handle.stat(o));if(!sameFullMetadata(f,st)||!f.isFile()||f.size>MAX_CACHE)throw Error('Unsafe discovery cache');
     const buf=Buffer.alloc(MAX_CACHE+1),{bytesRead}=await handle.read(buf,0,buf.length,0);
     if(bytesRead>MAX_CACHE)throw Error('Discovery cache exceeds bound');
     const state=JSON.parse(buf.subarray(0,bytesRead).toString('utf8'));if(state.schemaVersion!==1||!time(state.checkedAt)||!Array.isArray(state.sources)||!Array.isArray(state.candidates)||!Array.isArray(state.attempts)||!Array.isArray(state.versionHistory)||!Array.isArray(state.backoff))throw Error('Unknown discovery cache schema');
