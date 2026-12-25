@@ -21,6 +21,12 @@ const HARNESS=`import json\nfrom candidate import solve\nargs=json.loads(INPUT_J
 export const PYTHON_CONFIG_DIGEST=digest(PYTHON_CONFIG);
 export const PYTHON_PROTOCOL_DIGEST=digest({protocol:PYTHON_PROTOCOL,config:PYTHON_CONFIG,system:SYSTEM,harness:HARNESS,cases:PYTHON_CASES,scoring:'strict-json-value-marker-v2-single-source-semantic-format'});
 function exactCase(id){const c=PYTHON_CASES.find(x=>x.id===id);req(c,'Unknown Python coding case');return c;}
+// Same fixed existing hidden group harness, exposed for the separate dormant
+// VM judge. This does not alter the suite digest or existing native protocol.
+export function buildPythonSandboxGroup(id,index,marker){
+ const c=exactCase(id);req(Number.isInteger(index)&&index>=0&&index<c.groups.length&&/^BADGR_PYTHON_[a-f0-9-]{36}$/.test(marker),'Exact Python group and marker required');const g=c.groups[index];
+ return {code:'INPUT_JSON='+JSON.stringify(JSON.stringify(g.args))+'\nMARKER='+JSON.stringify(marker)+'\n'+HARNESS,expected:g.expected,inputDigest:stableHash(g.args)};
+}
 export const pythonCaseHash=id=>digest({protocol:PYTHON_PROTOCOL_DIGEST,case:exactCase(id)});
 export function buildPythonCodingRequest(id,modelAlias){const c=exactCase(id);req(typeof modelAlias==='string'&&modelAlias.length>0&&modelAlias.length<=180&&!/[\r\n]/.test(modelAlias),'Exact model alias required');return {model:modelAlias,messages:[{role:'system',content:SYSTEM},{role:'user',content:c.prompt}],seed:PYTHON_CONFIG.seed,max_tokens:PYTHON_CONFIG.maxTokens,temperature:0,top_p:1,top_k:40,min_p:0,repeat_penalty:1,chat_template_kwargs:{enable_thinking:false},cache_prompt:false,stream:true,stream_options:{include_usage:true}};}
 export function assertPythonCodingRequest(id,request){req(request&&digest(request)===digest(buildPythonCodingRequest(id,request.model)),'Python coding request differs from exact tool-free protocol');return true;}
@@ -77,7 +83,7 @@ export async function gradePythonCodingTrial({caseId,response,provenance,signal}
  signal?.throwIfAborted();const isolation=await sandbox.verifyPythonCoding({signal});req(uuid(isolation.verification?.containerNonce)&&clean(isolation.verification?.cleanup)&&isolation.verified===true&&isolation.adapter==='rootless-podman'&&isolation.imageId===provenance.sandboxImageId&&isolation.memoryMiB===256&&isolation.cpus===1&&isolation.maxPids===64,'Exact verified rootless Podman judge unavailable');
  const deadline=AbortSignal.any([AbortSignal.timeout(PYTHON_CONFIG.caseJudgeTimeoutMs),...(signal?[signal]:[])]);
  for(const [i,g] of c.groups.entries()){
-  deadline.throwIfAborted();const marker='BADGR_PYTHON_'+randomUUID(),code='INPUT_JSON='+JSON.stringify(JSON.stringify(g.args))+'\nMARKER='+JSON.stringify(marker)+'\n'+HARNESS;
+  deadline.throwIfAborted();const marker='BADGR_PYTHON_'+randomUUID(),{code}=buildPythonSandboxGroup(caseId,i,marker);
   const execution=await sandbox.executePythonCodingGroup({source:parsed.source,code,timeoutMs:PYTHON_CONFIG.groupTimeoutMs,signal:deadline});deadline.throwIfAborted();
   req(uuid(execution.containerNonce)&&uuid(execution.workspaceNonce)&&clean(execution.cleanup),'Python coding judge cleanup proof unavailable');const r=execution.result;
   const status=!resultShape(r)?'unmeasured':r.ok===true&&r.exitCode===0&&matchPythonGroupOutput(r.stdout,marker,g.expected)?'passed':'failed';groups.push(groupRow(i,status));

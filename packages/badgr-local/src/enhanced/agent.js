@@ -50,7 +50,7 @@ function bounded(cmd,args,{stdin='',timeoutMs=15000,maxOutput=MAX_OUTPUT, signal
     } catch(e){finish(e);}
   });
 }
-const TOOL_HANDLER=String.raw`
+export const TOOL_HANDLER=String.raw`
 import json, os, pathlib, csv, sqlite3, subprocess, sys, stat, base64
 root=pathlib.Path("/work")
 def path(s):
@@ -143,7 +143,7 @@ export const TOOLS=[
  schema('inspect_json','Parse a workspace JSON file',{path:S}),
  schema('simulated_api','Call the synthetic API; transient failures are observable and retryable',{resource:S})
 ];
-const PRECHECK=String.raw`
+export const PRECHECK=String.raw`
 import os,json,pathlib,socket
 interfaces=sorted(os.listdir('/sys/class/net')) if os.path.exists('/sys/class/net') else []
 # /proc/net/route and /proc/net/dev reveal namespace interfaces even if sysfs is absent.
