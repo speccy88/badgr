@@ -88,7 +88,21 @@ export function recommendEngineArchive({store,objective='performance'}={}){
   const result=projectEngineArchiveRecommendation([...finalized.rows,...statuses.rows],{objective});return {...result,status:result.observations?'validated-store-observations':'no-store-observations',source:'validated-store-input-only',archiveReplayVerified:false};
  }catch(e){if(e?.message==='engine-archive-replay-bound-exceeded')return report(objective,'archive-bound-exceeded',{observations:null,notice:'Bounded source evidence replay budget exceeded; no partial ranking returned.'});return report(objective,'archive-evidence-unverified',{observations:null,notice:'Archive integrity, exact native proof or unique observation linkage unavailable; no partial ranking returned.'});}
 }
-const fullId=v=>Number.isSafeInteger(v)&&v>=0||typeof v==='string'&&/^(?:0|[1-9]\d{0,19})$/.test(v);
+const MAX_NATIVE_ID=(1n<<64n)-1n;
+const fullId=v=>Number.isSafeInteger(v)&&v>=0||typeof v==='string'&&/^(?:0|[1-9]\d{0,19})$/.test(v)&&BigInt(v)<=MAX_NATIVE_ID;
+// Native POSIX inode/device IDs may exceed the exact range of a Number.
+// Use BigInt stat for every owned archive path check. Expose only exact
+// decimal identity internally; bounded numeric owner/mode/link/size are safe.
+const archiveCategory=(code)=>Object.assign(new Error(code),{archiveCategory:code});
+const archiveAssert=(ok,code)=>{if(!ok)throw archiveCategory(code);};
+export function normalizeArchivePosixStat(st){
+ const nativeId=v=>typeof v==='bigint'&&v>=0n&&v<=MAX_NATIVE_ID;
+ const safeNativeNumber=v=>typeof v==='bigint'&&v>=0n&&v<=BigInt(Number.MAX_SAFE_INTEGER);
+ archiveAssert(st&&nativeId(st.dev)&&nativeId(st.ino)&&st.ino!==0n&&['nlink','uid','mode','size'].every(k=>safeNativeNumber(st[k]))&&st.nlink>0n&&st.uid<=0xffffffffn&&st.mode<=0xffffffffn&&['isDirectory','isFile','isSymbolicLink'].every(k=>typeof st[k]==='function'),'archive-native-identity-unverified');
+ return {dev:st.dev.toString(),ino:st.ino.toString(),nlink:Number(st.nlink),uid:Number(st.uid),mode:Number(st.mode),size:Number(st.size),isDirectory:()=>st.isDirectory(),isFile:()=>st.isFile(),isSymbolicLink:()=>st.isSymbolicLink()};
+}
+const archiveStat=filename=>process.platform==='win32'?exactStat(o=>fs.lstat(filename,o)):fs.lstat(filename,{bigint:true}).then(normalizeArchivePosixStat);
+const archiveCategories=new Set(['archive-home-invalid','archive-path-unavailable','archive-native-identity-unverified','archive-directory-unverified','archive-directory-changed','archive-file-unverified','archive-windows-identity-unverified','archive-owner-permissions-unverified','archive-sqlite-open-failed','archive-location-changed','archive-sqlite-snapshot-failed','archive-schema-unsupported','archive-record-replay-unverified']);
 const validNode=a=>!!a&&fullId(a.dev)&&fullId(a.ino)&&a.ino!==0&&a.ino!=='0'&&Number.isSafeInteger(a.nlink)&&a.nlink>0&&Number.isSafeInteger(a.uid)&&a.uid>=0&&Number.isSafeInteger(a.mode)&&a.mode>=0;
 const sameNode=(a,b)=>validNode(a)&&validNode(b)&&['dev','ino','nlink','uid','mode'].every(k=>Object.hasOwn(a,k)&&Object.hasOwn(b,k)&&a[k]===b[k]);
 /** Pure comparison for two closed path/identity observations. Never grants
@@ -98,27 +112,27 @@ export function sameEngineArchiveLocation(a,b){
  return !!a&&!!b&&typeof a.home==='string'&&typeof b.home==='string'&&typeof a.file==='string'&&typeof b.file==='string'&&canonicalPathEqual(a.home,b.home)&&canonicalPathEqual(a.file,b.file)&&sameNode(a.homeStat,b.homeStat)&&sameNode(a.before,b.before);
 }
 async function privateArchivePath(home){
- const nominal=path.resolve(home),rootStat=await exactStat(o=>fs.lstat(nominal,o)).catch(e=>{if(e.code==='ENOENT')return null;throw e;});if(!rootStat)return null;
- req(rootStat.isDirectory()&&!rootStat.isSymbolicLink(),'Existing private archive directory unverified');
- const actual=await fs.realpath(nominal),canonical=process.platform==='win32'?normalWindowsPath(actual):actual;req(canonical&&sameNode(rootStat,await exactStat(o=>fs.lstat(canonical,o))),'Archive directory changed');
- const file=path.join(canonical,'records.sqlite'),before=await exactStat(o=>fs.lstat(file,o)).catch(e=>{if(e.code==='ENOENT')return null;throw e;});if(!before)return null;
- req(validNode(before)&&before.isFile()&&!before.isSymbolicLink()&&before.nlink===1&&before.size>0&&canonicalPathEqual(await fs.realpath(file),file),'Existing archive file unverified');
- if(process.platform==='win32'){req(hasExactWindowsIdentity(before)&&hasExactWindowsIdentity(rootStat),'Archive Windows identity unverified');const acl=await inspectWindowsPrivatePaths([...windowsAncestorRequests(file),{file,directory:false,policy:'managed'}]);req(acl.allowed,'Archive Windows ownership/ACL unverified');}
- else req(typeof process.getuid==='function'&&rootStat.uid===process.getuid()&&before.uid===process.getuid()&&(rootStat.mode&0o077)===0&&(before.mode&0o077)===0,'Existing private archive owner/mode unverified');
+ const nominal=path.resolve(home),rootStat=await archiveStat(nominal).catch(e=>{if(e.code==='ENOENT')return null;throw e;});if(!rootStat)return null;
+ archiveAssert(rootStat.isDirectory()&&!rootStat.isSymbolicLink(),'archive-directory-unverified');
+ const actual=await fs.realpath(nominal),canonical=process.platform==='win32'?normalWindowsPath(actual):actual;archiveAssert(canonical&&sameNode(rootStat,await archiveStat(canonical)),'archive-directory-changed');
+ const file=path.join(canonical,'records.sqlite'),before=await archiveStat(file).catch(e=>{if(e.code==='ENOENT')return null;throw e;});if(!before)return null;
+ archiveAssert(validNode(before)&&before.isFile()&&!before.isSymbolicLink()&&before.nlink===1&&before.size>0&&canonicalPathEqual(await fs.realpath(file),file),'archive-file-unverified');
+ if(process.platform==='win32'){archiveAssert(hasExactWindowsIdentity(before)&&hasExactWindowsIdentity(rootStat),'archive-windows-identity-unverified');const acl=await inspectWindowsPrivatePaths([...windowsAncestorRequests(file),{file,directory:false,policy:'managed'}]);archiveAssert(acl.allowed,'archive-owner-permissions-unverified');}
+ else archiveAssert(typeof process.getuid==='function'&&rootStat.uid===process.getuid()&&before.uid===process.getuid()&&(rootStat.mode&0o077)===0&&(before.mode&0o077)===0,'archive-owner-permissions-unverified');
  return {file,before,home:canonical,homeStat:rootStat};
 }
 /** Literal SQLite read-only connection with one consistent read transaction;
  * no database creation, schema upgrade, chmod, record append or lock mutation.
  * Existing SQLite WAL read-side bookkeeping may still occur. */
 export async function reviewOwnedEngineArchive({home,objective='performance'}={}){
- objectiveAxes(objective);let db;
+ objectiveAxes(objective);let db,stage='archive-path-unavailable';
  try{
-  req(typeof home==='string'&&home.length>0,'Private archive home required');const file=await privateArchivePath(home);
+  archiveAssert(typeof home==='string'&&home.length>0,'archive-home-invalid');const file=await privateArchivePath(home);
   if(!file)return report(objective,'no-existing-archive',{source:'owned-local-archive-read-only',observations:0});
-  const {DatabaseSync}=await import('node:sqlite');db=new DatabaseSync(file.file,{readOnly:true});
-  req(sameEngineArchiveLocation(file,await privateArchivePath(home)),'Archive home or file identity changed');
-  db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000; BEGIN;');
-  req(db.prepare('PRAGMA user_version').get().user_version===1,'Unsupported existing archive schema');
+  stage='archive-sqlite-open-failed';const {DatabaseSync}=await import('node:sqlite');db=new DatabaseSync(file.file,{readOnly:true});
+  stage='archive-location-changed';archiveAssert(sameEngineArchiveLocation(file,await privateArchivePath(home)),'archive-location-changed');
+  stage='archive-sqlite-snapshot-failed';db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000; BEGIN;');
+  archiveAssert(db.prepare('PRAGMA user_version').get().user_version===1,'archive-schema-unsupported');
   const get=db.prepare('SELECT id,kind,at,schema,CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END AS payload,digest FROM records WHERE id=?');
   const decode=r=>{if(!r)return null;req(typeof r.payload==='string'&&Buffer.byteLength(r.payload)<=MAX_PAYLOAD,'Bounded archive row required');const {digest,...row}=r;row.payload=JSON.parse(row.payload);req(row.schema===1&&hex(digest)&&stableHash(row)===digest,'Archive row digest differs');return row;};
   const rosters=new Map(),ids=db.prepare("SELECT id FROM records WHERE kind='plan' AND json_extract(payload,'$.kind')=? ORDER BY at DESC,id LIMIT ?");
@@ -130,11 +144,11 @@ export async function reviewOwnedEngineArchive({home,objective='performance'}={}
    return rosters.get(payloadKind).slice(offset,offset+limit).map(id=>store.get(id));
   }};
   const result=recommendEngineArchive({store,objective});
-  req(sameEngineArchiveLocation(file,await privateArchivePath(home)),'Archive home or file identity changed after snapshot');
+  stage='archive-location-changed';archiveAssert(sameEngineArchiveLocation(file,await privateArchivePath(home)),'archive-location-changed');
   const verified=['validated-store-observations','no-store-observations'].includes(result.status);
   // This is the only positive archiveReplayVerified branch. No injected
   // object/store can reach it: both readers and path checks are local.
-  return {...result,status:verified?(result.observations?'reviewed-owned-observations':'no-owned-observations'):result.status,source:'owned-local-archive-read-only',archiveReplayVerified:verified};
- }catch{return report(objective,'archive-evidence-unverified',{source:'owned-local-archive-read-only',observations:null,notice:'Existing private read-only archive snapshot or exact evidence unavailable. No ranking returned.'});}
+  return {...result,status:verified?(result.observations?'reviewed-owned-observations':'no-owned-observations'):result.status,source:'owned-local-archive-read-only',archiveReplayVerified:verified,...(result.status==='archive-evidence-unverified'?{reason:'archive-record-replay-unverified'}:{})};
+ }catch(e){return report(objective,'archive-evidence-unverified',{source:'owned-local-archive-read-only',observations:null,reason:archiveCategories.has(e?.archiveCategory)?e.archiveCategory:stage,notice:'Existing private read-only archive snapshot or exact evidence unavailable. No ranking returned.'});}
  finally{if(db){try{db.exec('ROLLBACK');}catch{}db.close();}}
 }

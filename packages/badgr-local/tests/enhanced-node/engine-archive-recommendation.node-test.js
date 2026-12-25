@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {stableHash as hash} from '../../src/enhanced/store.js';
 import {completeEngineObservation} from '../../src/enhanced/engine-observation-contract.js';
 import {reserveEngineObservation,appendEngineStatus} from '../../src/enhanced/engine-observation-archive.js';
-import {projectEngineArchiveRecommendation,recommendEngineArchive,ENGINE_RECOMMENDATION_OBJECTIVES,sameEngineArchiveLocation} from '../../src/enhanced/engine-archive-recommendation.js';
+import {projectEngineArchiveRecommendation,recommendEngineArchive,ENGINE_RECOMMENDATION_OBJECTIVES,sameEngineArchiveLocation,normalizeArchivePosixStat,reviewOwnedEngineArchive} from '../../src/enhanced/engine-archive-recommendation.js';
 import {syntheticEngineObservation,identity,rev,sampleMeasurement} from './fixtures/engine-observation.mjs';
 const rehash=o=>{const {observationId,...payload}=o;return completeEngineObservation(payload);};
 function row(build,speed,ttft,{memory=2**30,method='native-decode-counter-v1',...opts}={}){
@@ -56,4 +56,24 @@ test('late archive home or DB parent/file identity change cannot preserve read-o
  assert.equal(sameEngineArchiveLocation(a,structuredClone(a)),true);
  for(const key of ['homeStat','before'])for(const [field,value] of Object.entries({dev:2,ino:9,nlink:2,uid:1001,mode:0o777}))assert.equal(sameEngineArchiveLocation(a,{...a,[key]:{...a[key],[field]:value}}),false);
  assert.equal(sameEngineArchiveLocation(a,{...a,home:drive+'-replacement'}),false);assert.equal(sameEngineArchiveLocation(a,null),false);assert.equal(sameEngineArchiveLocation(a,{...a,before:{}}),false);const malformed={...a,before:{...a.before,ino:undefined}};assert.equal(sameEngineArchiveLocation(malformed,malformed),false);
+});
+test('native POSIX BigInt dev/inode comparisons never collapse adjacent large identity values or accept lossy input',()=>{
+ const raw={dev:9007199254740992n,ino:9007199254740993n,nlink:1n,uid:1000n,mode:0o100600n,size:4096n,isDirectory:()=>false,isFile:()=>true,isSymbolicLink:()=>false};
+ const home=process.platform==='win32'?'C:\\fixture':'/fixture',file=process.platform==='win32'?home+'\\records.sqlite':home+'/records.sqlite';
+ const a={home,file,homeStat:normalizeArchivePosixStat({...raw,ino:9007199254740995n,mode:0o40700n,isDirectory:()=>true,isFile:()=>false}),before:normalizeArchivePosixStat(raw)};
+ assert.equal(a.before.dev,'9007199254740992');assert.equal(a.before.ino,'9007199254740993');assert.equal(sameEngineArchiveLocation(a,{...a,before:normalizeArchivePosixStat(raw)}),true);
+ for(const key of ['dev','ino'])assert.equal(sameEngineArchiveLocation(a,{...a,before:normalizeArchivePosixStat({...raw,[key]:raw[key]+1n})}),false);
+ for(const patch of [{ino:Number(raw.ino)},{dev:-1n},{ino:0n},{ino:1n<<64n},{uid:1n<<53n},{mode:1n<<32n},{nlink:0n},{size:1n<<53n}])assert.throws(()=>normalizeArchivePosixStat({...raw,...patch}),/archive-native-identity-unverified/);
+ const unsafe={...a,before:{...a.before,ino:Number(raw.ino)}};assert.equal(sameEngineArchiveLocation(unsafe,unsafe),false);
+});
+test('actual POSIX private archive rejects symlinks and permissive owner modes with closed diagnostic only',{skip:process.platform==='win32'},async()=>{
+ const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path'),{openStore}=await import('../../src/enhanced/store.js');const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'badgr-recommend-private-'))),home=path.join(root,'secret-home'),alias=path.join(root,'secret-alias'),db=path.join(home,'records.sqlite');
+ try{const store=await openStore(home);store.close();const clean=await reviewOwnedEngineArchive({home});assert.equal(clean.archiveReplayVerified,true,'Owned empty archive refusal category: '+(clean.reason??'none'));assert.equal(clean.status,'no-owned-observations');
+  const refusal=async(target,reason)=>{const r=await reviewOwnedEngineArchive({home:target});assert.equal(r.status,'archive-evidence-unverified');assert.equal(r.reason,reason);assert.equal(r.archiveReplayVerified,false);assert.deepEqual(r.groups,[]);assert.doesNotMatch(JSON.stringify(r),/secret-home|secret-alias|records\.sqlite/);};
+  await fs.symlink(home,alias);await refusal(alias,'archive-directory-unverified');
+  await fs.chmod(home,0o755);await refusal(home,'archive-owner-permissions-unverified');await fs.chmod(home,0o700);
+  await fs.chmod(db,0o644);await refusal(home,'archive-owner-permissions-unverified');await fs.chmod(db,0o600);
+  const linked=path.join(root,'duplicate.sqlite');await fs.link(db,linked);await refusal(home,'archive-file-unverified');await fs.unlink(linked);
+  const other=path.join(root,'other.sqlite');await fs.rename(db,other);await fs.symlink(other,db);await refusal(home,'archive-file-unverified');
+ }finally{await fs.rm(root,{recursive:true,force:true});}
 });

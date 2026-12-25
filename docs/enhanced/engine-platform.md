@@ -60,7 +60,10 @@ recommendations. It reads an existing private SQLite archive through one
 read-only snapshot transaction, without creating a missing database, changing
 preferences, appending records, acquiring an execution lock or publishing
 anything. The CLI checks the original archive home/parent and database identity before
-and after the read-only snapshot. This is not an adversarial same-UID
+and after the read-only snapshot. Native POSIX device/inode identifiers are
+read as exact BigInts and compared internally as decimal strings, not lossy
+Numbers. A refusal reports only a fixed category, never raw paths, file IDs
+or native error text. This is not an adversarial same-UID
 path-race attestation. Only this actual local SQLite path can report
 `archiveReplayVerified:true`; store-injected and pure reducers validate input
 but never attest an on-disk archive. Each local finalized observation and categorical status is replayed
