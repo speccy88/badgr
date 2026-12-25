@@ -59,7 +59,11 @@ This is separate from research-plan previews and legacy matched agent-case
 recommendations. It reads an existing private SQLite archive through one
 read-only snapshot transaction, without creating a missing database, changing
 preferences, appending records, acquiring an execution lock or publishing
-anything. Each local finalized observation and categorical status is replayed
+anything. The CLI checks the original archive home/parent and database identity before
+and after the read-only snapshot. This is not an adversarial same-UID
+path-race attestation. Only this actual local SQLite path can report
+`archiveReplayVerified:true`; store-injected and pure reducers validate input
+but never attest an on-disk archive. Each local finalized observation and categorical status is replayed
 through the existing exact archive validators. External imports, estimates,
 installed capability hints and ordinary legacy observations are not promoted.
 A missing/unverified archive returns a categorical status; Windows requires

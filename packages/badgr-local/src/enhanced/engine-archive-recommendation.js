@@ -22,7 +22,7 @@ export const ENGINE_RECOMMENDATION_OBJECTIVES=Object.freeze({
 const objectiveAxes=objective=>{req(typeof objective==='string'&&Object.hasOwn(ENGINE_RECOMMENDATION_OBJECTIVES,objective),'Unknown engine recommendation objective');return ENGINE_RECOMMENDATION_OBJECTIVES[objective].map(x=>({...x}));};
 const buildKey=o=>o.engine.engineId+'@'+o.engine.buildDigest;
 const quality=()=>({agentic:'not-measured-by-engine-inference-v1',general:'not-measured-by-engine-inference-v1',combinedRating:null});
-const report=(objective,status,extra={})=>({schemaVersion:1,kind:'engine-archive-recommendation-v1',status,objective,axes:objectiveAxes(objective),source:'owned-revalidated-engine-archive-only',archiveReplayVerified:false,launchAuthorized:false,downloadAuthorized:false,publicationAuthorized:false,quality:quality(),groups:[],informational:[],...extra});
+const report=(objective,status,extra={})=>({schemaVersion:1,kind:'engine-archive-recommendation-v1',status,objective,axes:objectiveAxes(objective),source:'validated-input-only',archiveReplayVerified:false,launchAuthorized:false,downloadAuthorized:false,publicationAuthorized:false,quality:quality(),groups:[],informational:[],...extra});
 const metricEvidence=m=>({state:m.state,value:m.value,method:m.method,samples:m.samples,reason:m.reason});
 function view(o,axes){
  return {observationId:o.observationId,engine:{id:o.engine.engineId,project:o.engine.project,version:o.engine.version,buildDigest:o.engine.buildDigest,backend:o.engine.backend},artifact:{repository:o.artifact.repository,revision:o.artifact.revision,sha256:o.artifact.artifactSha256,quantization:o.artifact.quantization,format:o.artifact.format},hardwareDigest:o.hardware.identityDigest,workload:{kind:o.workload.kind,protocol:o.workload.protocol},scope:o.comparison.scope,fingerprint:o.comparison.fingerprint,outcome:{...o.outcome},recordedAt:o.recordedAt,metrics:Object.fromEntries(axes.map(({metric})=>[metric,metricEvidence(o.metrics[metric])]))};
@@ -68,9 +68,10 @@ function boundedPages(load,remaining){
  const rows=[];for(let offset=0;offset<=remaining;){const limit=Math.min(PAGE,remaining-offset+1),part=load({limit,offset});req(Array.isArray(part)&&part.length<=limit,'Unbounded archive page');rows.push(...part);if(rows.length>remaining)return {saturated:true,rows:[]};if(part.length<limit)return {saturated:false,rows};offset+=part.length;}
  return {saturated:true,rows:[]};
 }
-/** Archive-backed only: linked records, source/engine/hardware/guard and sample
- * evidence are replayed by the existing exporters, not accepted from input
- * JSON. External imports are never queried. Caller owns a stable snapshot. */
+/** Store-input validation only: linked records are replayed by the existing
+ * exporters, not accepted as summary JSON. An injected store is not proof
+ * of an actual local archive or consistent snapshot. External imports are
+ * never queried. Only the actual private SQLite entry point can assert replay. */
 function boundedReplayStore(store){
  let rows=0,bytes=0;
  const account=r=>{if(r){rows++;bytes+=Buffer.byteLength(JSON.stringify(r));if(rows>MAX_REPLAY_ROWS||bytes>MAX_REPLAY_BYTES)throw Error('engine-archive-replay-bound-exceeded');}return r;};
@@ -84,19 +85,27 @@ export function recommendEngineArchive({store,objective='performance'}={}){
   if(finalized.saturated)return report(objective,'archive-bound-exceeded',{observations:null,minimumObservations:MAX_ROWS+1});
   const statuses=boundedPages(args=>listEngineStatuses({store:bounded,...args}),MAX_ROWS-finalized.rows.length);
   if(statuses.saturated)return report(objective,'archive-bound-exceeded',{observations:null,minimumObservations:MAX_ROWS+1});
-  const result=projectEngineArchiveRecommendation([...finalized.rows,...statuses.rows],{objective});return {...result,status:result.observations?'reviewed-owned-observations':'no-owned-observations',source:'owned-revalidated-engine-archive-only',archiveReplayVerified:true};
+  const result=projectEngineArchiveRecommendation([...finalized.rows,...statuses.rows],{objective});return {...result,status:result.observations?'validated-store-observations':'no-store-observations',source:'validated-store-input-only',archiveReplayVerified:false};
  }catch(e){if(e?.message==='engine-archive-replay-bound-exceeded')return report(objective,'archive-bound-exceeded',{observations:null,notice:'Bounded source evidence replay budget exceeded; no partial ranking returned.'});return report(objective,'archive-evidence-unverified',{observations:null,notice:'Archive integrity, exact native proof or unique observation linkage unavailable; no partial ranking returned.'});}
 }
-const sameNode=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.nlink===b.nlink&&a.uid===b.uid&&a.mode===b.mode;
+const fullId=v=>Number.isSafeInteger(v)&&v>=0||typeof v==='string'&&/^(?:0|[1-9]\d{0,19})$/.test(v);
+const validNode=a=>!!a&&fullId(a.dev)&&fullId(a.ino)&&a.ino!==0&&a.ino!=='0'&&Number.isSafeInteger(a.nlink)&&a.nlink>0&&Number.isSafeInteger(a.uid)&&a.uid>=0&&Number.isSafeInteger(a.mode)&&a.mode>=0;
+const sameNode=(a,b)=>validNode(a)&&validNode(b)&&['dev','ino','nlink','uid','mode'].every(k=>Object.hasOwn(a,k)&&Object.hasOwn(b,k)&&a[k]===b[k]);
+/** Pure comparison for two closed path/identity observations. Never grants
+ * archive authority, and does not claim protection from adversarial same-UID
+ * replacement during a path-based SQLite open. */
+export function sameEngineArchiveLocation(a,b){
+ return !!a&&!!b&&typeof a.home==='string'&&typeof b.home==='string'&&typeof a.file==='string'&&typeof b.file==='string'&&canonicalPathEqual(a.home,b.home)&&canonicalPathEqual(a.file,b.file)&&sameNode(a.homeStat,b.homeStat)&&sameNode(a.before,b.before);
+}
 async function privateArchivePath(home){
  const nominal=path.resolve(home),rootStat=await exactStat(o=>fs.lstat(nominal,o)).catch(e=>{if(e.code==='ENOENT')return null;throw e;});if(!rootStat)return null;
  req(rootStat.isDirectory()&&!rootStat.isSymbolicLink(),'Existing private archive directory unverified');
  const actual=await fs.realpath(nominal),canonical=process.platform==='win32'?normalWindowsPath(actual):actual;req(canonical&&sameNode(rootStat,await exactStat(o=>fs.lstat(canonical,o))),'Archive directory changed');
  const file=path.join(canonical,'records.sqlite'),before=await exactStat(o=>fs.lstat(file,o)).catch(e=>{if(e.code==='ENOENT')return null;throw e;});if(!before)return null;
- req(before.isFile()&&!before.isSymbolicLink()&&before.nlink===1&&before.size>0&&canonicalPathEqual(await fs.realpath(file),file),'Existing archive file unverified');
+ req(validNode(before)&&before.isFile()&&!before.isSymbolicLink()&&before.nlink===1&&before.size>0&&canonicalPathEqual(await fs.realpath(file),file),'Existing archive file unverified');
  if(process.platform==='win32'){req(hasExactWindowsIdentity(before)&&hasExactWindowsIdentity(rootStat),'Archive Windows identity unverified');const acl=await inspectWindowsPrivatePaths([...windowsAncestorRequests(file),{file,directory:false,policy:'managed'}]);req(acl.allowed,'Archive Windows ownership/ACL unverified');}
  else req(typeof process.getuid==='function'&&rootStat.uid===process.getuid()&&before.uid===process.getuid()&&(rootStat.mode&0o077)===0&&(before.mode&0o077)===0,'Existing private archive owner/mode unverified');
- return {file,before};
+ return {file,before,home:canonical,homeStat:rootStat};
 }
 /** Literal SQLite read-only connection with one consistent read transaction;
  * no database creation, schema upgrade, chmod, record append or lock mutation.
@@ -105,9 +114,9 @@ export async function reviewOwnedEngineArchive({home,objective='performance'}={}
  objectiveAxes(objective);let db;
  try{
   req(typeof home==='string'&&home.length>0,'Private archive home required');const file=await privateArchivePath(home);
-  if(!file)return report(objective,'no-existing-archive',{observations:0});
+  if(!file)return report(objective,'no-existing-archive',{source:'owned-local-archive-read-only',observations:0});
   const {DatabaseSync}=await import('node:sqlite');db=new DatabaseSync(file.file,{readOnly:true});
-  req(sameNode(file.before,await exactStat(o=>fs.lstat(file.file,o)))&&canonicalPathEqual(await fs.realpath(file.file),file.file),'Archive identity changed');
+  req(sameEngineArchiveLocation(file,await privateArchivePath(home)),'Archive home or file identity changed');
   db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000; BEGIN;');
   req(db.prepare('PRAGMA user_version').get().user_version===1,'Unsupported existing archive schema');
   const get=db.prepare('SELECT id,kind,at,schema,CASE WHEN length(CAST(payload AS BLOB))<=? THEN payload ELSE NULL END AS payload,digest FROM records WHERE id=?');
@@ -120,7 +129,12 @@ export async function reviewOwnedEngineArchive({home,objective='performance'}={}
    if(!rosters.has(payloadKind))rosters.set(payloadKind,ids.all(payloadKind,MAX_ROWS+1).map(r=>r.id));
    return rosters.get(payloadKind).slice(offset,offset+limit).map(id=>store.get(id));
   }};
-  const result=recommendEngineArchive({store,objective});req(sameNode(file.before,await exactStat(o=>fs.lstat(file.file,o)))&&canonicalPathEqual(await fs.realpath(file.file),file.file),'Archive identity changed after snapshot');return result;
- }catch{return report(objective,'archive-evidence-unverified',{observations:null,notice:'Existing private read-only archive snapshot or exact evidence unavailable. No ranking returned.'});}
+  const result=recommendEngineArchive({store,objective});
+  req(sameEngineArchiveLocation(file,await privateArchivePath(home)),'Archive home or file identity changed after snapshot');
+  const verified=['validated-store-observations','no-store-observations'].includes(result.status);
+  // This is the only positive archiveReplayVerified branch. No injected
+  // object/store can reach it: both readers and path checks are local.
+  return {...result,status:verified?(result.observations?'reviewed-owned-observations':'no-owned-observations'):result.status,source:'owned-local-archive-read-only',archiveReplayVerified:verified};
+ }catch{return report(objective,'archive-evidence-unverified',{source:'owned-local-archive-read-only',observations:null,notice:'Existing private read-only archive snapshot or exact evidence unavailable. No ranking returned.'});}
  finally{if(db){try{db.exec('ROLLBACK');}catch{}db.close();}}
 }

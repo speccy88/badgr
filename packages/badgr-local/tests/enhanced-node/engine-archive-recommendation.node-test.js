@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {stableHash as hash} from '../../src/enhanced/store.js';
 import {completeEngineObservation} from '../../src/enhanced/engine-observation-contract.js';
 import {reserveEngineObservation,appendEngineStatus} from '../../src/enhanced/engine-observation-archive.js';
-import {projectEngineArchiveRecommendation,recommendEngineArchive,ENGINE_RECOMMENDATION_OBJECTIVES} from '../../src/enhanced/engine-archive-recommendation.js';
+import {projectEngineArchiveRecommendation,recommendEngineArchive,ENGINE_RECOMMENDATION_OBJECTIVES,sameEngineArchiveLocation} from '../../src/enhanced/engine-archive-recommendation.js';
 import {syntheticEngineObservation,identity,rev,sampleMeasurement} from './fixtures/engine-observation.mjs';
 const rehash=o=>{const {observationId,...payload}=o;return completeEngineObservation(payload);};
 function row(build,speed,ttft,{memory=2**30,method='native-decode-counter-v1',...opts}={}){
@@ -43,10 +43,17 @@ test('bounded archive status pagination uses existing reservation replay; satura
  const records=new Map(),store={get:id=>records.get(id)??null,add:r=>{if(records.has(r.id))return false;records.set(r.id,r);return true;},list:({kind,payloadKind,limit,offset=0})=>[...records.values()].filter(r=>r.kind===kind&&r.payload.kind===payloadKind).sort((a,b)=>b.at.localeCompare(a.at)||a.id.localeCompare(b.id)).slice(offset,offset+limit)};
  const files=[{path:'packages/fixture.js',sha256:hash('source'),gitBlob:rev}],sourceProof={protocol:'verified-git-closure-v1',commit:rev,files,closureDigest:hash(files)};
  function add(i){const id=identity({name:'fixture-'+i});id.workload.runnerSourceDigest=sourceProof.closureDigest;const receipt=reserveEngineObservation({store,identity:id,comparison:{scope:'controlled',budget:null},sourceProof,scope:{scheduleRunId:'r-'+i,automationIdentity:'a-'+i}});appendEngineStatus({store,reservation:receipt});}
- for(let i=0;i<65;i++)add(i);const first=recommendEngineArchive({store,objective:'speed'});assert.equal(first.observations,65);assert.equal(first.archiveReplayVerified,true);assert.equal(first.informational.length,65);assert.ok(first.informational.every(r=>r.outcome.state==='untested'&&r.metrics.generationTokensPerSecond.value===null));assert.deepEqual(first.groups,[]);
+ for(let i=0;i<65;i++)add(i);const first=recommendEngineArchive({store,objective:'speed'});assert.equal(first.observations,65);assert.equal(first.archiveReplayVerified,false);assert.equal(first.source,'validated-store-input-only');assert.equal(first.informational.length,65);assert.ok(first.informational.every(r=>r.outcome.state==='untested'&&r.metrics.generationTokensPerSecond.value===null));assert.deepEqual(first.groups,[]);
  for(let i=65;i<512;i++)add(i);assert.equal(recommendEngineArchive({store,objective:'speed'}).observations,512);add(512);const overflow=recommendEngineArchive({store,objective:'speed'});assert.equal(overflow.status,'archive-bound-exceeded');assert.equal(overflow.minimumObservations,513);assert.deepEqual(overflow.groups,[]);assert.deepEqual(overflow.informational,[]);assert.equal(overflow.archiveReplayVerified,false);
 });
 
 test('oversized exact comparison group never performs unbounded pairwise ranking',()=>{
  const rows=Array.from({length:129},(_,i)=>row('bounded-'+i,20+i,20+i));const g=recommend(rows).groups[0];assert.equal(g.status,'profile-bound-exceeded');assert.equal(g.observations,129);assert.deepEqual(g.frontier,[]);
+});
+
+test('late archive home or DB parent/file identity change cannot preserve read-only location proof',()=>{
+ const drive=process.platform==='win32'?'C:\\fixture':'/fixture',file=process.platform==='win32'?drive+'\\records.sqlite':drive+'/records.sqlite',s={dev:1,ino:2,nlink:1,uid:1000,mode:0o40700},a={home:drive,file,homeStat:s,before:{...s,ino:3,mode:0o100600}};
+ assert.equal(sameEngineArchiveLocation(a,structuredClone(a)),true);
+ for(const key of ['homeStat','before'])for(const [field,value] of Object.entries({dev:2,ino:9,nlink:2,uid:1001,mode:0o777}))assert.equal(sameEngineArchiveLocation(a,{...a,[key]:{...a[key],[field]:value}}),false);
+ assert.equal(sameEngineArchiveLocation(a,{...a,home:drive+'-replacement'}),false);assert.equal(sameEngineArchiveLocation(a,null),false);assert.equal(sameEngineArchiveLocation(a,{...a,before:{}}),false);const malformed={...a,before:{...a.before,ino:undefined}};assert.equal(sameEngineArchiveLocation(malformed,malformed),false);
 });
