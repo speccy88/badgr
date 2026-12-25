@@ -64,7 +64,7 @@ test('HF image metadata pagination and pinned split artifact URLs',async()=>{
   if(url.includes('/tree/')&&url.includes('cursor=2'))return new Response(JSON.stringify([io('model-Q4_K_M-00002-of-00002.gguf')]));
   throw new Error(url);
  };
- const r=await discoverHfRepo('test/model',{fetchImpl});assert.equal(r.revision,SHA);assert.equal(r.variants[0].weightBytes,198);assert.equal(r.variants[0].baseModel,'test/base');assert.equal(r.variants[0].license,'apache-2.0');assert.equal(r.variants[0].publisher,'test');assert.equal(r.variants[0].urls.length,2);assert.ok(r.variants[0].urls[0].includes(SHA));
+ const r=await discoverHfRepo('test/model',{fetchImpl});assert.equal(r.revision,SHA);assert.equal(r.variants[0].weightBytes,198);assert.equal(r.variants[0].baseModel,null);assert.equal(r.variants[0].repositoryMetadataScope,'artifact-only');assert.equal(r.variants[0].shape.metadataComplete,false);assert.equal(r.variants[0].totalParameters,null);assert.equal(r.variants[0].license,'apache-2.0');assert.equal(r.variants[0].publisher,'test');assert.equal(r.variants[0].urls.length,2);assert.ok(r.variants[0].urls[0].includes(SHA));
  assert.throws(()=>nextLink('<https://evil.invalid/api/models>; rel="next"'),/untrusted/);
 });
 test('HF listing discovers low-popularity day-zero release, bounded rate limit retry',async()=>{

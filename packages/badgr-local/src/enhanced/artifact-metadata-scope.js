@@ -7,7 +7,7 @@ const QUANT_SUFFIX=/(?:[-_.](?:UD-)?(?:IQ[1-8]|Q[1-8]|TQ[12]|PTQ[1-8])(?:_[A-Z0-
 const SHA=/^[a-f0-9]{64}$/i;
 const nameOf=f=>f?.rfilename??f?.path;
 const fileName=v=>typeof v==='string'&&v.length>0&&v.length<=4096&&!v.startsWith('/')&&!v.includes('\\')&&!/[\u0000-\u001f\u007f]/.test(v)&&!v.split('/').some(x=>!x||x==='.'||x==='..');
-function familyOf(name){const stem=name.replace(/\.gguf$/i,'').replace(/-\d{5}-of-\d{5}$/i,'');return stem.replace(QUANT_SUFFIX,'')||null;}
+function familyOf(name){const stem=name.replace(/\.gguf$/i,'');return stem.replace(QUANT_SUFFIX,'')||null;}
 /** Use only an explicitly observed bounded roster and an exact target path.
  * Nested, mixed, ancillary or multiple-family artifacts are artifact-only.
  * A flat single family is still merely repository-revision declaration scope. */
@@ -20,8 +20,9 @@ export function ggufRepositoryMetadataScope(files,target,{complete=false}={}){
   if(OTHER_WEIGHTS.test(p))return refused('mixed-weight-formats');
   if(!GGUF.test(p))continue;weights++;if(p===target)found++;
   if(p.includes('/')||ANCILLARY.test(p))return refused('nested-or-companion-weight');
+  if(/-\d{5}-of-\d{5}\.gguf$/i.test(p))return refused('split-weight-roster');
   const family=familyOf(p);if(!family)return refused('unrecognized-family');families.add(family);
-  const hash=f.lfs?.sha256??f.lfs?.oid??f.sha256;if(typeof hash==='string'&&SHA.test(hash)){const h=hash.toLowerCase();if(hashes.has(h))return refused('artifact-alias');hashes.add(h);}
+  const hash=f.lfs?.sha256??f.lfs?.oid??f.sha256;if(typeof hash!=='string'||!SHA.test(hash))return refused('artifact-sha-unverified');const h=hash.toLowerCase();if(hashes.has(h))return refused('artifact-alias');hashes.add(h);
  }
  if(found!==1||!weights||families.size!==1)return refused('multiple-or-unverified-families');
  return {scope:'repository-revision',reason:'single-flat-family-roster'};

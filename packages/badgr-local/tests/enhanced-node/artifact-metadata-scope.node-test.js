@@ -10,7 +10,7 @@ const info={id:repo,sha:revision,private:false,gated:false,gguf:{architecture:'q
 const header={complete:true,prefixSha256:headerSha256,kv:{'general.architecture':'phi3'}};
 test('single flat family only; nested, mixed, aliases, conflicting file paths and incomplete roster deny repo attribution',()=>{
  const one=file('model-Q4_K_M.gguf',sha256),two=file('model-Q8_0.gguf','c'.repeat(64));const scope=(f,c=true)=>ggufRepositoryMetadataScope(f,one.rfilename,{complete:c}).scope;
- assert.equal(scope([one,two]),'repository-revision');for(const f of [[one,file('unrelated-Q8_0.gguf','c'.repeat(64))],[one,file('nested/model-Q8_0.gguf','c'.repeat(64))],[one,file('model-Q8_0.gguf',sha256)],[one,{rfilename:'model.safetensors'}],[one,{...two,path:'different.gguf'}],[one,file('mmproj-model-F16.gguf','c'.repeat(64))]])assert.equal(scope(f),'artifact-only');assert.equal(scope([one,two],false),'artifact-only');
+ assert.equal(scope([one,two]),'repository-revision');for(const f of [[one,file('unrelated-Q8_0.gguf','c'.repeat(64))],[one,file('nested/model-Q8_0.gguf','c'.repeat(64))],[one,file('model-Q8_0.gguf',sha256)],[one,{rfilename:'model.safetensors'}],[one,{...two,path:'different.gguf'}],[one,file('mmproj-model-F16.gguf','c'.repeat(64))],[one,file('model-Q8_0-00001-of-00002.gguf','c'.repeat(64)),file('model-Q8_0-00002-of-00002.gguf','d'.repeat(64))],[one,{rfilename:'model-Q8_0.gguf'}],[one,file('model-Q8_0.gguf','invalid')],[{rfilename:one.rfilename},two]])assert.equal(scope(f),'artifact-only');assert.equal(scope([one,two],false),'artifact-only');
 });
 test('actual-like heterogeneous nested repo cannot attribute unrelated 34.66B MoE; exact complete pinned phi3 header only',()=>{
  const e=deriveModelArchitectureEvidence(v,{info,header,headerSha256});assert.equal(e.architectureFamily,'phi3');assert.equal(e.totalParameters,null);assert.equal(e.expertCount,null);assert.equal(e.evidence.length,1);assert.equal(e.evidence[0].kind,'gguf-header');assert(headerEvidenceMatchesArtifact(e,{repo,revision,filename},{requireHeaderDigest:true}));assert(!headerEvidenceMatchesArtifact(e,{repo,revision,filename:'Other/model-1-Q4_K_M.gguf'},{requireHeaderDigest:true}));
@@ -43,4 +43,17 @@ test('rotation never inherits unrelated cached repository parameter totals after
  const again=await enrichRotatingHeaders([exact],{...opts,now:101,previous:first.receipt});assert.equal(again.receipt.counts.cacheComplete,1);assert.equal(again.variants[0].shape.totalParameters,undefined);assert.equal(again.variants[0].totalParameters,null);
  const wrong={...proof,evidence:proof.evidence.map(e=>({...e,sourceUrl:e.sourceUrl.replace('Nested/NuExtract-v1.5-Q8_0.gguf','Other/model-1-Q4_K_M.gguf')}))};
  const denied=await enrichRotatingHeaders([exact],{...opts,probe:async(_,n)=>({...header,bytesRead:n,modelArchitectureEvidence:wrong})});assert.equal(denied.variants[0].modelArchitectureEvidence,undefined);
+});
+
+test('legacy nested repository-derived shape conflict can be re-probed only with fresh artifact-only unknown shape; publisher and new conflicts stay blocked',async()=>{
+ const {enrichRotatingHeaders}=await import('../../src/enhanced/header-rotation.js');
+ const old={...v,shape:{architecture:'qwen35moe',metadataSource:'model-config',totalParameters:34660610688},totalParameters:34660610688};
+ const fresh={...v,repositoryMetadataScope:'artifact-only',shape:{metadataSource:'repository-metadata-ambiguous',metadataComplete:false},totalParameters:null};
+ const proof=deriveModelArchitectureEvidence(fresh,{info,header,headerSha256}),probe=async(_,n)=>({...header,bytesRead:n,modelArchitectureEvidence:proof});
+ const opts={now:100,budgetBytes:8*2**20,headerCeilingBytes:bytes,headerTargetBytes:bytes,probe};
+ const conflict=await enrichRotatingHeaders([old],opts);assert.equal(conflict.variants[0].headerProbe.status,'conflict');
+ const legacy=structuredClone(conflict.receipt);delete legacy.entries[0].metadataScopePolicy;
+ const recovered=await enrichRotatingHeaders([fresh],{...opts,now:101,previous:legacy});assert.equal(recovered.variants[0].headerProbe.status,'complete');assert.equal(recovered.variants[0].shape.architecture,'phi3');assert.equal(recovered.variants[0].totalParameters,null);
+ const blocked=await enrichRotatingHeaders([fresh],{...opts,now:101,previous:conflict.receipt});assert.equal(blocked.variants[0].headerProbe.status,'conflict');assert.equal(blocked.receipt.requestedBytes,0);
+ const pub=structuredClone(legacy);pub.entries[0].reason='publisher-mismatch';const denied=await enrichRotatingHeaders([fresh],{...opts,now:101,previous:pub});assert.equal(denied.variants[0].headerProbe.reason,'publisher-mismatch');assert.equal(denied.receipt.requestedBytes,0);
 });
