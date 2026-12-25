@@ -2,7 +2,7 @@ import {diagnoseFailure,summarizeFailurePatterns} from './failure-patterns.js';
 import {childEnvironment} from './child-environment.js';
 // Local synthetic agent benchmark harness. SPDX-License-Identifier: Apache-2.0
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, readdir, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve, sep } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -221,6 +221,40 @@ export class PodmanSandbox {
     try{return await bounded(this.command,this.#containerArgs(name,argv),{stdin:input,timeoutMs,signal,maxOutput:MAX_STATE*2+MAX_OUTPUT});}
     catch(e){throw new InfrastructureError('Container invocation failed: '+e.message);}
     finally{await bounded(this.command,['rm','--force','--ignore',name],{timeoutMs:5000,maxOutput:4096}).catch(()=>{});}
+  }
+  // Python coding v1 uses a stricter disposal contract than legacy tools.
+  // Positive exact container absence required even after timeout/cancellation;
+  // never silently interpret Podman cleanup failure as completed evaluation.
+  async #runPythonStrict(argv,input,{timeoutMs=20000,signal}={}){
+    const nonce=randomUUID(),name='badgr-python-coding-'+nonce;let result;
+    try{result=await bounded(this.command,this.#containerArgs(name,argv),{stdin:input,timeoutMs,signal,maxOutput:MAX_STATE*2+MAX_OUTPUT});}
+    finally{
+      const removed=await bounded(this.command,['rm','--force','--ignore',name],{timeoutMs:5000,maxOutput:4096});
+      const absent=await bounded(this.command,['container','exists',name],{timeoutMs:5000,maxOutput:4096});
+      if(removed.code!==0||absent.code!==1)throw new InfrastructureError('Python judge container absence unconfirmed');
+    }
+    return {result,containerNonce:nonce,cleanup:{containerRemoveExitCode:0,containerExistsExitCode:1}};
+  }
+  async #cleanupPythonWorkspace(dir){await this.cleanup(dir);try{await lstat(dir);throw new InfrastructureError('Python judge workspace still exists');}catch(e){if(e.code!=='ENOENT')throw e;}return 'ENOENT';}
+  async verifyPythonCoding({signal}={}){
+    try{
+      signal?.throwIfAborted();
+      if(process.platform!=='linux'||process.arch!=='x64'||this.command!=='/usr/bin/podman'||await realpath(this.command)!==this.command)throw Error('Exact system Linux Podman required');const commandStat=await lstat(this.command);if(!commandStat.isFile()||commandStat.uid!==0||(commandStat.mode&0o022)!==0)throw Error('Unsafe Python judge Podman executable');
+      signal?.throwIfAborted();const info=await bounded(this.command,['info','--format','json'],{timeoutMs:20000,signal});signal?.throwIfAborted();if(info.code!==0)throw Error('Podman info failed');const j=JSON.parse(info.stdout);
+      if(j.host?.security?.rootless!==true&&j.Host?.Security?.Rootless!==true)throw Error('Rootless Podman required');if((j.host?.cgroupVersion??j.Host?.CgroupVersion)!=='v2')throw Error('cgroup v2 required');
+      signal?.throwIfAborted();const inspect=await bounded(this.command,['image','inspect','--format','{{.Id}}',this.image],{timeoutMs:20000,signal});signal?.throwIfAborted();if(inspect.code!==0||!/^(?:sha256:)?[a-f0-9]{64}$/.test(inspect.stdout.trim()))throw Error('Local pinned image unavailable');const raw=inspect.stdout.trim().replace(/^sha256:/,'');if(this.image!=='sha256:'+raw)throw Error('Exact Python coding image ID required');this.#verifiedImage=raw;
+      const dir=await this.createWorkspace({'.isolation-probe':'probe'});let proof,workspaceLstatCode;
+      try{signal?.throwIfAborted();proof=await this.#runPythonStrict(['python','-I','-B','-c',PRECHECK],'',{timeoutMs:20000,signal});signal?.throwIfAborted();if(proof.result.code!==0||proof.result.stdout.trim()!=='badgr-isolation-ok')throw Error('Python judge isolation probe failed');}
+      finally{workspaceLstatCode=await this.#cleanupPythonWorkspace(dir);}
+      signal?.throwIfAborted();return {verified:true,imageId:'sha256:'+raw,adapter:'rootless-podman',memoryMiB:this.memoryMiB,cpus:this.cpus,maxPids:this.maxPids,verification:{containerNonce:proof.containerNonce,cleanup:{...proof.cleanup,workspaceLstatCode}}};
+    }catch(e){this.#verifiedImage=null;throw new InfrastructureError('Python coding sandbox unavailable: '+e.message);}
+  }
+  async executePythonCodingGroup({source,code,timeoutMs=12000,signal}={}){
+    if(!this.#verifiedImage||typeof source!=='string'||Buffer.byteLength(source)>16384||typeof code!=='string'||Buffer.byteLength(code)>16384||!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>12000)throw new InfrastructureError('Invalid strict Python coding judge input');
+    const workspaceNonce=randomUUID(),dir=await this.createWorkspace({'candidate.py':source});let proof,response,workspaceLstatCode;
+    try{proof=await this.#runPythonStrict(['python','-I','-B','-c',TOOL_HANDLER],JSON.stringify({tool:'run_python',args:{code},state:await readState(dir)}),{timeoutMs,signal});const r=proof.result;if(r.code===0){try{const parsed=JSON.parse(r.stdout);const v=parsed.response;if(typeof v?.ok==='boolean'&&Number.isInteger(v?.result?.exitCode)&&typeof v.result.stdout==='string'&&typeof v.result.stderr==='string')response={ok:v.ok,exitCode:v.result.exitCode,stdout:v.result.stdout,stderr:v.result.stderr};}catch{}}}
+    finally{workspaceLstatCode=await this.#cleanupPythonWorkspace(dir);}
+    return {containerNonce:proof.containerNonce,workspaceNonce,result:response??null,cleanup:{...proof.cleanup,workspaceLstatCode}};
   }
   async runRpc({workerSource,input,onRequest,timeoutMs=240000,signal,maxRequests=128}){
     // The trusted framework worker lives in a verified, networkless container. No volumes,

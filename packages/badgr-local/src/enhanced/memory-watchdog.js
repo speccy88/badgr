@@ -157,6 +157,12 @@ function budgetNumber(n,name){if(!Number.isSafeInteger(n)||n<=0)throw new Error(
  * high-water accounting covers between-sample CPU/macOS spikes when available.
  * No detached PID is signalled: only the original live child object owned by Badgr.
  */
+const pythonGuardChecks=new WeakMap();
+// Runtime-only brand: an arbitrary signal, report or callback cannot stand in
+// for the actual active independent owned CUDA watchdog.
+export async function checkPythonNativeGuard(watchdog,child,stage){
+ const check=pythonGuardChecks.get(watchdog);if(!check)throw Error('Exact active Python memory watchdog required');return check(child,stage);
+}
 export function createMemoryWatchdog({
  kind,limits={},getChild,sample=sampleMemoryTelemetry,signal,onBreach,optimization,
  platform=process.platform,intervalMs=200,sampleTimeoutMs=1400,now=()=>performance.now(),initialCounters=null
@@ -362,5 +368,7 @@ export function createMemoryWatchdog({
   if(cleanup!==undefined)stats.cleanup=cleanup;
   return JSON.parse(JSON.stringify(stats));
  }
- return {signal:combined,arm,childStarted,verifyLoaded,check,close,report,reason:()=>stats.breach?.reason??null};
+ const guard={signal:combined,arm,childStarted,verifyLoaded,check,close,report,reason:()=>stats.breach?.reason??null};
+ pythonGuardChecks.set(guard,async(c,stage)=>{const pre=stage==='prelaunch',valid=()=>active&&!closed&&!combined.aborted&&!stats.breach&&platform==='linux'&&kind==='llama.cpp-cuda'&&cap<=8*GIB&&ramReserve>=2*GIB&&gpuReserve>=768*MIB&&(pre?phase==='loading'&&!owned&&!getChild()&&!c:stage==='inference'&&phase==='inference'&&owned===c&&getChild()===c&&live(c)&&stats.residency==='gpu-reported-full'&&stats.strictCudaEvidence?.state==='verified'&&last?.runtimeStatus?.strictCudaEvidence?.state==='verified'&&last.runtimeStatus.residency==='gpu-reported-full'&&last.runtimeStatus.strictGpu===true);if(!valid()||!await check()||!valid())throw Error('Exact active Python owned CUDA guard checkpoint unavailable');return {schema:1,stage,samples:stats.samples,processSamples:stats.processSamples,ceilingBytes:cap,fullGpu:!pre};});
+ return guard;
 }
