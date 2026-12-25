@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {stableHash as hash} from '../../src/enhanced/store.js';
+import {completeEngineObservation} from '../../src/enhanced/engine-observation-contract.js';
+import {reserveEngineObservation,appendEngineStatus} from '../../src/enhanced/engine-observation-archive.js';
+import {projectEngineArchiveRecommendation,recommendEngineArchive,ENGINE_RECOMMENDATION_OBJECTIVES} from '../../src/enhanced/engine-archive-recommendation.js';
+import {syntheticEngineObservation,identity,rev,sampleMeasurement} from './fixtures/engine-observation.mjs';
+const rehash=o=>{const {observationId,...payload}=o;return completeEngineObservation(payload);};
+function row(build,speed,ttft,{memory=2**30,method='native-decode-counter-v1',...opts}={}){
+ const o=syntheticEngineObservation({buildDigest:hash('build-'+build),speed,method,...opts});
+ if(o.outcome.state==='measured'||o.outcome.state==='partial'){
+  o.evidence.lifecycleDigest=hash(['lifecycle',build,speed,ttft,memory,opts]);
+  if(ttft!==null)o.metrics.ttftMs=sampleMeasurement(ttft,'native-first-token-v1',o.outcome.measuredCases);
+  if(memory!==null)o.metrics.peakDeviceBytes=sampleMeasurement(memory,'guarded-device-high-water-v1',1);
+ }
+ return rehash(o);
+}
+const recommend=(rows,objective='performance')=>projectEngineArchiveRecommendation(rows,{objective});
+test('synthetic exact controlled observations: Pareto dominance, tradeoffs and ties without winner or composite quality',()=>{
+ const a=row('A',20,20),b=row('B',15,25),c=row('C',25,30),tie=row('D',20,20);
+ const r=recommend([a,b,c,tie]);assert.equal(r.groups.length,1);const g=r.groups[0];assert.equal(g.status,'matched-controlled-pareto');assert.equal(g.distinctUnambiguousBuilds,4);
+ assert.deepEqual(g.frontier,[a.observationId,c.observationId,tie.observationId].sort());assert.equal(r.archiveReplayVerified,false);assert.equal(r.source,'validated-input-observations-only');assert.equal(r.quality.combinedRating,null);assert.equal(r.quality.agentic,'not-measured-by-engine-inference-v1');assert.equal(r.launchAuthorized,false);assert.equal(r.publicationAuthorized,false);
+ const memory=row('E',20,20,{memory:3*2**30});assert.deepEqual(recommend([a,memory],'performance-device-memory').groups[0].frontier,[a.observationId]);
+ assert.equal(Object.isFrozen(ENGINE_RECOMMENDATION_OBJECTIVES.performance[0]),true);
+});
+test('exact profile and method groups separate; absent TTFT does not use first content or zero',()=>{
+ const a=row('A',20,20),b=row('B',18,19,{method:'wall-clock-output-rate-v1'}),c=row('C',25,null),d=row('D',30,21,{name:'different'}),incomplete=row('E',25,20);
+ incomplete.metrics.ttftMs.samples=1;const r=recommend([a,b,c,d,rehash(incomplete)]);
+ assert.equal(r.groups.length,3);assert.ok(r.groups.every(g=>g.status==='insufficient-distinct-measured-builds'&&g.frontier.length===0));assert.equal(r.informational.length,2);assert.ok(r.informational.every(o=>o.reason==='selected-metric-unavailable-or-incomplete'));assert.equal(r.informational.find(o=>o.engine.buildDigest===c.engine.buildDigest).metrics.ttftMs.value,null);
+});
+test('best-achievable and observational, failed/partial/unsupported/untested never become numerical ranking',()=>{
+ const budget={objective:'generation-rate',maxMemoryBytes:8*2**30,maxWallMs:60000,minStrictCorrectFraction:null,searchPolicyDigest:hash('policy'),candidateSetDigest:hash('set')};
+ const a=row('best',99,1,{scope:'best-achievable',budget}),b=row('observational',90,2,{scope:'observational'}),p=row('partial',100,1,{kind:'partial'}),f=row('failed',0,null,{kind:'failed'}),u=row('unsupported',0,null,{kind:'unsupported'}),n=row('untested',0,null,{kind:'untested'});
+ const result=recommend([a,b,p,f,u,n]);assert.deepEqual(result.groups,[]);assert.deepEqual(new Set(result.informational.map(x=>x.reason)),new Set(['best-achievable-no-verified-bounded-search-winner','observational-not-controlled','outcome-partial','outcome-failed','outcome-unsupported','outcome-untested']));
+ for(const x of result.informational.filter(x=>['failed','unsupported','untested'].includes(x.outcome.state)))assert.equal(x.metrics.generationTokensPerSecond.value,null);
+ assert.throws(()=>recommend([a],'agentic'));assert.throws(()=>recommend([b],'general'));
+});
+test('duplicate lifecycle, report, and repeated build are not cherry-picked',()=>{
+ const a=row('A',20,20),again=row('A',21,20),b=row('B',19,21),r=recommend([a,again,b]);assert.equal(r.groups[0].status,'insufficient-distinct-measured-builds');assert.deepEqual(r.groups[0].frontier,[]);assert.equal(r.informational.filter(x=>x.reason==='repeated-build-no-reviewed-aggregation').length,2);
+ assert.throws(()=>recommend([a,a]),/duplicate observation/);const bad=structuredClone(b);bad.evidence.lifecycleDigest=a.evidence.lifecycleDigest;assert.throws(()=>recommend([a,rehash(bad)]),/duplicate observed lifecycle/);
+});
+test('bounded archive status pagination uses existing reservation replay; saturation denies all partial rankings',()=>{
+ const records=new Map(),store={get:id=>records.get(id)??null,add:r=>{if(records.has(r.id))return false;records.set(r.id,r);return true;},list:({kind,payloadKind,limit,offset=0})=>[...records.values()].filter(r=>r.kind===kind&&r.payload.kind===payloadKind).sort((a,b)=>b.at.localeCompare(a.at)||a.id.localeCompare(b.id)).slice(offset,offset+limit)};
+ const files=[{path:'packages/fixture.js',sha256:hash('source'),gitBlob:rev}],sourceProof={protocol:'verified-git-closure-v1',commit:rev,files,closureDigest:hash(files)};
+ function add(i){const id=identity({name:'fixture-'+i});id.workload.runnerSourceDigest=sourceProof.closureDigest;const receipt=reserveEngineObservation({store,identity:id,comparison:{scope:'controlled',budget:null},sourceProof,scope:{scheduleRunId:'r-'+i,automationIdentity:'a-'+i}});appendEngineStatus({store,reservation:receipt});}
+ for(let i=0;i<65;i++)add(i);const first=recommendEngineArchive({store,objective:'speed'});assert.equal(first.observations,65);assert.equal(first.archiveReplayVerified,true);assert.equal(first.informational.length,65);assert.ok(first.informational.every(r=>r.outcome.state==='untested'&&r.metrics.generationTokensPerSecond.value===null));assert.deepEqual(first.groups,[]);
+ for(let i=65;i<512;i++)add(i);assert.equal(recommendEngineArchive({store,objective:'speed'}).observations,512);add(512);const overflow=recommendEngineArchive({store,objective:'speed'});assert.equal(overflow.status,'archive-bound-exceeded');assert.equal(overflow.minimumObservations,513);assert.deepEqual(overflow.groups,[]);assert.deepEqual(overflow.informational,[]);assert.equal(overflow.archiveReplayVerified,false);
+});
+
+test('oversized exact comparison group never performs unbounded pairwise ranking',()=>{
+ const rows=Array.from({length:129},(_,i)=>row('bounded-'+i,20+i,20+i));const g=recommend(rows).groups[0];assert.equal(g.status,'profile-bound-exceeded');assert.equal(g.observations,129);assert.deepEqual(g.frontier,[]);
+});

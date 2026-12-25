@@ -45,3 +45,46 @@ The typed managed bridge prepares one explicit local GGUF identity (full file SH
 MLX-LM has a separate explicit manual native worker, with true Apple Silicon requirement, external volume and exact artifact/runtime closure checks, independent physical-footprint/swap/pageout/resource guard. It is not a llama.cpp Metal alias or an HTTP inference proxy. The adapter is source-tested; a verified physical native benchmark and finalized archive handler are still required. See [MLX native adapter](mlx-owned-native.md).
 
 The initial planner is a bounded **preview**, not a scheduler that trusts caller evidence or selects a winner by default. Controlled comparisons and best-achievable profiles, cold/warm and exact work identity remain separate. See [research preview](multi-engine-research-preview.md) and [declared project catalog](ENGINE-CATALOG.md). No new engine installs, weights, services, hardware tests or OS jobs are launched by this milestone.
+
+### Archive-derived measured recommendation (read-only)
+
+```sh
+badgr enhance engine-recommend --objective speed
+badgr enhance engine-recommend --objective performance
+badgr enhance engine-recommend --objective performance-device-memory
+badgr enhance engine-recommend --objective performance-host-memory
+```
+
+This is separate from research-plan previews and legacy matched agent-case
+recommendations. It reads an existing private SQLite archive through one
+read-only snapshot transaction, without creating a missing database, changing
+preferences, appending records, acquiring an execution lock or publishing
+anything. Each local finalized observation and categorical status is replayed
+through the existing exact archive validators. External imports, estimates,
+installed capability hints and ordinary legacy observations are not promoted.
+A missing/unverified archive returns a categorical status; Windows requires
+verifiable local file identity and managed ACL evidence, not a permissive fallback.
+SQLite's ordinary read-side WAL bookkeeping may still occur.
+
+The selected axes are generation rate (maximize), native first-token latency
+(minimize), or both plus explicitly selected guarded host or device memory
+(minimize). First streamed content is not substituted for exact TTFT. Missing
+metrics stay null, and partial/unmeasured/unsupported/failed rows are
+informational. The built-in aggregation contract requires complete measured
+case samples (or exact whole-session memory method). A frontier is reported
+only within an identical controlled comparison fingerprint and metric method
+roster with at least two distinct verified builds. Multiple complete records
+for one build/profile are not cherry-picked or averaged; ties remain on the
+frontier. Different effective settings, artifact bytes, hardware, workload,
+methods or profiles do not become an overall ranking. Best-achievable rows
+remain informational because v1 has no trusted complete bounded-search winner
+proof. There is no statistical significance claim.
+
+The bounded reader uses 64-record pages, a combined 512-record sentinel,
+20,000 linked record reads and 128 MiB replay-byte limit; an exhausted or
+ambiguous proof returns no partial ranking. A single profile is bounded to
+128 observations before pairwise Pareto evaluation. The current independent
+engine archive positive lane is inference-only, so Agentic/General ratings
+remain explicitly unmeasured by this protocol; their independent validated
+ratings and public data remain untouched. No combined score or native launch
+authority is issued.
