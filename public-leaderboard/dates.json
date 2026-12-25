@@ -112,6 +112,14 @@
       "releaseDate": "2025-12-05",
       "sourceUrl": "https://www.openthoughts.ai/blog/agent",
       "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "bartowski/Qwen2.5-7B-Instruct-GGUF",
+      "revision": "8911e8a47f92bac19d6f5c64a2e2095bd2f7d031",
+      "model": "Qwen/Qwen2.5-7B-Instruct",
+      "releaseDate": "2024-09-19",
+      "sourceUrl": "https://qwenlm.github.io/blog/qwen2.5/",
+      "evidence": "publisher-release-announcement"
     }
   ],
   "tests": [
@@ -761,6 +769,30 @@
       "contributionId": "0ed062517444963217b40b3ed7da4ca5213c5602836a6a921031ab2ffdc250df",
       "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
       "recordedAt": "2026-12-24T23:29:28.318Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "5fad0e9093c4861341fa49976555e4c682029df0977c69215f521bc017123a60",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-25T00:00:30.243Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "039ca7483041ffd14f9412205fa0d2b8f6488129ad804ff05b7b882fdd4b4ac3",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T23:33:36.675Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "afb808e746a361504399c64ee24c61ec45944e8d0a109daf3f42d761a998c8a8",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T23:37:36.615Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "66894225fb185b8884c27d6e906264fa5854e515df6b2834153d6c7557f73bc8",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-24T23:41:36.287Z",
       "evidence": "guarded-run-record-at"
     }
   ]
