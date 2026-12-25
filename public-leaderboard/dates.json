@@ -136,6 +136,14 @@
       "releaseDate": "2025-09-10",
       "sourceUrl": "https://huggingface.co/blog/jupyter-agent-2",
       "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "janhq/Jan-v3.5-4B-gguf",
+      "revision": "2b0fcab0066198e78f7c004a0815179fbce13985",
+      "model": "janhq/Jan-v3.5-4B",
+      "releaseDate": "2026-03-20",
+      "sourceUrl": "https://www.jan.ai/research/jan-v3-5-4b",
+      "evidence": "publisher-release-announcement"
     }
   ],
   "tests": [
@@ -977,6 +985,30 @@
       "contributionId": "9d46f1537c4a579160a5f50e300591aff3f88ae3a7e00cda9e9d4a6142345b18",
       "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
       "recordedAt": "2026-12-25T02:01:15.684Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "c06c36ba021df30c23eb816dacaec1dafbb02c35069447ad8d181afe333b690a",
+      "protocolSha256": "f4e9c2a62f3fb3c2bf1651a784c85ed6bdae5e5aaeb8ccea1130ce9884b83a7a",
+      "recordedAt": "2026-12-25T03:49:07.749Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "c162586fca916a033a5a7eab669e65392dea859bdd31f8868580d7097d5d1715",
+      "protocolSha256": "f4e9c2a62f3fb3c2bf1651a784c85ed6bdae5e5aaeb8ccea1130ce9884b83a7a",
+      "recordedAt": "2026-12-25T03:53:09.588Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "b3937c658d3ca921f44e280ab644651e325652b2c948d8d20e85aa5a07a541fe",
+      "protocolSha256": "f4e9c2a62f3fb3c2bf1651a784c85ed6bdae5e5aaeb8ccea1130ce9884b83a7a",
+      "recordedAt": "2026-12-25T03:57:10.396Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "4c9d877ac1853a5e615e2adbff27d398c0f24c30e918cf990d1121c4b70a392f",
+      "protocolSha256": "f4e9c2a62f3fb3c2bf1651a784c85ed6bdae5e5aaeb8ccea1130ce9884b83a7a",
+      "recordedAt": "2026-12-25T04:01:08.739Z",
       "evidence": "guarded-run-record-at"
     }
   ]

@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "c06c36ba021df30c23eb816dacaec1dafbb02c35069447ad8d181afe333b690a",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "janhq/Jan-v3.5-4B-gguf",
+    "revision": "2b0fcab0066198e78f7c004a0815179fbce13985",
+    "artifactSha256": "682a51b84e3a3bae549be065b7f54380426f5c97cda5786dafb1bc9fca68bf49",
+    "architectureFamily": "qwen3",
+    "architectureKind": "dense",
+    "totalParameters": 4411424256,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/janhq/Jan-v3.5-4B-gguf/revision/2b0fcab0066198e78f7c004a0815179fbce13985?blobs=true",
+        "sha256": "9aa15f6e20db3d3ddf9922c8295a69c47825a78e7594f2ce011af95592247ad1",
+        "fields": [
+          "architectureFamily",
+          "architectureKind",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}
