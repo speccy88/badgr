@@ -128,6 +128,14 @@
       "releaseDate": "2026-03-31",
       "sourceUrl": "https://prismml.com/news/prismml-launches-worlds-first-1-bit-ai-model",
       "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "gabriellarson/jupyter-agent-qwen3-4b-thinking-GGUF",
+      "revision": "7aac50d0e787062a6589a42ee44e9188423672f8",
+      "model": "jupyter-agent/jupyter-agent-qwen3-4b-thinking",
+      "releaseDate": "2025-09-10",
+      "sourceUrl": "https://huggingface.co/blog/jupyter-agent-2",
+      "evidence": "publisher-release-announcement"
     }
   ],
   "tests": [
@@ -940,6 +948,30 @@
       "protocolSha256": "741b45915a30481446e060c0617daa4eab1f77c1c8f19fabb3c933d558fadda7",
       "recordedAt": "2026-12-25T01:49:13.203Z",
       "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "7433a97515ed9f9a9c89842dd1c7505a94df9ba51478f2600596cb4074f211a3",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-25T01:49:18.321Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "b7019663169cff724998720ad494ffdb9d54b7730ae465d1493c5eba4814bd30",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-25T01:53:16.578Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "7bd9e9eddb80a9b42137f2fd8ff5aca73ca3810ba7b8e9ae1a67086458af9d4a",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-25T01:57:12.665Z",
+      "evidence": "guarded-run-record-at"
+    },
+    {
+      "contributionId": "16dc7b016e570edcda7e08c0dd42b677024cbb8525073197a7bc0b09fd1f948b",
+      "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
+      "recordedAt": "2026-12-25T01:54:59.706Z",
+      "evidence": "guarded-coverage-batch-record-at"
     }
   ]
 }

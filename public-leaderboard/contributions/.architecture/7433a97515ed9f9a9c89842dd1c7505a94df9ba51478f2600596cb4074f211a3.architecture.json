@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "7433a97515ed9f9a9c89842dd1c7505a94df9ba51478f2600596cb4074f211a3",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "gabriellarson/jupyter-agent-qwen3-4b-thinking-GGUF",
+    "revision": "7aac50d0e787062a6589a42ee44e9188423672f8",
+    "artifactSha256": "3c87ecf4ca9030a328406f88e63aa839702d97560b5f3eea78da9775bf3c6773",
+    "architectureFamily": "qwen3",
+    "architectureKind": "dense",
+    "totalParameters": 4022468096,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/gabriellarson/jupyter-agent-qwen3-4b-thinking-GGUF/revision/7aac50d0e787062a6589a42ee44e9188423672f8?blobs=true",
+        "sha256": "64ee561d9eccf19ea350dbd135196ab7501f8ff3ca6bb2dddb1e3c4a398b0fe5",
+        "fields": [
+          "architectureFamily",
+          "architectureKind",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}
