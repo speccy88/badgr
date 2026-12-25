@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "ef7108fded9be253221f551cc25472040f012073766ff5b3a0ea30342aa79906",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "QuantFactory/Mistral-7B-v0.3-Chinese-Chat-GGUF",
+    "revision": "2a9f100eee2a183eb509987ce7f654d0fee005a9",
+    "artifactSha256": "5e4076a26709542b182f4d6a4df464d6b59bbe164262a4f8535a2d6238fe7dce",
+    "architectureFamily": "llama",
+    "architectureKind": "unknown",
+    "totalParameters": 7248023552,
+    "activeParameters": null,
+    "parameterScope": "repository-revision",
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "pinned-hf-api",
+        "sourceUrl": "https://huggingface.co/api/models/QuantFactory/Mistral-7B-v0.3-Chinese-Chat-GGUF/revision/2a9f100eee2a183eb509987ce7f654d0fee005a9?blobs=true",
+        "sha256": "8ed7369df4228930484335162c216860d29c328f17f4d5ca2f159cff4edff530",
+        "fields": [
+          "architectureFamily",
+          "totalParameters",
+          "parameterScope"
+        ]
+      }
+    ]
+  }
+}

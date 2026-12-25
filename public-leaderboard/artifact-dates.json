@@ -243,6 +243,24 @@
       "releaseDate": "2023-11-23",
       "sourceUrl": "https://github.com/01-ai/Yi",
       "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF",
+      "revision": "ae44f08e1392f39c0e474af10c3ff8355c8b6688",
+      "artifactSha256": "2c43a3155890ec4543dc5868e3859a2eca19b708bc1efd7bf0c0af3f057268d2",
+      "model": "Qwen/Qwen3-4B-Instruct-2507",
+      "releaseDate": "2025-08-06",
+      "sourceUrl": "https://github.com/QwenLM/Qwen3",
+      "evidence": "publisher-release-announcement"
+    },
+    {
+      "repository": "QuantFactory/Mistral-7B-v0.3-Chinese-Chat-GGUF",
+      "revision": "2a9f100eee2a183eb509987ce7f654d0fee005a9",
+      "artifactSha256": "5e4076a26709542b182f4d6a4df464d6b59bbe164262a4f8535a2d6238fe7dce",
+      "model": "shenzhi-wang/Mistral-7B-v0.3-Chinese-Chat",
+      "releaseDate": "2024-05-26",
+      "sourceUrl": "https://huggingface.co/shenzhi-wang/Mistral-7B-v0.3-Chinese-Chat",
+      "evidence": "publisher-release-announcement"
     }
   ]
 }

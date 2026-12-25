@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "contributionId": "cfb59a651abe2ccfd3187685549915a9ae26f3643806b6d5e09f114dc328448f",
+  "model": {
+    "schemaVersion": 1,
+    "kind": "model-architecture-evidence-v1",
+    "repository": "bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF",
+    "revision": "ae44f08e1392f39c0e474af10c3ff8355c8b6688",
+    "artifactSha256": "2c43a3155890ec4543dc5868e3859a2eca19b708bc1efd7bf0c0af3f057268d2",
+    "architectureFamily": "qwen3",
+    "architectureKind": "dense",
+    "totalParameters": null,
+    "activeParameters": null,
+    "parameterScope": null,
+    "expertCount": null,
+    "activeExperts": null,
+    "mtpCapability": "unknown",
+    "dflashCapability": "unknown",
+    "dflashRole": "unknown",
+    "evidence": [
+      {
+        "kind": "gguf-header",
+        "sourceUrl": "https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/ae44f08e1392f39c0e474af10c3ff8355c8b6688/Qwen_Qwen3-4B-Instruct-2507-Q5_K_S.gguf",
+        "sha256": "b56b07bf2982705c5bfcc08fc955ad5503090c28feb5055cb595ef59cc54b7cc",
+        "fields": [
+          "architectureFamily",
+          "architectureKind"
+        ]
+      }
+    ]
+  }
+}
