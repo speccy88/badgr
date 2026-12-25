@@ -62,8 +62,8 @@ export function parseGpuProcesses(text,pid){
 // ri_phys_footprint and ri_lifetime_max_phys_footprint, not virtual address size or RSS.
 // https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/resource.h
 // Use the OS's native accounting through standard-library ctypes; no package install or root.
-const darwinProbe=String.raw`
-import ctypes, json, sys
+export const DARWIN_RUSAGE_V4_PROBE=String.raw`
+import ctypes, errno, json, sys
 from ctypes import c_uint8, c_uint64, c_int, c_void_p
 class RusageV4(ctypes.Structure):
     _fields_=[("ri_uuid",c_uint8*16)]+[(name,c_uint64) for name in (
@@ -74,16 +74,38 @@ class RusageV4(ctypes.Structure):
         "ri_cpu_time_qos_utility","ri_cpu_time_qos_legacy","ri_cpu_time_qos_user_initiated","ri_cpu_time_qos_user_interactive",
         "ri_billed_system_time","ri_serviced_system_time","ri_logical_writes","ri_lifetime_max_phys_footprint",
         "ri_instructions","ri_cycles","ri_billed_energy","ri_serviced_energy","ri_interval_max_phys_footprint","ri_runnable_time")]
-lib=ctypes.CDLL("/usr/lib/libproc.dylib",use_errno=True)
-f=lib.proc_pid_rusage
-f.argtypes=[c_int,c_int,c_void_p]; f.restype=c_int
-r=RusageV4()
-if f(int(sys.argv[1]),4,ctypes.byref(r))!=0: raise OSError(ctypes.get_errno(),"proc_pid_rusage inaccessible")
-if not r.ri_phys_footprint: raise ValueError("Physical footprint unavailable")
-print(json.dumps({"physicalFootprintBytes":r.ri_phys_footprint,"peakPhysicalFootprintBytes":r.ri_lifetime_max_phys_footprint,"physicalSource":"darwin proc_pid_rusage V4"}))
+# The layout query is only used by the harmless SDK ABI fixture.
+if len(sys.argv)==2 and sys.argv[1]=="--layout":
+    print(json.dumps({"size":ctypes.sizeof(RusageV4),"footprintOffset":RusageV4.ri_phys_footprint.offset,"peakOffset":RusageV4.ri_lifetime_max_phys_footprint.offset,"startOffset":RusageV4.ri_proc_start_abstime.offset,"exitOffset":RusageV4.ri_proc_exit_abstime.offset}))
+    sys.exit(0)
+def failed(reason):
+    print(json.dumps({"status":"failed","reason":reason}))
+    sys.exit(0)
+try:
+    lib=ctypes.CDLL("/usr/lib/libproc.dylib",use_errno=True)
+    f=lib.proc_pid_rusage
+except (OSError, AttributeError):
+    failed("unsupported")
+try:
+    f.argtypes=[c_int,c_int,c_void_p]; f.restype=c_int
+    r=RusageV4()
+    ctypes.set_errno(0)
+    if f(int(sys.argv[1]),4,ctypes.byref(r))!=0:
+        e=ctypes.get_errno()
+        if e in (errno.EACCES, errno.EPERM): failed("permission")
+        if e in (errno.ESRCH, errno.ENOENT): failed("not-found")
+        if e in (errno.ENOSYS, errno.ENOTSUP): failed("unsupported")
+        if e==errno.EINVAL: failed("invalid-data")
+        failed("unavailable")
+    if r.ri_proc_exit_abstime: failed("exited")
+    if not r.ri_phys_footprint or r.ri_lifetime_max_phys_footprint<r.ri_phys_footprint: failed("invalid-data")
+    print(json.dumps({"status":"ok","physicalFootprintBytes":r.ri_phys_footprint,"peakPhysicalFootprintBytes":r.ri_lifetime_max_phys_footprint}))
+except Exception:
+    failed("unavailable")
 `;
 const TELEMETRY_SOURCES=new Set(['linux-host-memory','linux-host-swap','linux-process-memory','darwin-host-memory','darwin-memory-pressure','darwin-process-footprint','nvidia-global-memory','nvidia-process-memory','runtime-status']);
-const PROBE_CODES=new Set(['timeout','cancelled','permission','not-found','invalid-data','unavailable']);
+const DARWIN_FAILURE_CODES=new Set(['permission','not-found','unsupported','invalid-data','exited','unavailable']);
+const PROBE_CODES=new Set(['timeout','cancelled',...DARWIN_FAILURE_CODES]);
 const ms=n=>Number.isFinite(n)&&n>=0?Math.round(n*100)/100:null;
 function classifyProbeError(e){
  if(e?.probeReason&&PROBE_CODES.has(e.probeReason))return e.probeReason;
@@ -94,6 +116,25 @@ function classifyProbeError(e){
  return 'unavailable';
 }
 function invalidTelemetry(){const e=new Error('Invalid native telemetry');e.probeReason='invalid-data';return e;}
+/** Native child response is a closed JSON envelope. No exception strings,
+ * raw native code, process identity or arbitrary source labels escape it. */
+export function parseDarwinFootprintResponse(stdout){
+ let body;try{body=JSON.parse(stdout);}catch{throw invalidTelemetry();}
+ if(!body||typeof body!=='object'||Array.isArray(body))throw invalidTelemetry();
+ const keys=Object.keys(body).sort().join(',');
+ if(keys==='reason,status'&&body.status==='failed'&&DARWIN_FAILURE_CODES.has(body.reason)){
+  const e=new Error('Native footprint unavailable');e.probeReason=body.reason;throw e;
+ }
+ if(keys!=='peakPhysicalFootprintBytes,physicalFootprintBytes,status'||body.status!=='ok'||!finiteBytes(body.physicalFootprintBytes)||body.physicalFootprintBytes===0||!finiteBytes(body.peakPhysicalFootprintBytes)||body.peakPhysicalFootprintBytes<body.physicalFootprintBytes)throw invalidTelemetry();
+ return {physicalFootprintBytes:body.physicalFootprintBytes,peakPhysicalFootprintBytes:body.peakPhysicalFootprintBytes,physicalSource:'darwin proc_pid_rusage V4'};
+}
+export async function readDarwinProcessFootprint({pid,signal,execImpl=exec,python='python3'}={}){
+ if(!Number.isSafeInteger(pid)||pid<=0)throw invalidTelemetry();
+ const opts={timeout:900,signal,maxBuffer:256*1024,windowsHide:true,env:childEnvironment()};
+ try{return parseDarwinFootprintResponse((await execImpl(python,['-c',DARWIN_RUSAGE_V4_PROBE,String(pid)],opts)).stdout);}
+ catch(e){const error=new Error('Native footprint unavailable');error.probeReason=classifyProbeError(e);throw error;}
+}
+
 /** Emit only fixed source names and bounded timing/categorical evidence. Raw
  * probe output and exception strings (paths, command lines) never enter trace. */
 export async function timedTelemetryProbe(source,operation,{diagnostic,timeoutMs=null,now=()=>performance.now()}={}){
@@ -128,10 +169,7 @@ export async function sampleMemoryTelemetry({kind,pid,signal,platform=process.pl
  const result={hostAvailableBytes,...counters,pressureFreePercent,hostSource:platform==='linux'?'/proc/meminfo MemAvailable':'vm_stat free+inactive+speculative'};
  if(platform==='darwin'){
   const p=pid??process.pid;
-  const body=await probe('darwin-process-footprint',async()=>{
-   let body;try{body=JSON.parse((await execImpl(python,['-c',darwinProbe,String(p)],opts)).stdout);}catch(e){if(e instanceof SyntaxError)throw invalidTelemetry();throw e;}
-   if(!finiteBytes(body.physicalFootprintBytes)||body.physicalFootprintBytes===0||!finiteBytes(body.peakPhysicalFootprintBytes)||body.peakPhysicalFootprintBytes<body.physicalFootprintBytes)throw invalidTelemetry();return body;
-  },900);
+  const body=await probe('darwin-process-footprint',()=>readDarwinProcessFootprint({pid:p,signal,execImpl,python}),900);
   if(pid!==null&&pid!==undefined)Object.assign(result,body);
   else result.physicalProbeVerified=true;
  }else if(pid!==null&&pid!==undefined){
@@ -297,7 +335,8 @@ export function createMemoryWatchdog({
    stats.maxObservedDeadlineOverrunMs=higher(stats.maxObservedDeadlineOverrunMs,overrun);
    const rows=[...sourceRows.values()].map(r=>({...r,...(r.status==='pending'?{elapsedMs:ms(Math.max(0,elapsed-(r.startOffsetMs??0)))}:{})}));
    diag.lastFailedSample={sequence,phase,category,sampleElapsedMs:ms(elapsed),sampleDeadlineMs:sampleTimeoutMs,previousSampleGapMs:ms(gap),loopDelayMs:ms(loopDelay),deadlineOverrunMs:ms(overrun),alarmDelayMs:ms(alarmDelay),pendingSources:rows.filter(r=>r.status==='pending').map(r=>r.source),failedSources:rows.filter(r=>r.status==='failed').map(r=>r.source),sourceTimings:rows,
-     source:TELEMETRY_SOURCES.has(e?.telemetrySource)?e.telemetrySource:null,reason:PROBE_CODES.has(e?.probeReason)?e.probeReason:null};
+     source:TELEMETRY_SOURCES.has(e?.telemetrySource)?e.telemetrySource:null,reason:PROBE_CODES.has(e?.probeReason)?e.probeReason:null,
+     ownedChildState:!c?'not-observed':live(c)?'live':c.signalCode!==null&&c.signalCode!==undefined?'signalled':c.exitCode!==null&&c.exitCode!==undefined?'exited':'unknown'};
   }
   const timeout=new AbortController();let alarm;
   const bounded=AbortSignal.any([combined,timeout.signal]);
