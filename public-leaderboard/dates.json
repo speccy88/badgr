@@ -972,6 +972,12 @@
       "protocolSha256": "5d0224a83dfb5ce392da7e5d6cc0595ca95276666f4611c1f42e0b43ae985f3d",
       "recordedAt": "2026-12-25T01:54:59.706Z",
       "evidence": "guarded-coverage-batch-record-at"
+    },
+    {
+      "contributionId": "9d46f1537c4a579160a5f50e300591aff3f88ae3a7e00cda9e9d4a6142345b18",
+      "protocolSha256": "a76ebde9e6458c119ab2a593c2abdd3e98c48e6a7dcd0a554f9327c07fd50670",
+      "recordedAt": "2026-12-25T02:01:15.684Z",
+      "evidence": "guarded-run-record-at"
     }
   ]
 }
