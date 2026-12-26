@@ -23,7 +23,7 @@ badgr enhance code-auditor --config auditor.json --execute
 Dry run validates the exact synthetic fixture roster and prints protocol digest
 without creating benchmark scores. Execute acquires the existing private
 archive lock, invokes only the explicit loopback OpenAI-compatible endpoint
-using its no-remote/no-redirect adapter, and writes private
+using its dedicated canonical loopback /v1, no-remote/no-redirect adapter with 1 MiB pre-parse response cap and exact returned model alias, and writes private
 `code-auditor-trial-v1` and `code-auditor-run-v1` plan records, not Agentic or
 General/Python ratings. This is attached-endpoint evidence, **not a managed
 launch or attested physical hardware/runtime guard**. It is unranked and
@@ -31,7 +31,7 @@ never enters existing model recommendations/public leaderboard automatically.
 Use only an already authorized and safely configured local endpoint.
 Per-case requests are independent, fixed seed and settings, 256 output-token
 budget and 30s request deadline; no model-supplied executable code or tool
-calls. The endpoint may not implement every requested control; no claim that
+calls. The endpoint may not implement every requested control; no proof of loaded artifact or effective runtime, nor claim that
 a requested temperature/seed or output budget was physically enforced.
 
 ## Fixtures and grading
@@ -74,7 +74,7 @@ relied upon as an arbitrary code isolation/security boundary.
 * Authored repair selection pass count/rate and eligible defective parsed
   count are separate. No claim of validating arbitrary generated patches.
 * Infrastructure/transport failures, timeout without an observed response
-  and cancellation are unmeasured, not zero-quality evidence. Coverage,
+  and cancellation, missing/mismatched response alias, malformed transport or oversized response are unmeasured, not zero-quality evidence. Coverage,
   observed strict-rate and fixture-category metrics are descriptive when
   partial. No partial rating or ranking.
 * Measured elapsed seconds describe actual case request + grading, not

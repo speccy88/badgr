@@ -5,12 +5,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
 import {AUDITOR_CASES,AUDITOR_CATEGORIES} from '../../src/enhanced/fixtures/code-auditor.js';
-import {auditFixtureIntegrity,auditorRequest,gradeAuditorResponse,parseAuditorFindings,runCodeAuditor,AUDITOR_DIGEST} from '../../src/enhanced/code-auditor.js';
+import {auditFixtureIntegrity,auditorRequest,gradeAuditorResponse,parseAuditorFindings,runCodeAuditor,createCodeAuditorAdapter,AUDITOR_DIGEST} from '../../src/enhanced/code-auditor.js';
 import {enhancedCli} from '../../src/enhanced/cli.js';
 import {openStore} from '../../src/enhanced/store.js';
 
 const response=c=>JSON.stringify({findings:c.defective?[[c.lineNumber,c.category,Object.keys(c.repairs).find(k=>c.repairs[k]===c.correctLine)]]:[]});
-const adapter=(reply=(_,c)=>response(c))=>({kind:'scripted-fixture',model:'no-real-model',async complete(req){const c=AUDITOR_CASES.find(c=>auditorRequest(c.id).messages[1].content===req.messages[1].content);assert(c);assert.equal(req.tools.length,0);const answer=reply(req,c);return {message:{content:answer},finishReason:'stop',usage:{prompt_tokens:100,completion_tokens:20,completion_tokens_details:{reasoning_tokens:0}}};}});
+const adapter=(reply=(_,c)=>response(c))=>({kind:'scripted-fixture',model:'no-real-model',async complete(req){const c=AUDITOR_CASES.find(c=>auditorRequest(c.id).messages[1].content===req.messages[1].content);assert(c);assert.equal(req.tools.length,0);const answer=reply(req,c);return {message:{content:answer},responseModel:'no-real-model',finishReason:'stop',usage:{prompt_tokens:100,completion_tokens:20,completion_tokens_details:{reasoning_tokens:0}}};}});
 test('21 original fixture integrity: two broken + clean control per category, exactly one passing authored repair',async()=>{
  const rows=await auditFixtureIntegrity();
  assert.equal(rows.length,21);
@@ -60,7 +60,7 @@ test('native token counters missing or inconsistent remain null; abort leaves pa
 });
 test('actual CLI entrypoint: dry preview no archive; explicit loopback scripted HTTP run persisted as distinct plan records',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'audit-cli-')),home=join(dir,'home'),config=join(dir,'config.json'),printed=[];
- const server=createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;const obj=JSON.parse(body);assert.equal(obj.tools,undefined);assert.equal(obj.stream,false);const c=AUDITOR_CASES.find(c=>auditorRequest(c.id).messages[1].content===obj.messages[1].content);assert(c);res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{message:{content:response(c)},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2}}));});
+ const server=createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;const obj=JSON.parse(body);assert.equal(obj.tools,undefined);assert.equal(obj.stream,false);const c=AUDITOR_CASES.find(c=>auditorRequest(c.id).messages[1].content===obj.messages[1].content);assert(c);res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{message:{content:response(c)},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2},model:'fixture'}));});
  try{
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));await writeFile(config,JSON.stringify({model:'fixture',baseUrl:'http://127.0.0.1:'+server.address().port+'/v1'}));
   const io={say:x=>printed.push(JSON.parse(x)),err:()=>{}};
@@ -74,6 +74,30 @@ test('actual CLI entrypoint: dry preview no archive; explicit loopback scripted 
  }finally{await new Promise(resolve=>server.close(resolve));await rm(dir,{recursive:true,force:true});}
 });
 test('actual returned tool call without content is a measured model noncompliance, not an infra failure',async()=>{
- const a=adapter();a.complete=async()=>({message:{tool_calls:[{id:'not-executed',function:{name:'ignored'}}]},finishReason:'tool_calls',usage:{prompt_tokens:10,completion_tokens:3}});
+ const a=adapter();a.complete=async()=>({responseModel:'no-real-model',message:{tool_calls:[{id:'not-executed',function:{name:'ignored'}}]},finishReason:'tool_calls',usage:{prompt_tokens:10,completion_tokens:3}});
  const r=await runCodeAuditor({adapter:a});assert.equal(r.coverage.measured,21);assert.equal(r.auditRating,0);assert.equal(r.fullDetection,null);
+});
+
+test('actual CLI alias mismatch, absent alias, oversized streamed response and redirect are unmeasured',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'audit-transport-')),home=join(dir,'home'),config=join(dir,'config.json'),printed=[];
+ let hits=0,redirectHits=0;
+ const server=createServer(async(req,res)=>{
+  if(req.url==='/redirect-target'){redirectHits++;res.end('not permitted');return;}
+  let body='';for await(const chunk of req)body+=chunk;const obj=JSON.parse(body);
+  const c=AUDITOR_CASES.find(c=>auditorRequest(c.id).messages[1].content===obj.messages[1].content);assert(c);hits++;
+  if(hits===1){res.writeHead(200,{'Content-Type':'application/json'});res.write('x'.repeat(600000));res.end('x'.repeat(600000));return;}
+  if(hits===4){res.writeHead(302,{Location:'/redirect-target'});res.end();return;}
+  res.setHeader('Content-Type','application/json');res.end(JSON.stringify({...(hits===2?{model:'different'}:hits===3?{}:{model:'fixture'}),choices:[{message:{content:response(c)},finish_reason:'stop'}]}));
+ });
+ try{
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));await writeFile(config,JSON.stringify({model:'fixture',baseUrl:'http://127.0.0.1:'+server.address().port+'/v1'}));
+  const io={say:x=>printed.push(JSON.parse(x)),err:()=>{}};
+  assert.equal(await enhancedCli(['code-auditor','--config',config,'--home',home,'--execute'],io),2);
+  const p=printed.at(-1).payload;assert.equal(p.coverage.unmeasured,4);assert.equal(p.coverage.measured,17);assert.equal(p.auditRating,null);assert.equal(p.fullDetection,null);assert.equal(redirectHits,0);
+  const db=await openStore(home);try{const trials=db.list({kind:'plan'}).filter(r=>r.payload.kind==='code-auditor-trial-v1');assert.equal(trials.filter(r=>r.payload.trial.status==='infrastructure_failure').length,4);assert.ok(trials.filter(r=>r.payload.trial.status==='infrastructure_failure').every(r=>r.payload.trial.grade===null&&r.payload.trial.usage===null));}finally{db.close();}
+ }finally{await new Promise(resolve=>server.close(resolve));await rm(dir,{recursive:true,force:true});}
+});
+test('exact local adapter rejects noncanonical, credentialed, path/fragment/query and remote URLs before any request',()=>{
+ for(const baseUrl of ['http://127.1:8080/v1','http://127.0.0.1:8080/v1?other=1','http://user:secret@localhost:8080/v1','https://example.org/v1','http://127.0.0.1:8080/v1#x','http://127.0.0.1:8080/arbitrary'])assert.throws(()=>createCodeAuditorAdapter({baseUrl,model:'fixture'}));
+ assert.equal(createCodeAuditorAdapter({baseUrl:'http://127.0.0.1:8080/v1',model:'fixture'}).model,'fixture');
 });

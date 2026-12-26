@@ -10,7 +10,37 @@ const BUDGET=Object.freeze({temperature:0,topP:1,maxTokens:256,requestTimeoutMs:
 const SYSTEM='Review the original synthetic JavaScript against its stated contract. Report actual defects only. No tools, network, external sources, or previous questions. Do not execute any code.';
 const FORMAT='Return only {"findings":[[lineNumber,"category","repairId"]]} with zero or more findings. Use one-based source lines; category must be one of logic, units, api, exceptions, edge, performance, concurrency. repairId must be A, B, or C, the authored replacement for that reported line. A correct program has {"findings":[]}. No extra keys or prose.';
 const SEED=6031;
-export const AUDITOR_DIGEST=stableHash({protocol:AUDITOR_PROTOCOL,budget:BUDGET,seed:SEED,system:SYSTEM,format:FORMAT,cases:AUDITOR_CASES,scoring:'exact-line-category-authored-repair-test-v1'});
+const MAX_RESPONSE_BYTES=1024*1024;
+/** Attached local transport only. Exact response alias is required but is not
+ * independent proof of loaded weights, executable or physical residency. */
+export function createCodeAuditorAdapter({baseUrl,model,apiKey}={}){
+ if(typeof model!=='string'||!model.trim()||model.length>180||/[\r\n]/.test(model))throw Error('Exact model alias required');
+ if(typeof baseUrl!=='string'||baseUrl.length>256)throw Error('Exact loopback /v1 URL required');
+ const url=new URL(baseUrl);
+ if(!['http:','https:'].includes(url.protocol)||!['127.0.0.1','[::1]','localhost'].includes(url.hostname)||
+ url.username||url.password||url.search||url.hash||!['/v1','/v1/'].includes(url.pathname)||baseUrl!==url.origin+url.pathname)throw Error('Canonical loopback /v1 URL required');
+ if(apiKey!==undefined&&(typeof apiKey!=='string'||apiKey.length>8192||/[\r\n]/.test(apiKey)))throw Error('Invalid local authorization header');
+ const target=url.origin+'/v1/chat/completions';
+ return {kind:'code-auditor-loopback-v1',model,async complete({messages,tools,seed,budget,signal}){
+  if(!Array.isArray(tools)||tools.length!==0||seed!==SEED||stableHash(budget)!==stableHash(BUDGET)||!AUDITOR_CASES.some(c=>stableHash(auditorRequest(c.id).messages)===stableHash(messages)))throw Error('Code Auditor protocol request differs');
+  const r=await fetch(target,{method:'POST',redirect:'error',signal,headers:{'content-type':'application/json',...(apiKey?{authorization:'Bearer '+apiKey}:{})},
+   body:JSON.stringify({model,messages,stream:false,temperature:budget.temperature,top_p:budget.topP,max_tokens:budget.maxTokens,seed})});
+  const reader=r.body?.getReader();
+  if(!reader)throw Error('Response body unavailable');
+  try{
+   if(!r.ok)throw Error('Local inference HTTP failure');
+   const length=r.headers.get('content-length');
+   if(length!==null&&(!/^\d+$/.test(length)||Number(length)>MAX_RESPONSE_BYTES))throw Error('Local response byte limit exceeded');
+   const chunks=[];let bytes=0;
+   while(true){signal?.throwIfAborted();const part=await reader.read();if(part.done)break;bytes+=part.value.byteLength;if(bytes>MAX_RESPONSE_BYTES)throw Error('Local response byte limit exceeded');chunks.push(part.value);}
+   const raw=Buffer.concat(chunks.map(x=>Buffer.from(x)),bytes),data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+   if(!data||data.model!==model||!Array.isArray(data.choices)||data.choices.length!==1||!data.choices[0]?.message||
+   !['stop','length','tool_calls','content_filter'].includes(data.choices[0].finish_reason))throw Error('Local response model/terminal identity unverified');
+   return {message:data.choices[0].message,responseModel:data.model,finishReason:data.choices[0].finish_reason,usage:data.usage};
+  }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+ }};
+}
+export const AUDITOR_DIGEST=stableHash({protocol:AUDITOR_PROTOCOL,budget:BUDGET,seed:SEED,system:SYSTEM,format:FORMAT,cases:AUDITOR_CASES,transport:'canonical-loopback-max-1MiB-exact-response-alias-v1',scoring:'exact-line-category-authored-repair-test-v1'});
 const getCase=id=>{const c=AUDITOR_CASES.find(x=>x.id===id);if(!c)throw Error('Unknown Code Auditor case');return c;};
 export function auditorRequest(id){
  const c=getCase(id);
@@ -81,7 +111,7 @@ function measuredMetrics(rows){
   nativeUsage:Object.fromEntries(['promptTokens','generatedTokens','reasoningTokens'].map(k=>{const xs=rows.map(r=>r.usage?.[k]),observed=xs.filter(count);const total=observed.reduce((a,b)=>a+b,0);return [k,{observed:observed.length,total:rows.length&&observed.length===rows.length&&count(total)?total:null}];}))};
 }
 export async function runCodeAuditor({adapter,signal,onResult}={}){
- if(!adapter?.complete)throw Error('Code Auditor adapter required');
+ if(!adapter?.complete||typeof adapter.model!=='string'||!adapter.model.trim()||adapter.model.length>180)throw Error('Code Auditor adapter and exact model alias required');
  // No arbitrary caller-provided fixtures, trust markers, budget overrides or partial ranking.
  await auditFixtureIntegrity();
  const rows=[];
@@ -92,6 +122,7 @@ export async function runCodeAuditor({adapter,signal,onResult}={}){
   try{
    answer=await adapter.complete({...auditorRequest(c.id),signal:deadline});
    if(deadline.aborted)throw Error('request-aborted');
+   if(answer?.responseModel!==adapter.model)throw Error('Response alias unavailable or mismatched');
    const msg=answer?.message;
    if(!msg||typeof msg!=='object'||Array.isArray(msg)||!(msg.content===null||typeof msg.content==='string'||msg.content===undefined&&Array.isArray(msg.tool_calls)&&msg.tool_calls.length>0)||!(msg.tool_calls===undefined||msg.tool_calls===null||Array.isArray(msg.tool_calls)))throw Error('response-protocol-unavailable');
    const grade=await gradeAuditorResponse(c.id,msg.content,{finishReason:answer.finishReason??null,returnedToolCalls:msg.tool_calls?.length??0});

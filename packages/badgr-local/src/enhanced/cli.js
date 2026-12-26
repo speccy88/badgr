@@ -172,9 +172,8 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   if(command==='code-auditor'){
    if(!Object.keys(o).every(k=>['home','config','dry-run','execute'].includes(k))||!!o['dry-run']===!!o.execute)throw Error('Select exactly one --dry-run or --execute');
    if(!c||!Object.keys(c).every(k=>['model','baseUrl','apiKey'].includes(k))||typeof c.model!=='string'||!c.model.trim()||c.model.length>180||typeof c.baseUrl!=='string'||c.apiKey!==undefined&&typeof c.apiKey!=='string')throw Error('Code Auditor config requires exact local model and baseUrl; optional apiKey only');
-   const {createOpenAIAdapter}=await import('./agent.js');
-   const adapter=createOpenAIAdapter({model:c.model,baseUrl:c.baseUrl,apiKey:c.apiKey,allowRemote:false});
-   const {AUDITOR_PROTOCOL,AUDITOR_DIGEST,auditFixtureIntegrity,runCodeAuditor}=await import('./code-auditor.js');
+   const {AUDITOR_PROTOCOL,AUDITOR_DIGEST,auditFixtureIntegrity,runCodeAuditor,createCodeAuditorAdapter}=await import('./code-auditor.js');
+   const adapter=createCodeAuditorAdapter({model:c.model,baseUrl:c.baseUrl,apiKey:c.apiKey});
    if(o['dry-run']){const fixtures=await auditFixtureIntegrity();print({protocol:AUDITOR_PROTOCOL,protocolSha256:AUDITOR_DIGEST,cases:fixtures.length,verifiedSyntheticFixtures:true,launch:false,rankEligible:false});return 0;}
    release=acquireLock(dir);store=await openStore(dir);
    const runId=randomUUID();
