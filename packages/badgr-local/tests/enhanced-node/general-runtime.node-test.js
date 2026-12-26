@@ -66,6 +66,17 @@ test('balanced 9-domain rounds and exact missing-case resume, wrong answers neve
  const calls=await runGeneralBatch({backend:{generateGeneral:async id=>({...await backend.generateGeneral(id),finishReason:'tool_calls',returnedToolCalls:1})},cohort,cap:1,remainingMs:()=>100000});
  assert.equal(calls.attempts[0].status,'ok');assert.equal(calls.attempts[0].toolCalls,0);
 });
+test('General malformed native evidence is unmeasured, retryable only as missing work; malformed prior answers cannot skip cases',async()=>{
+ const expected=balancedGeneralPlan(alias)[0].id;
+ for(const update of [{returnedToolCalls:undefined},{returnedToolCalls:null},{returnedToolCalls:-1},{returnedToolCalls:'0'},{returnedToolCalls:1},{finishReason:'tool_calls',returnedToolCalls:0},{finishReason:'tool_calls',returnedToolCalls:1.5},{text:'é'.repeat(32769)}]){
+  let calls=0; const bad=await runGeneralBatch({backend:{generateGeneral:async id=>{calls++;return {...await backend.generateGeneral(id),...update}}},cohort,cap:2,remainingMs:()=>100000});
+  assert.equal(calls,1);assert.equal(bad.attempts[0].caseId,expected);assert.equal(bad.attempts[0].status,'inference-error');assert.equal(bad.complete,false);
+  const store=makeStore();archiveBatch(store,bad.attempts);const recovered=recoverGeneralCohort({store,cohort});assert.equal(recovered.observed.length,0);assert.equal(recovered.scorecard.rating.fraction,null);
+  const good=await runGeneralBatch({backend,cohort,prior:recovered.observed,cap:1,remainingMs:()=>100000});assert.equal(good.attempts[0].caseId,expected);assert.equal(good.attempts[0].status,'ok');
+  const corrupt={...good.attempts[0],returnedToolCalls:undefined};const badStore=makeStore();assert.throws(()=>archiveBatch(badStore,[corrupt]),/Unverified General observation/);assert.throws(()=>recoverGeneralCohort({store:badStore,cohort}),/quarantined/);
+  await assert.rejects(runGeneralBatch({backend:{generateGeneral:()=>{throw Error('must not call')}},cohort,prior:[corrupt],cap:1,remainingMs:()=>100000}),/Prior General observations/);
+ }
+});
 const memorySafety={kind:'llama.cpp-cuda',ceilingBytes:8*2**30,breach:null,cleanup:{attempted:true,confirmed:true},killRequested:false,swapoutDelta:0,devicePeakBytes:2*2**30,peakGpuProcessBytes:2*2**30,peakSwapBytes:0,processSamples:5,minHostAvailableBytes:3*2**30,hostReserveBytes:2**30,minGpuFreeBytes:2**30,gpuReserveBytes:768*2**20,sampleIntervalMs:200,sampleTimeoutMs:1400,strictCudaEvidence:{state:'verified'},residency:'gpu-reported-full'};
 function makeStore(){
  const map=new Map([[catalog.id,catalog]]);let id=0;

@@ -7,7 +7,7 @@ const fakeAlias='test-model';
 const caseBy=id=>GENERAL_CASES.find(c=>c.id==='gi-v1/'+id);
 const answer=c=>JSON.stringify(Object.fromEntries(c.criteria.map(r=>[r.key,r.value])));
 const provenance={protocol:GENERAL_PROTOCOL,protocolDigest:GENERAL_PROTOCOL_DIGEST,effectiveConfigDigest:GENERAL_CONFIG_DIGEST,artifactSha256:'a'.repeat(64),runtimeIdentityDigest:'b'.repeat(64),sourceClosureDigest:'c'.repeat(64),executionIsolationDigest:'d'.repeat(64),hardwareIdentityDigest:'e'.repeat(64),runtimeKind:'test-adapter',modelAlias:fakeAlias,directTextVerified:true,toolsDisabledVerified:true,externalNetworkDeniedVerified:true,independentTurnsVerified:true,watchdogArmed:true};
-const trial=c=>({caseId:c.id,caseHash:generalCaseHash(c.id),requestDigest:generalRequestDigest(c.id,buildGeneralRequest(c.id,fakeAlias)),status:'ok',actualInference:true,responseModel:fakeAlias,toolCalls:0,externalRequests:0,isolationVerified:true,finishReason:'stop',answer:answer(c),elapsedMs:100});
+const trial=c=>({caseId:c.id,caseHash:generalCaseHash(c.id),requestDigest:generalRequestDigest(c.id,buildGeneralRequest(c.id,fakeAlias)),status:'ok',actualInference:true,responseModel:fakeAlias,toolCalls:0,externalRequests:0,returnedToolCalls:0,isolationVerified:true,finishReason:'stop',answer:answer(c),elapsedMs:100});
 test('exact balanced 54-case corpus, 108 equal criteria, fixed protocol/config and independent requests',()=>{
  assert.equal(GENERAL_PROTOCOL_DIGEST,'dba288957a14c0d92a1c5eb09a6c67d83ec5338679397a2c82eea8ff5eb72cb1');
  assert.equal(GENERAL_CONFIG_DIGEST,'887c5a0ff41dfdd4993832211dd358c53e1755c39a0e8a2891f1119c371b2a85');
@@ -71,7 +71,7 @@ test('partial cohorts, failures, unsafe evidence and missing guards have null ra
  const trials=GENERAL_CASES.map(trial);const short=scoreGeneralIntelligence({trials:trials.slice(0,6),provenance,guardPassed:true});
  assert.equal(short.complete,false);assert.equal(short.strict.measured,6);assert.equal(short.criteria.observedPossible,12);assert.equal(short.criteria.possible,108);assert.equal(short.comparisonEligible,false);assert.equal(short.strict.fraction,null);assert.equal(short.criteria.fraction,null);assert.equal(short.rating.fraction,null);
  assert.equal(short.domains[0].complete,true);assert.equal(short.domains[0].strict.fraction,null);
- for(const update of [{externalRequests:1},{toolCalls:1},{isolationVerified:false},{responseModel:'other'},{actualInference:false},{elapsedMs:0},{finishReason:'tool_calls'},{status:'timeout'}]){
+ for(const update of [{externalRequests:1},{toolCalls:1},{isolationVerified:false},{responseModel:'other'},{actualInference:false},{elapsedMs:0},{finishReason:'tool_calls'},{returnedToolCalls:undefined},{returnedToolCalls:null},{returnedToolCalls:-1},{returnedToolCalls:'0'},{returnedToolCalls:1},{finishReason:'tool_calls',returnedToolCalls:1.5},{finishReason:'tool_calls',returnedToolCalls:Number.MAX_SAFE_INTEGER+1},{answer:'é'.repeat(32769)},{status:'timeout'}]){
   const changed=[{...trials[0],...update},...trials.slice(1)];const score=scoreGeneralIntelligence({trials:changed,provenance,guardPassed:true});assert.equal(score.complete,false);assert.equal(score.strict.fraction,null);assert.equal(score.strict.measured,53);
  }
  const denied=scoreGeneralIntelligence({trials,provenance,guardPassed:false});assert.equal(denied.complete,true);assert.equal(denied.comparisonEligible,false);assert.equal(denied.strict.fraction,null);

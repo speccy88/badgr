@@ -124,6 +124,14 @@ export function validateGeneralProvenance(p){
 }
 export const GENERAL_CONFIG_DIGEST=digest(GENERAL_CONFIG);
 const statusSet=new Set(['ok','timeout','guard-aborted','protocol-error','inference-error','isolation-error']);
+// The native adapter and archive must agree on what counts as an actual
+// completed response. A missing counter is not evidence of zero tool calls.
+export function validGeneralDirectResponse(r,modelAlias,answer){
+ return !!r&&r.actualInference===true&&r.responseModel===modelAlias&&r.toolCalls===0&&r.externalRequests===0&&r.isolationVerified===true&&
+  Number.isSafeInteger(r.returnedToolCalls)&&(['stop','length'].includes(r.finishReason)&&r.returnedToolCalls===0||r.finishReason==='tool_calls'&&r.returnedToolCalls>0)&&
+  typeof answer==='string'&&Buffer.byteLength(answer,'utf8')<=65536&&Number.isFinite(r.elapsedMs)&&r.elapsedMs>0;
+}
+
 function summary(rows,rankable){
  const attempted=rows.filter(r=>r.attempted).length,known=rows.filter(r=>r.measured),correct=known.filter(r=>r.strictSuccess).length;
  const possible=rows.reduce((v,r)=>v+r.possible,0),observedPossible=known.reduce((v,r)=>v+r.possible,0),earned=known.reduce((v,r)=>v+r.earned,0),complete=known.length===rows.length;
@@ -135,7 +143,7 @@ export function scoreGeneralIntelligence({trials=[],provenance,guardPassed=false
  const rows=GENERAL_CASES.map(c=>{
   const t=byId.get(c.id),request=buildGeneralRequest(c.id,provenance.modelAlias),requestDigest=generalRequestDigest(c.id,request),possible=c.criteria.reduce((v,r)=>v+r.weight,0);
   if(t){req(t.caseHash===caseHash(c)&&t.requestDigest===requestDigest,'Trial does not match exact case/request');}
-  const measured=!!t&&t.status==='ok'&&t.actualInference===true&&t.responseModel===provenance.modelAlias&&t.toolCalls===0&&t.externalRequests===0&&t.isolationVerified===true&&(['stop','length'].includes(t.finishReason)&&!(t.returnedToolCalls>0)||t.finishReason==='tool_calls'&&Number.isInteger(t.returnedToolCalls)&&t.returnedToolCalls>0)&&typeof t.answer==='string'&&Buffer.byteLength(t.answer,'utf8')<=65536&&Number.isFinite(t.elapsedMs)&&t.elapsedMs>0;
+  const measured=t?.status==='ok'&&validGeneralDirectResponse(t,provenance.modelAlias,t.answer);
   const g=measured?gradeGeneralAnswer(c.id,t.answer,{finishReason:t.finishReason}):null;
   return {caseId:c.id,domain:c.domain,difficulty:c.difficulty,caseHash:caseHash(c),requestDigest,attempted:!!t,measured,status:t?.status==='ok'&&!measured?'unverified':t?.status??'not-run',strictSuccess:g?.strictSuccess??null,formatValid:g?.formatValid??null,semanticFormat:g?.semanticFormat??null,criteria:g?.criteria??[],earned:g?.earned??null,possible,elapsedMs:measured?t.elapsedMs:null};
  });

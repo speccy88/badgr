@@ -2,7 +2,7 @@ import {normalizeGeneralModelReference,validateGeneralModelDescriptor} from './g
 import {CLOSED_BOOK_LAUNCHER_SHA} from './general-isolation.js';
 // SPDX-License-Identifier: Apache-2.0
 import path from 'node:path';
-import {GENERAL_CONFIG,GENERAL_PROTOCOL,GENERAL_PROTOCOL_DIGEST,GENERAL_CONFIG_DIGEST,GENERAL_CASES,GENERAL_DOMAINS,generalPlan,scoreGeneralIntelligence,validateGeneralProvenance} from './general-intelligence.js';
+import {GENERAL_CONFIG,GENERAL_PROTOCOL,GENERAL_PROTOCOL_DIGEST,GENERAL_CONFIG_DIGEST,GENERAL_CASES,GENERAL_DOMAINS,generalPlan,scoreGeneralIntelligence,validateGeneralProvenance,validGeneralDirectResponse} from './general-intelligence.js';
 import {stableHash} from './store.js';
 import {verifiedLfm3Capability} from './lfm3-capability.js';
 import {hardwareProfile,collectRunningEngineFingerprint} from './coverage-resume.js';
@@ -55,7 +55,7 @@ export function balancedGeneralPlan(alias){
 export async function runGeneralBatch({backend,cohort,prior=[],cap=54,signal,remainingMs,timeoutMs=30000,onAttempt=()=>{}}){
  req(typeof backend?.generateGeneral==='function'&&hex(cohort?.identity)&&Number.isInteger(cap)&&cap>0&&cap<=54,'Exact owned General adapter and batch required');
  validateGeneralProvenance(cohort.provenance);
- const observed=new Set(prior.map(t=>t.caseId));req(observed.size===prior.length&&prior.every(t=>t.status==='ok'),'Prior General observations are not unique measured cases');
+ const observed=new Set(prior.map(t=>t.caseId));req(observed.size===prior.length&&scoreGeneralIntelligence({trials:prior,provenance:cohort.provenance}).strict.measured===prior.length,'Prior General observations are not unique measured cases');
  const attempts=[];for(const p of balancedGeneralPlan(cohort.provenance.modelAlias).filter(x=>!observed.has(x.id)).slice(0,cap)){
   if(signal?.aborted||remainingMs()<timeoutMs+5000)break;
   const base={caseId:p.id,caseHash:p.caseHash,requestDigest:p.requestDigest};
@@ -64,7 +64,7 @@ export async function runGeneralBatch({backend,cohort,prior=[],cap=54,signal,rem
    const r=await backend.generateGeneral(p.id,{signal,timeoutMs});
    if(signal?.aborted){attempt={...base,status:'guard-aborted'};}
    else{
-    req(r?.actualInference===true&&r.isolationVerified===true&&r.toolCalls===0&&r.externalRequests===0&&r.responseModel===cohort.provenance.modelAlias&&(['stop','length'].includes(r.finishReason)&&r.returnedToolCalls===0||r.finishReason==='tool_calls'&&Number.isInteger(r.returnedToolCalls)&&r.returnedToolCalls>0)&&typeof r.text==='string'&&Number.isFinite(r.elapsedMs)&&r.elapsedMs>0,'General direct inference or isolation proof unavailable');
+    req(validGeneralDirectResponse(r,cohort.provenance.modelAlias,r?.text),'General direct inference or isolation proof unavailable');
     attempt={...base,status:'ok',actualInference:true,isolationVerified:true,toolCalls:0,externalRequests:0,responseModel:r.responseModel,finishReason:r.finishReason,returnedToolCalls:r.returnedToolCalls,answer:r.text,elapsedMs:r.elapsedMs};
    }
   }catch(e){attempt={...base,status:signal?.aborted?'guard-aborted':e.code==='timeout'?'timeout':e.code==='protocol_error'?'protocol-error':'inference-error'};}
