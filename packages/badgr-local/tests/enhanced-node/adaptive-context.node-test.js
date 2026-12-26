@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
 import {planAdaptiveContext,CONTEXT_LADDER} from '../../src/enhanced/adaptive-context.js';
 import {planLongContextStudy,LONG_CONTEXT_PROTOCOL} from '../../src/enhanced/long-context.js';
 import {stableHash} from '../../src/enhanced/store.js';
@@ -57,7 +58,7 @@ test('actual CLI requires dry-run and returns next advisory without archive crea
  try{
   writeFileSync(config,JSON.stringify(base));
   const cli=new URL('../../bin/badgr-local.js',import.meta.url);
-  const run=(args)=>spawnSync(process.execPath,[cli.pathname,'enhance','context-capacity-plan','--config',config,...args],{encoding:'utf8',timeout:10000});
+  const run=(args)=>spawnSync(process.execPath,[fileURLToPath(cli),'enhance','context-capacity-plan','--config',config,...args],{encoding:'utf8',timeout:10000});
   const ok=run(['--dry-run']);assert.equal(ok.status,0,ok.stderr);
   const p=JSON.parse(ok.stdout);assert.equal(p.next.contextTokens,2048);assert.equal(p.executionAuthorized,false);
   assert.notEqual(run([]).status,0);assert.notEqual(run(['--dry-run','--execute']).status,0);
