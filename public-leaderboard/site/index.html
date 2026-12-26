@@ -12,7 +12,7 @@
 <body>
 <header><div class="brand"><div class="mark" aria-hidden="true">◈</div><div><strong>ModelScout</strong><small>Community benchmarks</small></div></div><a href="https://github.com/speccy88/modelscout/tree/main/public-leaderboard" class="outline">Contribute results ↗</a></header>
 <main>
-<section class="intro"><p class="eyebrow">Open benchmark registry</p><h1>Real models.<br>Real hardware.</h1><p>Compare contributed, guarded local inference results across dedicated GPUs, unified-memory machines and CPUs. No personal data, prompt traces or logs. Submissions are reviewed through GitHub pull requests.</p></section>
+<section class="intro"><p class="eyebrow">Open benchmark registry</p><h1>Real models.<br>Real hardware.</h1><p>Compare contributed, guarded local inference results across dedicated GPUs, unified-memory machines and CPUs. No personal data, prompt traces or logs. Submissions are reviewed through GitHub pull requests.</p><a href="#pareto-heading" class="outline">Explore measured trade-offs</a></section>
 <section class="cards" aria-label="Registry totals"><div class="card"><strong id="count-hardware">0</strong><span>Hardware profiles</span></div><div class="card"><strong id="count-models">0</strong><span>Model revisions</span></div><div class="card"><strong id="count-results">0</strong><span>Benchmark observations</span></div><div class="card"><strong id="count-submissions">0</strong><span>Contributions</span></div></section>
 <section class="panel" aria-labelledby="hw-heading"><div class="section-head"><div><h2 id="hw-heading">Tested hardware</h2><p>Choose a tested device to see its runs.</p></div><button id="all-hardware" type="button" class="outline">Show all hardware</button></div><div id="hardware-cards" class="hardware-grid"></div></section>
 <section class="panel" aria-labelledby="result-heading">
@@ -49,6 +49,16 @@
 <div class="table-scroll" tabindex="0" aria-label="Scrollable domain coverage matrix"><table id="domain-matrix"><thead><tr id="matrix-heads"></tr></thead><tbody id="matrix-results"></tbody></table></div>
 <p class="muted">Not measured = this scorecard includes the domain but no measured cases. Outside protocol = this exact scorecard does not include that domain. No scorecard = no visible scorecard was published for this configuration. Filtered out means evidence exists in the contribution but is excluded by the active filters. Partial and legacy evidence are not ranked.</p>
 </details>
+</section>
+<section class="panel" aria-labelledby="pareto-heading">
+<div class="section-head"><div><h2 id="pareto-heading">Measured trade-offs</h2><p>Explore individual reports sharing recorded hardware, protocol, runtime settings and memory guard. A frontier point has no other report with equal or lower cost and equal or higher benefit, at least one strictly better. This is descriptive, not a controlled ranking; effective settings may be unknown.</p></div></div>
+<div class="filters pareto-filters"><label>Trade-off<select id="pareto-mode"><option value="performance">Generation speed / peak memory</option><option value="agent">Strict quality / measured task time</option></select></label><label>Hardware<select id="pareto-hardware"></select></label><label>Matched recorded configuration<select id="pareto-profile"></select></label><label>Highlight model<select id="pareto-model"></select></label></div>
+<p id="pareto-note" role="status" class="muted"></p>
+<div id="pareto-chart" class="pareto-chart" role="img" aria-label="Observed trade-off scatter plot"></div>
+<p class="muted"><span class="pareto-legend frontier">○ Observed frontier</span> · <span class="pareto-legend">● Other measured report</span> · <span class="pareto-legend highlighted">◎ Selected model</span>. Select a model or use the keyboard-accessible point buttons below.</p>
+<div id="pareto-detail" class="notice" aria-live="polite">Select a model or point to inspect its measured values.</div>
+<div id="pareto-list" class="pareto-list" aria-label="Observed trade-off points"></div>
+<p class="muted">Only complete, protocol-marked-comparable reports with at least two distinct artifacts in a matching recorded configuration qualify. Speed/memory uses single-result contributions, and process peak is not total model or device memory. Quality/time includes measured failures but not excluded infrastructure or campaign time. A fast zero-success point can be mathematically non-dominated yet completed no strict task. Missing is never zero; no pooling or new ranking.</p>
 </section>
 <section class="panel" aria-labelledby="provenance-heading">
 <div class="section-head"><div><h2 id="provenance-heading">Evidence &amp; comparability</h2><p>Inspect each archived observation without pooling results or adding scores. Schema-consistent local measurements are not independent replication; private external claims and theoretical estimates are not published here.</p></div><a href="./provenance-public.json" class="outline" download>Evidence JSON</a></div>

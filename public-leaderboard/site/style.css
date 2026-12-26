@@ -50,3 +50,13 @@ table{min-width:2350px}th{white-space:normal;min-width:105px}th:nth-child(-n+4){
 #efficiency-table[hidden]{display:none}
 #efficiency-table th{min-width:0}
 #efficiency-table th:first-child{width:27%}
+
+/* Responsive measured scatter plot; no external chart dependency. */
+.pareto-chart{width:100%;max-width:850px;margin:10px auto;background:var(--surface2);border:1px solid var(--edge);border-radius:10px}
+.pareto-chart:empty{display:none}.pareto-chart svg{display:block;width:100%;height:auto;max-height:410px}
+.pareto-grid{stroke:var(--edge);stroke-width:1}.pareto-axis{fill:var(--sub);font-size:12px}
+.pareto-point{fill:var(--speed);stroke:var(--bg);stroke-width:1;cursor:pointer}.pareto-point.frontier{fill:var(--surface2);stroke:var(--response);stroke-width:3}.pareto-point.highlighted{stroke:var(--winner);stroke-width:3}
+.pareto-legend{color:var(--speed)}.pareto-legend.frontier{color:var(--response)}.pareto-legend.highlighted{color:var(--winner)}
+.pareto-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr));gap:7px;max-height:260px;overflow:auto}
+.pareto-list-point{background:var(--surface2);border:1px solid var(--edge);border-radius:7px;color:var(--text);font:inherit;font-size:12px;text-align:left;padding:8px;overflow-wrap:anywhere;cursor:pointer}
+.pareto-list-point small{display:block;color:var(--sub)}.pareto-list-point.highlighted{border-color:var(--winner)}

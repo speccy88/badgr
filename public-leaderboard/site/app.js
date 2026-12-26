@@ -449,7 +449,70 @@ function setupTaskEfficiency(data){
  }
  for(const control of [workload,coverage,search])control.addEventListener('input',draw);draw();
 }
-function init(data,artifactMetadata,evidenceMetadata){if(data.schemaVersion!==1||!Array.isArray(data.contributions))throw Error('Invalid registry');contributions=data.contributions;revisionArtifacts=new Map();for(const c of contributions){const k=modelKey(c.model);if(!revisionArtifacts.has(k))revisionArtifacts.set(k,new Set());revisionArtifacts.get(k).add(c.model.artifactSha256);}artifactDates=new Map((artifactMetadata?.artifacts??[]).map(d=>[architectureKey(d),d]));artifactDateRevisions=new Set((artifactMetadata?.artifacts??[]).map(modelKey));architectureEvidence=new Map((data.architecture?.models??[]).map(a=>[architectureKey(a),a]));releaseDates=new Map((data.dates?.releases??[]).map(d=>[modelKey(d),d]));testDates=new Map((data.dates?.tests??[]).map(d=>[d.contributionId+'@'+d.protocolSha256,d]));observations=contributions.flatMap(c=>c.results.map(result=>({...c,result})));setupPublicEvidence(data,evidenceMetadata);setupTaskEfficiency(data);setupRatings(data.generalObservations,data.pythonObservations);setupEngineObservations(data.engineObservations);setupEngineMatrix(data.engineObservations);const hMap=new Map();for(const c of contributions){const key=hwKey(c.hardware),prior=hMap.get(key);hMap.set(key,{key,h:c.hardware,count:(prior?.count??0)+1})}hardwareRows=[...hMap.values()].sort((a,b)=>a.h.device.localeCompare(b.h.device));byId('count-hardware').textContent=hardwareRows.length;byId('count-models').textContent=new Set(contributions.map(c=>modelKey(c.model))).size;byId('count-results').textContent=observations.length;byId('count-submissions').textContent=contributions.length;const dateCoverage=byId('date-coverage');if(dateCoverage)dateCoverage.textContent=new Set(contributions.filter(c=>releaseFor(c)?.releaseDate).map(c=>architectureKey(c.model))).size+'/'+new Set(contributions.map(c=>architectureKey(c.model))).size+' exact artifacts have publisher release dates · '+testDates.size+'/'+observations.length+' observations have verified test times.';
+// Compare only exact recorded matching profiles. Null effective settings are
+// unknown, not evidence of a controlled comparison. No archive scores change.
+function paretoCohorts(data){
+ const groups=new Map(),sorted=o=>Object.entries(o).sort(([a],[b])=>a.localeCompare(b));
+ for(const c of data.contributions)for(const r of c.results){
+  if(r.comparable!==true)continue;
+  const m=r.metrics,p=r.protocol,mem=c.memory;let x,y;
+  if(r.kind==='performance'&&c.results.length===1&&m.completed===p.samples&&p.samples>0&&Number.isFinite(m.generationTokensPerSecond)&&m.generationTokensPerSecond>0&&Number.isFinite(mem.peakBytes)&&mem.peakBytes>0){x=mem.peakBytes/GIB;y=m.generationTokensPerSecond;}
+  else if(r.kind==='agent'&&m.measured===p.samples&&m.measured>0&&Number.isSafeInteger(m.strictSuccesses)&&m.strictSuccesses>=0&&m.strictSuccesses<=m.measured&&Number.isFinite(m.elapsedSeconds)&&m.elapsedSeconds>0){x=m.elapsedSeconds;y=100*m.strictSuccesses/m.measured;}
+  else continue;
+  const key=JSON.stringify([r.kind,r.protocolSha256,sorted(c.hardware),sorted(c.runtime),[mem.scope,mem.ceilingBytes,mem.hostReserveBytes,mem.gpuReserveBytes,mem.samplingIntervalMs]]);
+  const g=groups.get(key)??{kind:r.kind,hardware:c.hardware,runtime:c.runtime,protocol:p,memory:mem,points:[]};
+  g.points.push({id:c.contributionId+'@'+r.protocolSha256,c,r,x,y});groups.set(key,g);
+ }
+ return [...groups.values()].filter(g=>new Set(g.points.map(p=>p.c.model.artifactSha256)).size>=2);
+}
+function observedFrontier(points){
+ return new Set(points.filter(p=>!points.some(q=>q!==p&&q.x<=p.x&&q.y>=p.y&&(q.x<p.x||q.y>p.y))).map(p=>p.id));
+}
+function setupPareto(data){
+ const note=byId('pareto-note');if(!note)return;
+ const mode=byId('pareto-mode'),hardware=byId('pareto-hardware'),profile=byId('pareto-profile'),model=byId('pareto-model'),chart=byId('pareto-chart'),list=byId('pareto-list'),detail=byId('pareto-detail');
+ const cohorts=paretoCohorts(data);mode.value=mode.value||'performance';
+ const svgEl=(tag,attrs={},label='')=>{const e=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v] of Object.entries(attrs))e.setAttribute(k,String(v));e.textContent=label;return e;};
+ const options=(select,items,preferred='')=>{select.replaceChildren(...items.map(([value,label])=>new Option(label,value)));select.value=items.some(([v])=>v===preferred)?preferred:(items[0]?.[0]??'');};
+ let visible=[];
+ const label=g=>g.hardware.device+' · '+g.protocol.suite+' · '+shortRuntimeVersion(g.runtime.version)+' · '+g.runtime.contextTokens+' ctx · '+(g.runtime.cacheTypeK??'?')+'/'+(g.runtime.cacheTypeV??'?')+' KV · FA '+(g.runtime.flashAttention??'unknown')+' · batch '+(g.runtime.batchSize??'?')+'/'+(g.runtime.microbatchSize??'?')+' · threads '+(g.runtime.threads??'?')+' · '+g.points.length+' reports';
+ function refreshHardware(){const all=new Map(data.contributions.map(c=>[hwKey(c.hardware),c.hardware.device]));options(hardware,[['','All hardware'],...all],hardware.value);refreshProfiles();}
+ function refreshProfiles(){
+  visible=cohorts.filter(g=>g.kind===mode.value&&(!hardware.value||hwKey(g.hardware)===hardware.value));
+  options(profile,visible.map((g,i)=>[String(i),label(g)+' · group '+(i+1)]),profile.value);profile.disabled=!visible.length;refreshModels();
+ }
+ function refreshModels(){
+  const g=visible[Number(profile.value)];
+  options(model,[['','All models (no highlight)'],...[...new Set((g?.points??[]).map(p=>p.c.model.repository))].map(x=>[x,x])],model.value);
+  model.disabled=!g;draw();
+ }
+ function draw(){
+  const g=visible[Number(profile.value)];chart.replaceChildren();list.replaceChildren();detail.textContent='Select a model or point to inspect its measured values.';
+  if(!g){note.textContent='No matching recorded cohort with at least two distinct artifacts is available for this selection.';return;}
+  const frontier=observedFrontier(g.points),xmax=Math.max(...g.points.map(p=>p.x))*1.05,ymax=g.kind==='agent'?100:Math.max(...g.points.map(p=>p.y))*1.1;
+  const x=v=>66+v/xmax*620,y=v=>305-v/ymax*260,s=svgEl('svg',{viewBox:'0 0 720 360','aria-hidden':'true'});
+  for(let i=0;i<=5;i++){
+   const a=i/5*xmax,b=i/5*ymax;
+   s.append(svgEl('line',{x1:x(a),x2:x(a),y1:45,y2:305,class:'pareto-grid'}),svgEl('line',{x1:66,x2:686,y1:y(b),y2:y(b),class:'pareto-grid'}),svgEl('text',{x:x(a),y:326,'text-anchor':'middle',class:'pareto-axis'},fmt(a)),svgEl('text',{x:58,y:y(b)+4,'text-anchor':'end',class:'pareto-axis'},fmt(b)));
+  }
+  s.append(svgEl('text',{x:66,y:22,class:'pareto-axis'},g.kind==='agent'?'Strict success (%) ↑':'Generation tok/s ↑'),svgEl('text',{x:376,y:349,'text-anchor':'middle',class:'pareto-axis'},g.kind==='agent'?'Measured task seconds (less is better)':'Guarded process peak GiB (less is better)'));
+  const inspect=p=>{detail.textContent=p.c.model.repository+' · '+p.c.model.quantization+' · '+(g.kind==='agent'?p.r.metrics.strictSuccesses+'/'+p.r.metrics.measured+' strict · '+fmt(p.x)+' measured seconds':fmt(p.y)+' generation tok/s · '+fmt(p.x)+' GiB guarded peak')+' · '+(testFor(p.c,p.r)?utcText(testFor(p.c,p.r))+' recorded':'Recorded date unavailable')+' · '+(frontier.has(p.id)?'Observed frontier':'Other measured report');};
+  for(const p of g.points){
+   const highlighted=model.value===p.c.model.repository,cls='pareto-point'+(frontier.has(p.id)?' frontier':'')+(highlighted?' highlighted':'');
+   const circle=svgEl('circle',{cx:x(p.x),cy:y(p.y),r:highlighted?8:5,class:cls});
+   circle.append(svgEl('title',{},p.c.model.repository+' · '+p.c.model.quantization+' · '+fmt(p.x)+' / '+fmt(p.y)));circle.addEventListener('click',()=>inspect(p));s.append(circle);
+   const button=el('button',p.c.model.repository+' · '+p.c.model.quantization,'pareto-list-point'+(highlighted?' highlighted':''));
+   button.type='button';button.setAttribute('aria-label',p.c.model.repository+' '+p.c.model.quantization+' '+fmt(p.x)+' / '+fmt(p.y)+(frontier.has(p.id)?' observed frontier':''));
+   button.append(el('small',fmt(p.x)+(g.kind==='agent'?' s · ':' GiB · ')+fmt(p.y)+(g.kind==='agent'?'%':' tok/s')+(frontier.has(p.id)?' · frontier':'')));
+   button.addEventListener('click',()=>inspect(p));list.append(button);
+  }
+  chart.append(s);note.textContent=g.points.length+' measured reports · '+frontier.size+' observed frontier points · '+new Set(g.points.map(p=>p.c.model.artifactSha256)).size+' exact artifacts · '+g.memory.scope+' · recorded configuration only';
+  const selected=g.points.find(p=>model.value&&p.c.model.repository===model.value);if(selected)inspect(selected);
+ }
+ mode.addEventListener('input',()=>{hardware.value='';profile.value='';model.value='';refreshHardware();});
+ hardware.addEventListener('input',()=>{profile.value='';model.value='';refreshProfiles();});profile.addEventListener('input',()=>{model.value='';refreshModels();});model.addEventListener('input',draw);refreshHardware();
+}
+function init(data,artifactMetadata,evidenceMetadata){if(data.schemaVersion!==1||!Array.isArray(data.contributions))throw Error('Invalid registry');contributions=data.contributions;revisionArtifacts=new Map();for(const c of contributions){const k=modelKey(c.model);if(!revisionArtifacts.has(k))revisionArtifacts.set(k,new Set());revisionArtifacts.get(k).add(c.model.artifactSha256);}artifactDates=new Map((artifactMetadata?.artifacts??[]).map(d=>[architectureKey(d),d]));artifactDateRevisions=new Set((artifactMetadata?.artifacts??[]).map(modelKey));architectureEvidence=new Map((data.architecture?.models??[]).map(a=>[architectureKey(a),a]));releaseDates=new Map((data.dates?.releases??[]).map(d=>[modelKey(d),d]));testDates=new Map((data.dates?.tests??[]).map(d=>[d.contributionId+'@'+d.protocolSha256,d]));observations=contributions.flatMap(c=>c.results.map(result=>({...c,result})));setupPublicEvidence(data,evidenceMetadata);setupTaskEfficiency(data);setupPareto(data);setupRatings(data.generalObservations,data.pythonObservations);setupEngineObservations(data.engineObservations);setupEngineMatrix(data.engineObservations);const hMap=new Map();for(const c of contributions){const key=hwKey(c.hardware),prior=hMap.get(key);hMap.set(key,{key,h:c.hardware,count:(prior?.count??0)+1})}hardwareRows=[...hMap.values()].sort((a,b)=>a.h.device.localeCompare(b.h.device));byId('count-hardware').textContent=hardwareRows.length;byId('count-models').textContent=new Set(contributions.map(c=>modelKey(c.model))).size;byId('count-results').textContent=observations.length;byId('count-submissions').textContent=contributions.length;const dateCoverage=byId('date-coverage');if(dateCoverage)dateCoverage.textContent=new Set(contributions.filter(c=>releaseFor(c)?.releaseDate).map(c=>architectureKey(c.model))).size+'/'+new Set(contributions.map(c=>architectureKey(c.model))).size+' exact artifacts have publisher release dates · '+testDates.size+'/'+observations.length+' observations have verified test times.';
  for(const id of filterIds){const opts=[...new Set(observations.map(field[id]))].sort((a,b)=>id==='context'?Number(a)-Number(b):a.localeCompare(b));optionList(id,opts,id==='hardware'?key=>hardwareText(hMap.get(key).h):id==='protocol'?protocolText:id==='workload'?workloadText:id==='architecture'?x=>architectureNames[x]??'Unknown':x=>x)}
  byId('domain').replaceChildren(new Option('No domain columns',''),...Object.entries(domains).map(([k,v])=>new Option(v,k)));byId('domain').value='';domainProtocolOptions();byId('view').value='decision';syncSortOptions();byId('sort').value='auto';byId('direction').value='desc';byId('secondary').value='none';byId('view').value='decision';byId('columns').value='core';
  byId('matrix-tier').value='all';byId('domain-matrix-panel').addEventListener('toggle',renderDomainMatrix);byId('matrix-tier').addEventListener('input',renderDomainMatrix);
