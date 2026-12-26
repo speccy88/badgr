@@ -20,7 +20,7 @@ export function demoRecords(){
   const trials=Array.from({length:8},(_,j)=>({id:'demo-case-'+j,version:'demo-v1',seed:0,fixtureHash:'fictional-fixture-'+j,budget:{context:4096},mode:'agent',category:'python_programming',framework:'reference',status:'completed',strictSuccess:j<[5,7,8][i],elapsedSeconds:[6,10,18][i]+j/4}));
   const ss=missionSummary(trials),runId='fictional-run-'+i;
   add('agent',{kind:'run',runId,model,hardware,framework:'reference',level:'Synthetic demo · 8 examples',summary:{...ss,measured:ss.trials,attempted:trials.length}});
-  for(const trial of trials)add('agent',{kind:'trial',runId,model,trial});
+  for(const trial of trials)add('agent',{kind:'trial',runId,model,hardware,trial});
   add('performance',{kind:'native-bench',model,hardware,settings:{backend:'cuda',promptTokens:512,generationTokens:128,gpuLayers:99},tests:[{test:'pp512',rateTokensPerSecond:[850,540,290][i]},{test:'tg128',rateTokensPerSecond:[92,52,25][i]}]});
  }
  return rows;

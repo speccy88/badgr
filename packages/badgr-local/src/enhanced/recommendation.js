@@ -3,7 +3,7 @@ import {stableHash} from './store.js';
 import {guardedLifecycleIndex,guardedLifecycleOK} from './matrix.js';
 import {missionSummary,pareto,pairedComparison} from './statistics.js';
 import {summarizeTaskEfficiency} from './task-efficiency.js';
-const excluded=new Set(['disabled','unsupported','infrastructure_failure','infrastructure_error','cancelled']);
+const measuredStatuses=new Set(['completed','model_failure','model_protocol_failure','timeout','budget_exceeded']);
 const categoryMap={
  conversation:['knowledge','general_knowledge','instruction_following','structured_json','french_language'],
  coding:['python_programming','debugging','code','coding','cross_file_reasoning'],
@@ -26,6 +26,7 @@ function evidenceIdentity(t){
  return {id:t.id,version:t.version,seed:t.seed,fixtureHash:t.fixtureHash??null,budget:t.budget??null,mode:t.mode,category:t.category,framework:t.framework??'reference',frameworkVersion:t.frameworkVersion??null};
 }
 const same=(a,b)=>stableHash(a??null)===stableHash(b??null);
+const sameTrialScope=(q,p)=>same(q.model,p.model)&&same(q.artifactId,p.artifactId)&&same(q.hardware,p.hardware)&&same(q.scheduled,p.scheduled)&&same(q.scheduleRunId,p.scheduleRunId)&&same(q.automationIdentity,p.automationIdentity)&&(p.scheduled!==true||same(q.benchmarkMode,p.benchmarkMode)&&same(q.level,p.level));
 /** A separate descriptive cost projection. Failed/partial invocations are
  * never inserted into the quality ranking. One exact archived run only. */
 function operationalRun(run,trialRecords,records,workload){
@@ -37,7 +38,7 @@ function operationalRun(run,trialRecords,records,workload){
  for(const row of trialRecords){const q=row.payload,t=q.trial;
   // Outer immutable scope must agree. Missing historical scope is not filled
   // from another run. Disabled cases may lack a fixture hash or budget.
-  if(!t||typeof t.id!=='string'||!t.id||typeof t.version!=='string'||!t.version||!Number.isInteger(t.seed)||!same(q.model,p.model)||!same(q.artifactId,p.artifactId)||!same(q.hardware,p.hardware)||!same(q.scheduled,p.scheduled)||!same(q.scheduleRunId,p.scheduleRunId)||!same(q.automationIdentity,p.automationIdentity)||p.scheduled===true&&(!same(q.benchmarkMode,p.benchmarkMode)||!same(q.level,p.level)))return unavailable('trial-scope-unverified');
+  if(!t||typeof t.id!=='string'||!t.id||typeof t.version!=='string'||!t.version||!Number.isInteger(t.seed)||!sameTrialScope(q,p))return unavailable('trial-scope-unverified');
   const id=stableHash({id:t.id,version:t.version,seed:t.seed,mode:t.mode??null});if(seen.has(id))return unavailable('duplicate-exact-case');seen.add(id);trials.push(t);
  }
  let lifecycle='attached-or-legacy-unverified';
@@ -58,11 +59,13 @@ export function recommendRuns(records,{workload='agent',sort='throughput',crossM
  for(const run of runs){
   const p=run.payload,trialRecords=records.filter(r=>r.kind==='agent'&&r.payload.kind==='trial'&&r.payload.runId===p.runId&&(allowDemo||r.payload.source!=='synthetic-demo'));
   if(!operationalSeen.has(p.runId)){operationalSeen.add(p.runId);operationalEfficiency.push(runCounts.get(p.runId)===1?operationalRun(run,trialRecords,records,workload):{runId:p.runId,model:p.model??null,workload,rankEligible:false,status:'unavailable',reason:'duplicate-run',taskEfficiency:null});}
+  if(runCounts.get(p.runId)!==1){skipped.push({runId:p.runId,reason:'duplicate run identity'});continue;}
   if(!guardedLifecycleOK(p,lifecycles)){skipped.push({runId:p.runId,reason:'guarded run has no verified successful cleanup'});continue;}
   if(trialRecords.length!==p.summary?.attempted){skipped.push({runId:p.runId,reason:'missing trial records or duplicate results'});continue;}
-  const trials=trialRecords.map(r=>r.payload.trial).filter(Boolean).filter(t=>selectedTrial(t,workload));
+  if(trialRecords.some(r=>!r.payload.trial||typeof r.payload.trial!=='object'||Array.isArray(r.payload.trial)||!sameTrialScope(r.payload,p))){skipped.push({runId:p.runId,reason:'malformed trial or trial scope unverified'});continue;}
+  const trials=trialRecords.map(r=>r.payload.trial).filter(t=>selectedTrial(t,workload));
   if(trials.length<minCases){skipped.push({runId:p.runId,reason:'insufficient matching workload trials'});continue;}
-  if(trials.some(t=>excluded.has(t.status)||typeof t.strictSuccess!=='boolean'||!Number.isFinite(t.elapsedSeconds)||!t.version||!t.id||!Number.isInteger(t.seed)||!t.fixtureHash||!t.budget)){
+  if(trials.some(t=>!measuredStatuses.has(t.status)||typeof t.strictSuccess!=='boolean'||t.strictSuccess&&t.status!=='completed'||!Number.isFinite(t.elapsedSeconds)||t.elapsedSeconds<0||!t.version||!t.id||!Number.isInteger(t.seed)||!t.fixtureHash||!t.budget)){
    skipped.push({runId:p.runId,reason:'unmeasured, invalid, disabled or infrastructure-affected workload trials'});continue;
   }
   const matched=trials.map(evidenceIdentity).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
@@ -71,6 +74,7 @@ export function recommendRuns(records,{workload='agent',sort='throughput',crossM
   const hw=hardwareIdentity(p.hardware);
   const comparisonKey=stableHash({workload,matched,hardware:crossMachine?null:hw,...(p.profileConfig?.engineProfile?{engine:p.profileConfig.engineProfile,version:p.hardware?.runtimes?.[p.runtimeKind]?.version??null,optimization:p.profileConfig.optimization?{mode:p.profileConfig.optimization.mode,staticSha256:p.profileConfig.optimization.staticSha256??null,maxBytes:p.profileConfig.optimization.maxBytes}:null}:{})});
   const summary=missionSummary(trials);
+  if(summary.trials!==matched.length){skipped.push({runId:p.runId,reason:'incomplete matched trial summary'});continue;}
   const row={runId:p.runId,model:p.model,framework:p.framework??'reference',hardware:hw,workload,comparability:'matched-case evidence only',
    artifactIdentity:p.artifactId??null,artifactIdentitySource:p.artifactId?'operator-supplied':'unknown',strictRate:summary.strictRate,strictSuccesses:summary.strictSuccesses,cases:summary.trials,strictWilson95:summary.strictWilson95,taskEfficiency:summarizeTaskEfficiency(trials),correctTasksPerMinute:summary.correctTasksPerMinute,medianLatencySeconds:summary.latencySeconds.median,meanLatencySeconds:summary.latencySeconds.mean,
    trials:trials.map(t=>({caseId:t.id,seed:t.seed,strictSuccess:t.strictSuccess,status:t.status}))};

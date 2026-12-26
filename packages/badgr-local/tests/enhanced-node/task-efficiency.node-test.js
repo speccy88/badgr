@@ -65,7 +65,7 @@ test('runSuite actual entry point and archive recommendation derive same task ef
  assert.equal(suite.summary.taskEfficiency.coverage.strictSuccesses,1);
  assert.equal(suite.summary.taskEfficiency.tokens.reasoning.total,1);
  assert.equal(suite.summary.taskEfficiency.coverage.allRequestedRecorded,true);
- const archive=[{kind:'agent',payload:{kind:'run',runId:'run',model:'fixture',summary:suite.summary}},{kind:'agent',payload:{kind:'trial',runId:'run',trial:suite.results[0]}}];
+ const archive=[{kind:'agent',payload:{kind:'run',runId:'run',model:'fixture',summary:suite.summary}},{kind:'agent',payload:{kind:'trial',runId:'run',model:'fixture',trial:suite.results[0]}}];
  const result=recommendRuns(archive,{workload:'all'});
  assert.equal(result.groups[0].rows[0].taskEfficiency.successfulTasksPerMillionGeneratedTokens,500000);
 });
