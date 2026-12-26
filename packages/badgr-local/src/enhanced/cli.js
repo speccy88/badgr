@@ -25,6 +25,7 @@ Usage: badgr enhance <command> [options]
   discover --config FILE        Discover local files; Hub discovery must be opted in
   download-model --config FILE [--dry-run]  Explicit immutable HF GGUF download
   estimate --config FILE        Calculate an architecture-aware fit or context ladder
+  context-capacity-plan --config FILE --dry-run   Review adaptive context evidence; never dispatch
   simulate --config FILE        Compare hypothetical profiles and entered costs
   engines [--binary PATH] [--inventory-only] [--site-packages DIR]
                                Read engine installation hints and dry-run optimization slate
@@ -201,6 +202,10 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   if(command==='engine-managed-plan'){
    if(!o.config||!o['dry-run'])throw Error('Managed engine planner requires config and --dry-run; no new live CLI dispatch');
    const {benchmarkManagedEngine}=await import('./engine-platform.js');print(await benchmarkManagedEngine(c,{home:dir,dryRun:true,signal:abort.signal}));return 0;
+  }
+  if(command==='context-capacity-plan'){
+   if(!o.config||!o['dry-run']||Object.keys(o).some(k=>!['config','dry-run'].includes(k)))throw Error('Context planner requires --config FILE --dry-run only');
+   const {planAdaptiveContext}=await import('./adaptive-context.js');print(planAdaptiveContext(c));return 0;
   }
   if(command==='engine-research-plan'){
    if(!o['dry-run']||!o.config)throw Error('Engine research preview requires --config FILE --dry-run; this command never launches a model');

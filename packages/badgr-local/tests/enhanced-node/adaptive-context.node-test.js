@@ -1,0 +1,65 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {planAdaptiveContext,CONTEXT_LADDER} from '../../src/enhanced/adaptive-context.js';
+import {planLongContextStudy,LONG_CONTEXT_PROTOCOL} from '../../src/enhanced/long-context.js';
+import {stableHash} from '../../src/enhanced/store.js';
+const G=2**30,runtime='llama.cpp-cuda',scope={artifactSha256:'a'.repeat(64),workloadScope:'b'.repeat(64),studyGroupIdentity:'c'.repeat(64)};
+const model={format:'gguf',complete:true,weightBytes:1*G,shape:{architecture:'llama',layers:24,hiddenSize:2048,attentionHeads:16,kvHeads:4,keyHeadDim:128,valueHeadDim:128,contextLength:1048576,vocabSize:32768,metadataComplete:true,metadataSource:'gguf-header'}};
+const hardware={platform:'linux',architecture:'x64',memory:{totalBytes:16*G,availableBytes:12*G,unified:false},gpus:[{vendor:'nvidia',totalBytes:8*G,freeBytes:7.75*G,unified:false}],runtimes:{[runtime]:{available:true,version:'test-fixture'}}};
+const base={model,hardware,runtime,scope,settings:{minContextTokens:2048,maxContextTokens:1048576,maxMemoryBytes:8*G}};
+function row(contextTokens,{correct=true,latency=1000}={}){
+ const contextStudy={protocol:LONG_CONTEXT_PROTOCOL,targetContextTokens:contextTokens,promptTargetFraction:.7,cases:2,seed:42},plan=planLongContextStudy(contextStudy,contextTokens),studyIdentity=stableHash({contextTokens});
+ return {sha256:scope.artifactSha256,workloadScope:scope.workloadScope,status:'completed',studyMatched:true,studyIdentity,
+ configuration:{studyKind:'context',studyIdentity,studyGroupIdentity:scope.studyGroupIdentity,workload:'long-context-retrieval-v1',contextTokens,contextStudy},
+ memorySafety:{kind:runtime,breach:null,cleanup:{attempted:true,confirmed:true},killRequested:false,swapoutDelta:0,processSamples:3,devicePeakBytes:G,ceilingBytes:8*G,hostReserveBytes:G,minHostAvailableBytes:4*G,gpuReserveBytes:1,minGpuFreeBytes:G,residency:'gpu-reported-full',strictCudaEvidence:{state:'verified'},peakGpuProcessBytes:G},
+ studyReport:{protocol:LONG_CONTEXT_PROTOCOL,completed:true,contextEvidence:{verified:true,contextTokens},results:plan.trials.map(s=>({...s,protocol:LONG_CONTEXT_PROTOCOL,fixtureVersion:'1.0.0',status:'scored',strictCorrect:correct,workloadDigest:stableHash(s),comparisonFingerprint:stableHash({s,test:true}),preflight:{source:'llama.cpp-chat-input-tokens',tokenCount:s.targetTokens},usage:{promptTokens:s.targetTokens,outputTokens:40},contextEvidence:{verified:true,protocol:LONG_CONTEXT_PROTOCOL,contextTokens,source:'llama.cpp-chat-input-tokens',nativeTokenCount:s.targetTokens,runtimePromptTokens:s.targetTokens,outputTokens:40},metrics:{elapsedMs:latency}}))}};
+}
+test('ladder exposes 512 to 1Mi, stops actual protocol at 131072 without invented observations',()=>{
+ assert.equal(CONTEXT_LADDER[0],512);assert.equal(CONTEXT_LADDER.at(-1),1048576);
+ const p=planAdaptiveContext(base);assert.equal(p.next.contextTokens,2048);assert.equal(p.next.executionAuthorized,false);
+ assert.equal(p.highestObservedAcceptedContext,null);assert.equal(p.highestPracticalContext,null);
+ assert.equal(p.rows.at(-1).protocol,'not-yet-supported');assert.equal(p.rows.at(-1).advertised.state,'yes');assert.equal(p.rows.at(-1).accepted.state,'unknown');
+});
+test('measured exact contexts advance one band; actual prompt count is not configured capacity',()=>{
+ const p=planAdaptiveContext({...base,prior:[row(2048)]});
+ assert.equal(p.next.contextTokens,4096);assert.equal(p.highestObservedAcceptedContext,2048);
+ assert.equal(p.highestObservedFitContext,2048);assert.equal(p.highestUsefulMeasuredPromptTokens,Math.floor(2048*.7));assert.equal(p.highestPracticalContext,2048);
+});
+test('host breach, ambiguous history, and token mismatch stop without claiming observed fit',()=>{
+ const r=row(2048);r.memorySafety.breach={code:'host_swap_pressure'};
+ const q=planAdaptiveContext({...base,prior:[r]});assert.equal(q.next,null);assert.equal(q.rows[0].stable.state,'no');assert.equal(q.highestObservedFitContext,null);
+ const m=row(2048);m.studyReport.results[0].usage.promptTokens--;const p=planAdaptiveContext({...base,prior:[m]});assert.equal(p.next,null);assert.equal(p.highestUsefulMeasuredPromptTokens,null);
+ const dup=planAdaptiveContext({...base,prior:[row(2048),row(2048)]});assert.equal(dup.next,null);assert.equal(dup.stopReason,'duplicate-exact-context-history');
+});
+test('quality failure and slow measured run do not advance',()=>{
+ for(const r of [row(2048,{correct:false}),row(2048,{latency:130000})]){
+  const p=planAdaptiveContext({...base,prior:[r]});assert.equal(p.next,null);assert.equal(p.highestPracticalContext,null);assert.equal(p.highestObservedAcceptedContext,2048);
+ }
+});
+test('unknown header, unmatching scope, cap/time limits',()=>{
+ const p=planAdaptiveContext({...base,model:{...model,shape:{...model.shape,metadataComplete:false}}});assert.equal(p.next,null);assert.equal(p.highestObservedAcceptedContext,null);
+ const r=row(2048);r.sha256='d'.repeat(64);const q=planAdaptiveContext({...base,prior:[r]});assert.equal(q.ignoredNonmatchingRows,1);assert.equal(q.next.contextTokens,2048);
+ assert.equal(planAdaptiveContext({...base,settings:{...base.settings,maxTrials:1},prior:[row(2048)]}).stopReason,'trial-budget-exhausted');
+ assert.equal(planAdaptiveContext({...base,settings:{...base.settings,remainingMs:300000}}).stopReason,'insufficient-time-with-cleanup');
+ const cap=planAdaptiveContext({...base,settings:{...base.settings,maxMemoryBytes:1}});assert.equal(cap.next,null);
+});
+test('unverified aggregate or short study cannot substitute exact case evidence',()=>{
+ const r=row(2048);r.studyReport.results.pop();const p=planAdaptiveContext({...base,prior:[r]});assert.equal(p.highestObservedAcceptedContext,null);assert.equal(p.next,null);
+ const altered=row(2048);altered.configuration.contextStudy.cases=3;assert.equal(planAdaptiveContext({...base,prior:[altered]}).next,null);
+});
+
+test('actual CLI requires dry-run and returns next advisory without archive creation',async()=>{
+ const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs');
+ const {tmpdir}=await import('node:os');
+ const {join}=await import('node:path');
+ const {spawnSync}=await import('node:child_process');
+ const dir=mkdtempSync(join(tmpdir(),'badgr-context-review-')),config=join(dir,'input.json');
+ try{
+  writeFileSync(config,JSON.stringify(base));
+  const cli=new URL('../../bin/badgr-local.js',import.meta.url);
+  const run=(args)=>spawnSync(process.execPath,[cli.pathname,'enhance','context-capacity-plan','--config',config,...args],{encoding:'utf8',timeout:10000});
+  const ok=run(['--dry-run']);assert.equal(ok.status,0,ok.stderr);
+  const p=JSON.parse(ok.stdout);assert.equal(p.next.contextTokens,2048);assert.equal(p.executionAuthorized,false);
+  assert.notEqual(run([]).status,0);assert.notEqual(run(['--dry-run','--execute']).status,0);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
