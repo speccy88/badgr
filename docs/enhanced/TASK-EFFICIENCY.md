@@ -52,7 +52,15 @@ counter when available. No token estimate from characters, requested budget,
 reasoning text, tool-call strings, or throughput. Final answer and tool input/
 output tokens are null because current adapters do not provide native
 disaggregated counters. Missing counts and partial/corrupt counters never
-turn into zero. Different adapters' counters are not pooled.
+turn into zero. Different adapters' counters are not pooled. The additive `tokens.observedModelTurns`
+diagnostic separately exposes native subtotals from accepted model turns of
+partially observed missions. Its exact trace roster, accepted counter count,
+stats flags and input/output sums must reconcile, including when some turns
+have no native usage. It reports expected/accounted/unaccounted turns and
+reconciled/unreconciled missions, not a complete cost or success-per-token
+ratio. Reported reasoning may be a strict subset of accepted turns; absent
+reasoning is never estimated. A mixed adapter/model/protocol/framework scope
+refuses all pooled subtotals. No counter reported means null, not zero.
 
 ## Future energy integration
 

@@ -42,6 +42,38 @@ function usage(t){
  return {input,output,reasoning:reasons.every(count)?countSum(reasons):null};
 }
 
+// Additive evidence of the accepted native counters on individually observed
+// model turns, including an incomplete multi-turn mission. Keep the existing
+// full-mission usage() and every rate unchanged: partial costs are not totals.
+function reconcileObservedTurns(t){
+ const s=t.stats,expected=count(s?.iterations)?s.iterations:null;
+ const missing={expected,reconciled:false,accounted:0,reasoningReported:0,input:null,output:null,reasoning:null};
+ if(expected===null||!count(s.usageTurns)||s.usageTurns>expected||s.tokensReported!==(expected>0&&s.usageTurns===expected)||!Array.isArray(t.trace))return missing;
+ const turns=t.trace.filter(r=>r?.type==='model');if(turns.length!==expected)return missing;
+ // Mirror the bound and component checks of runMission's returnedUsage.
+ // Accept old incompatible/unreconciled observations only as unavailable.
+ const bounded=x=>count(x)&&x<=2147483647;
+ const inputs=[],outputs=[],reasons=[];
+ for(const {usage:u} of turns){
+  if(!u||!bounded(u.prompt_tokens)||!bounded(u.completion_tokens)||u.total_tokens!==undefined&&(!bounded(u.total_tokens)||u.total_tokens!==u.prompt_tokens+u.completion_tokens))continue;
+  inputs.push(u.prompt_tokens);outputs.push(u.completion_tokens);
+  const r=u.completion_tokens_details?.reasoning_tokens;if(bounded(r)&&r<=u.completion_tokens)reasons.push(r);
+ }
+ const input=countSum(inputs),output=countSum(outputs);
+ if(inputs.length!==s.usageTurns||input===null||output===null||input!==s.promptTokens||output!==s.completionTokens)return missing;
+ return {expected,reconciled:true,accounted:inputs.length,reasoningReported:reasons.length,input:inputs.length?input:null,output:outputs.length?output:null,reasoning:reasons.length?countSum(reasons):null};
+}
+function observedModelTurns(rows,sameCounters){
+ const evidence=rows.map(reconcileObservedTurns),verified=evidence.filter(x=>x.reconciled);
+ const expected=evidence.every(x=>x.expected!==null)?countSum(evidence.map(x=>x.expected)):null;
+ const accounted=countSum(verified.map(x=>x.accounted)),reasoningReported=countSum(verified.map(x=>x.reasoningReported));
+ const subtotal=key=>{const xs=verified.map(x=>x[key]).filter(x=>x!==null);return sameCounters&&xs.length?countSum(xs):null;};
+ const input=subtotal('input'),output=subtotal('output');
+ return {method:'reconciled-observed-native-model-turn-subtotal-v1',scope:'descriptive-observed-subtotals-only',compatibleSource:sameCounters,
+  coverage:{attemptedMissions:rows.length,reconciledMissions:verified.length,unreconciledMissions:rows.length-verified.length,expectedTurns:expected,accountedTurns:accounted,unaccountedTurns:expected!==null&&accounted!==null?expected-accounted:null,reasoningReportedTurns:reasoningReported},
+  subtotals:{prompt:input,generated:output,processed:input!==null&&output!==null?countSum([input,output]):null,reasoning:subtotal('reasoning')}};
+}
+
 /** Energy is optional, supplied only by a caller that independently verified a native
  * meter receipt covering this exact mission interval. This module checks linkage and
  * scope, not the physical meter. Existing archives have no such receipts. */
@@ -107,7 +139,7 @@ export function summarizeTaskEfficiency(trials,{expectedAttempts=null,verifiedEn
    reasoningTokens:perSuccess(reasoning.total,n),energyJoules:perSuccess(energy.total,n),
    energyKWh:perSuccess(energy.total===null?null:energy.total/3.6e6,n)},
   tokens:{method:'native-prompt-completion-usage-per-model-turn-v1',adapter:sameCounters?[...adapters][0]:null,compatibleSource:sameCounters,
-   prompt:input,generated:output,processed,reasoning,
+   prompt:input,generated:output,processed,reasoning,observedModelTurns:observedModelTurns(rows,sameCounters),
    // No native disaggregated counters available in current archive schema.
    finalAnswer:null,toolInput:null,toolOutput:null},
   energyJoules:{method:energyScope?'measured-task-energy-v1':null,scope:energyScope,...energy},
