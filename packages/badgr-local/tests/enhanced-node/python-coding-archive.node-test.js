@@ -15,7 +15,7 @@ import {pythonNativeReceipt} from '../../src/enhanced/python-native-protocol.js'
 import {createPythonCodingWriter} from '../../src/enhanced/python-coding-writer.js';
 import {validatePythonObservation,pythonObservationDigest,pythonComparisonProfile} from '../../../../public-leaderboard/python-coding-schema.mjs';
 const at='2026-01-02T03:04:05.000Z',sha='a'.repeat(64),rev='b'.repeat(40),dummy='c'.repeat(64);
-function fixture({count=12,invalidAll=false,artifactSha=sha,sessionId='d'.repeat(64),tag=''}={}){
+function fixture({count=12,start=0,invalidAll=false,artifactSha=sha,sessionId='d'.repeat(64),tag='',processStart='1234',sessionBeforeNonce='33333333-0000-0000-0000-000000000000',sessionAfterNonce='44444444-0000-0000-0000-000000000000'}={}){
  const sha=artifactSha;
  const at=new Date(Date.now()-10000).toISOString(),map=new Map(),store={get:id=>map.get(id),add:r=>{if(map.has(r.id))return false;map.set(r.id,r);return true;},list:({kind,payloadKind,limit=10000,offset=0}={})=>[...map.values()].filter(r=>(!kind||r.kind===kind)&&(!payloadKind||r.payload.kind===payloadKind)).slice(offset,offset+limit)};
  const put=(id,payload,kind='plan')=>{if(!id.startsWith('python-reserve-'))id=tag+id;const r={schema:1,id,kind,at,payload};map.set(id,r);return {id,digest:hash(r)};};
@@ -26,12 +26,13 @@ function fixture({count=12,invalidAll=false,artifactSha=sha,sessionId='d'.repeat
  const runtime='llama.cpp-cuda',hardware={source:'detected',platform:'linux',release:'fixture',architecture:'x64',cpu:{model:'Fixture CPU',logicalCores:4},memory:{totalBytes:8*2**30,unified:false},gpus:[{name:'Fixture GPU',vendor:'nvidia',totalBytes:8*2**30,driverVersion:'fixture',pcieGeneration:2,pcieWidth:16}],runtimes:{[runtime]:{version:'b13688'}}},sandbox={verified:true,adapter:'rootless-podman',imageId:'sha256:'+dummy,memoryMiB:256,cpus:1,maxPids:64};
  const cohort=pythonCohortManifest({protocol:PYTHON_PROTOCOL,protocolDigest:PYTHON_PROTOCOL_DIGEST,configDigest:PYTHON_CONFIG_DIGEST,artifactSha256:sha,revision:rev,model,modelAlias:'Fixture Model',runtimeKind:runtime,engine:{executable:PYTHON_ENGINE,libraries:[{name:'libllama.so',sha256:PYTHON_LIBRARY}]},hardware:hardwareProfile(hardware,runtime),source:{closureDigest:source.closureDigest},defaults:PYTHON_DEFAULTS,launchConfig:{contextTokens:4096,batchSize:256,microbatchSize:256,gpuLayers:10000,cacheTypeK:'f16',cacheTypeV:'f16'},isolation:{protocol:'linux-x64-seccomp-outbound-deny-v1',filterSha256:CLOSED_BOOK_FILTER_SHA,launcherSha256:CLOSED_BOOK_LAUNCHER_SHA},sandbox});
  const owned={sha256:sha,sourceVariant:v,dev:1,ino:2,size:123,mtimeMs:100},ownedDigest=hash(metadataIdentity(owned));
- const scope={scheduled:true,benchmarkMode:'python-coding',scheduleRunId:'run',artifactId:'sha256:'+sha,automationIdentity:sessionId};
+ const scope={scheduled:true,benchmarkMode:'python-coding',scheduleRunId:tag+'run',artifactId:'sha256:'+sha,automationIdentity:sessionId};
  const common={...scope,cohortId:cohort.identity};
- const processIsolation={...cohort.manifest.isolation,processStart:'1234',noNewPrivileges:true,unprivileged:true,privateLoopbackListener:true,exactNativeCommandVerified:true,outboundConnectDenied:true,datagramAndRawDenied:true,addressedSendDenied:true,externalNetworkDeniedVerified:true},processDigest=hash(processIsolation),guard={schema:1,stage:'inference',samples:3,processSamples:3,ceilingBytes:8*2**30,fullGpu:true};
- const session=put('session',{...common,processIsolation,kind:'python-coding-session',before:cohort,after:cohort,runtimeProcessDigest:processDigest,artifactIdentityDigest:ownedDigest,actualNativeIsolation:cohort.manifest.isolation,actualNativeDefaults:PYTHON_DEFAULTS,actualResidency:'gpu-reported-full',sandbox,sandboxVerificationBefore:{containerNonce:'33333333-0000-0000-0000-000000000000',cleanup:{containerRemoveExitCode:0,containerExistsExitCode:1,workspaceLstatCode:'ENOENT'}},sandboxVerificationAfter:{containerNonce:'44444444-0000-0000-0000-000000000000',cleanup:{containerRemoveExitCode:0,containerExistsExitCode:1,workspaceLstatCode:'ENOENT'}}});
+ const processIsolation={...cohort.manifest.isolation,processStart,noNewPrivileges:true,unprivileged:true,privateLoopbackListener:true,exactNativeCommandVerified:true,outboundConnectDenied:true,datagramAndRawDenied:true,addressedSendDenied:true,externalNetworkDeniedVerified:true},processDigest=hash(processIsolation),guard={schema:1,stage:'inference',samples:3,processSamples:3,ceilingBytes:8*2**30,fullGpu:true};
+ const session=put('session',{...common,processIsolation,kind:'python-coding-session',before:cohort,after:cohort,runtimeProcessDigest:processDigest,artifactIdentityDigest:ownedDigest,actualNativeIsolation:cohort.manifest.isolation,actualNativeDefaults:PYTHON_DEFAULTS,actualResidency:'gpu-reported-full',sandbox,sandboxVerificationBefore:{containerNonce:sessionBeforeNonce,cleanup:{containerRemoveExitCode:0,containerExistsExitCode:1,workspaceLstatCode:'ENOENT'}},sandboxVerificationAfter:{containerNonce:sessionAfterNonce,cleanup:{containerRemoveExitCode:0,containerExistsExitCode:1,workspaceLstatCode:'ENOENT'}}});
  const attempts=[];
- for(const [i,c] of PYTHON_CASES.slice(0,count).entries()){
+ for(const [offset,c] of PYTHON_CASES.slice(start,start+count).entries()){
+  const i=start+offset;
   const request=buildPythonCodingRequest(c.id,cohort.manifest.modelAlias),caseHash=pythonCaseHash(c.id),requestDigest=pythonCodingRequestDigest(c.id,request),response={actualInference:true,isolationVerified:true,toolCalls:0,externalRequests:0,promptTokens:100,outputTokens:20,text:invalidAll||i===1?'':('def solve(*args):\n    return 0\n# '+i),responseModel:cohort.manifest.modelAlias,elapsedMs:100,finishReason:'stop',returnedToolCalls:0},responseDigest=hash(response),parsed=extractPythonSource(response.text),groups=[],trialGroups=[];
   for(const [j,g] of c.groups.entries()){
    const nonce='00000000-0000-0000-0000-'+String(i*3+j).padStart(12,'0'),marker='BADGR_PYTHON_'+nonce,passed=!!parsed&&!(i===0&&j===1);
@@ -91,4 +92,32 @@ test('replay refuses inconsistent or signalled subprocess receipts even when all
  }
  // Genuine historical typed failure remains valid, same result.
  const f=fixture();f.seal();const o=pythonPublicObservation(f);assert.equal(o.strict.correct,10);assert.equal(o.groups.passed,32);
+});
+
+// Distinct, independently replayed source/guard/settlement receipts for the
+// same cohort. This fixture exercises archival logic, not native resume dispatch.
+const firstBefore='33333333-0000-0000-0000-000000000000',firstAfter='44444444-0000-0000-0000-000000000000',secondBefore='55555555-0000-0000-0000-000000000000',secondAfter='66666666-0000-0000-0000-000000000000';
+function twoPythonBatches({first={},second={},settled=true,reverse=false}={}){
+ const a=fixture({count:6,...first}),b=fixture({start:6,count:6,sessionId:'e'.repeat(64),tag:'second-',processStart:'2345',sessionBeforeNonce:secondBefore,sessionAfterNonce:secondAfter,...second});
+ assert.equal(a.cohort.identity,b.cohort.identity);a.seal({settled});b.seal({settled});
+ const map=new Map(reverse?[...b.map,...a.map]:[...a.map,...b.map]);
+ const store={get:id=>map.get(id),list:({kind,payloadKind,limit=10000,offset=0}={})=>[...map.values()].filter(r=>(!kind||r.kind===kind)&&(!payloadKind||r.payload.kind===payloadKind)).slice(offset,offset+limit)};
+ return {store,cohort:a.cohort};
+}
+test('distinct pre/post judge verification identities in two independently settled exact batches preserve full replay',()=>{
+ for(const reverse of [false,true]){const f=twoPythonBatches({reverse});assert.equal(inspectPythonSessionSafety(f.store).blocked,false);const r=recoverPythonCohort(f);assert.equal(r.complete,true);assert.equal(r.comparisonEligible,true);assert.equal(r.testEvidence.length,2);assert.equal(r.scorecard.strict.measured,12);assert.equal(r.scorecard.groups.measured,36);assert.equal(r.scorecard.strict.correct,10);assert.equal(r.scorecard.groups.passed,32);assert.equal(validatePythonObservation(pythonPublicObservation(f)),true);}
+ const unsettled=twoPythonBatches({settled:false});assert.equal(recoverPythonCohort(unsettled).comparisonEligible,false);assert.throws(()=>pythonPublicObservation(unsettled),/Incomplete/);
+});
+test('cross-batch reuse of either session judge verification nonce or case/group nonce fails closed in both archive orders',()=>{
+ const a=fixture({count:6}),b=fixture({start:6,count:6,tag:'second-',sessionId:'e'.repeat(64),sessionBeforeNonce:secondBefore,sessionAfterNonce:secondAfter});
+ const aCase=a.map.get('a-0').payload.caseRecord.trial.sandboxVerification.containerNonce,aGroup=a.map.get('g-0-0').payload.receipt.execution;
+ const bCase=b.map.get('second-a-6').payload.caseRecord.trial.sandboxVerification.containerNonce,bGroup=b.map.get('second-g-6-0').payload.receipt.execution;
+ for(const reverse of [false,true])for(const key of ['sessionBeforeNonce','sessionAfterNonce']){
+  for(const nonce of [firstBefore,firstAfter,aCase,aGroup.containerNonce,aGroup.workspaceNonce]){
+   const f=twoPythonBatches({second:{[key]:nonce},reverse});assert.equal(inspectPythonSessionSafety(f.store).blocked,false);assert.throws(()=>recoverPythonCohort(f),/Repeated Python (?:session verification|precheck|group execution) identity across batches/);assert.throws(()=>pythonPublicObservation(f),/Repeated Python/);
+  }
+  for(const nonce of [bCase,bGroup.containerNonce,bGroup.workspaceNonce]){
+   const f=twoPythonBatches({first:{[key]:nonce},reverse});assert.equal(inspectPythonSessionSafety(f.store).blocked,false);assert.throws(()=>recoverPythonCohort(f),/Repeated Python (?:session verification|precheck|group execution) identity across batches/);
+  }
+ }
 });

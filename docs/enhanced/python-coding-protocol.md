@@ -117,7 +117,9 @@ workspace nonce and absence (lstat ENOENT). Missing cleanup causes failure;
 legacy Agentic sandbox behavior is unchanged. Raw marker/stdout/exit and exact
 input/source/response digests remain private for independent archive regrading.
 The independent finalizer validates the closed cohort, exact receipt/roster/groups,
-source/artifact/runtime/guard/cleanup and actual independent scheduled lifecycle;
+source/artifact/runtime/guard/cleanup and actual independent scheduled lifecycle.
+Replay also refuses reuse of either session-level before/after judge verification
+nonce with any other session or case/group nonce anywhere in the cohort;
 only then may it emit a sanitized separate Python score contribution. Source
 validation alone does not claim actual physical verification.
 
