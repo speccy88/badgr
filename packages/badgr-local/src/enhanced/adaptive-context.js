@@ -28,26 +28,26 @@ function actualCase(row,spec){
  spec.targetTokens-p.tokenCount<=Math.max(64,Math.floor(spec.targetTokens*.03))&&finite(row.metrics?.elapsedMs,.001,600000);
 }
 function analyse(row,contextTokens,{runtime,maxMemoryBytes,practicalP90Ms}){
- const none={accepted:unknown('no-reconciled-runtime-count'),fits:unknown('no-clean-reconciled-runtime-fit'),stable:unknown('no-clean-guard'),useful:unknown('no-complete-measured-study'),practical:unknown('no-matched-complete-useful-latency'),measuredPromptTokens:null,latencyP90Ms:null};
+ const none={accepted:unknown('no-reconciled-runtime-count'),fits:unknown('no-clean-reconciled-runtime-fit'),stable:unknown('no-complete-reconciled-context-run'),guardClean:unknown('no-clean-guard'),useful:unknown('no-complete-measured-study'),practical:unknown('no-matched-complete-useful-latency'),measuredPromptTokens:null,latencyP90Ms:null};
  if(!row)return none;
  if(row.memorySafety?.breach!==null&&row.memorySafety?.breach!==undefined)
-   return {...none,stable:{state:'no',reason:'observed-guard-breach'},stop:true};
+   return {...none,stable:{state:'no',reason:'observed-guard-breach'},guardClean:{state:'no',reason:'observed-guard-breach'},stop:true};
  if(!cleanGuard(row.memorySafety,runtime,maxMemoryBytes))return {...none,stop:true};
- const stable={state:'yes',reason:'matched-clean-guard-evidence'};
+ const guardClean={state:'yes',reason:'matched-clean-guard-evidence'};
  const c=row.configuration,report=row.studyReport;
- if(row.status!=='completed'||row.studyMatched!==true||!digest(row.studyIdentity)||row.studyIdentity!==c?.studyIdentity||c?.studyKind!=='context'||c.workload!=='long-context-retrieval-v1'||c.contextTokens!==contextTokens||!report||report.protocol!==LONG_CONTEXT_PROTOCOL)return {...none,stable,stop:true};
+ if(row.status!=='completed'||row.studyMatched!==true||!digest(row.studyIdentity)||row.studyIdentity!==c?.studyIdentity||c?.studyKind!=='context'||c.workload!=='long-context-retrieval-v1'||c.contextTokens!==contextTokens||!report||report.protocol!==LONG_CONTEXT_PROTOCOL)return {...none,guardClean,stop:true};
  const expectedStudy={protocol:LONG_CONTEXT_PROTOCOL,targetContextTokens:contextTokens,promptTargetFraction:.7,cases:2,seed:42};
- if(!exact(c.contextStudy,expectedStudy))return {...none,stable,stop:true};
- let plan;try{plan=planLongContextStudy(expectedStudy,contextTokens)}catch{return {...none,stable,stop:true}}
+ if(!exact(c.contextStudy,expectedStudy))return {...none,guardClean,stop:true};
+ let plan;try{plan=planLongContextStudy(expectedStudy,contextTokens)}catch{return {...none,guardClean,stop:true}}
  const results=report.results;
- if(!Array.isArray(results)||results.length!==plan.trials.length||report.completed!==true||report.contextEvidence?.verified!==true||report.contextEvidence.contextTokens!==contextTokens)return {...none,stable,stop:true};
+ if(!Array.isArray(results)||results.length!==plan.trials.length||report.completed!==true||report.contextEvidence?.verified!==true||report.contextEvidence.contextTokens!==contextTokens)return {...none,guardClean,stop:true};
  const matched=[];
  for(const spec of plan.trials){
    const rows=results.filter(r=>r?.targetTokens===spec.targetTokens&&r?.seed===spec.seed&&r?.variant===spec.variant&&r?.position===spec.position);
-   if(rows.length!==1||!actualCase(rows[0],spec))return {...none,stable,stop:true};
+   if(rows.length!==1||!actualCase(rows[0],spec))return {...none,guardClean,stop:true};
    matched.push(rows[0]);
  }
- if(new Set(matched.map(x=>x.workloadDigest)).size!==matched.length||new Set(matched.map(x=>x.preflight.source)).size!==1)return {...none,stable,stop:true};
+ if(new Set(matched.map(x=>x.workloadDigest)).size!==matched.length||new Set(matched.map(x=>x.preflight.source)).size!==1)return {...none,guardClean,stop:true};
  const accepted={state:'yes',reason:'native-tokenizer-and-runtime-counts-reconciled'};
  const useful={state:matched.every(r=>r.strictCorrect)?'yes':'no',reason:'all-independent-retrieval-and-multihop-cases'};
  const latencies=matched.map(r=>r.metrics.elapsedMs).sort((a,b)=>a-b);
@@ -55,7 +55,7 @@ function analyse(row,contextTokens,{runtime,maxMemoryBytes,practicalP90Ms}){
  const practical={state:useful.state==='yes'&&latencyP90Ms<=practicalP90Ms?'yes':'no',reason:'strict-quality-and-user-latency-budget'};
  const largest=Math.max(...matched.map(r=>r.targetTokens)),high=matched.filter(r=>r.targetTokens===largest);
  const measuredPromptTokens={min:Math.min(...high.map(r=>r.usage.promptTokens)),max:Math.max(...high.map(r=>r.usage.promptTokens))};
- return {accepted,fits:{state:'yes',reason:'observed-clean-reconciled-runtime-fit'},stable,useful,practical,measuredPromptTokens,latencyP90Ms,measuredCases:matched.length,stop:practical.state!=='yes'};
+ return {accepted,fits:{state:'yes',reason:'observed-clean-reconciled-runtime-fit'},stable:{state:'yes',reason:'complete-reconciled-context-study-and-clean-guard'},guardClean,useful,practical,measuredPromptTokens,latencyP90Ms,measuredCases:matched.length,stop:practical.state!=='yes'};
 }
 function scopeMatch(r,s){return r?.sha256===s.artifactSha256&&r.workloadScope===s.workloadScope&&r.configuration?.studyGroupIdentity===s.studyGroupIdentity;}
 /** Rows are caller-provided exports of private scheduler results; this function

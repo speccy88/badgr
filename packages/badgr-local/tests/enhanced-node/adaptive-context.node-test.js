@@ -63,3 +63,17 @@ test('actual CLI requires dry-run and returns next advisory without archive crea
   assert.notEqual(run([]).status,0);assert.notEqual(run(['--dry-run','--execute']).status,0);
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
+
+test('clean lifecycle alone does not establish stable, accepted, or fit context',()=>{
+ const failed=row(2048);failed.status='failed';delete failed.studyReport;
+ const unmatched=row(2048);unmatched.studyMatched=false;
+ const incomplete=row(2048);incomplete.studyReport.results[0].contextEvidence.verified=false;
+ for(const r of [failed,unmatched,incomplete]){
+   const p=planAdaptiveContext({...base,prior:[r]}),b=p.rows.find(x=>x.contextTokens===2048);
+   assert.equal(b.guardClean.state,'yes');assert.equal(b.stable.state,'unknown');assert.equal(b.accepted.state,'unknown');assert.equal(b.fits.state,'unknown');
+   assert.equal(p.highestGuardedStableContext,null);assert.equal(p.next,null);
+ }
+ const complete=planAdaptiveContext({...base,prior:[row(2048)]});assert.equal(complete.highestGuardedStableContext,2048);
+ const breached=row(2048);breached.memorySafety.breach={code:'host_swap_pressure'};
+ const b=planAdaptiveContext({...base,prior:[breached]}).rows[0];assert.equal(b.stable.state,'no');assert.equal(b.guardClean.state,'no');
+});
