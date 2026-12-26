@@ -10,7 +10,6 @@ import {engineRegistry,installedEngineCapabilities} from './engine-profile.js';
 import {inventoryEngineInstallations} from './engine-inventory.js';
 import {supportedLaunchKnobs} from './runtime.js';
 import {attachedProbeEndpoint,probeAttachedMetadata} from './attached-engine-probe.js';
-import {parseLlamaDevices,parseLlamaVersion} from './hardware.js';
 import {lockedHash,verifyHashProofs} from './coverage-resume.js';
 import {stableHash} from './store.js';
 
@@ -64,9 +63,57 @@ export async function enginePlatformInventory({catalog=null,...options}={}){
 }
 const allowedEnvNames=new Set(['PATH','SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','LANG','LC_ALL','LC_CTYPE']);
 function probeEnvironment(source=process.env){return Object.fromEntries(Object.entries(source).filter(([k])=>allowedEnvNames.has(k.toUpperCase())));}
+// This stricter parser applies only to explicitly pinned adapter metadata.
+// Legacy hardware inventory and measured runtime guard remain unchanged.
 function parseVersion(text){
- const raw=String(text??''),line=parseLlamaVersion(raw)??/^\s*((?:\d+\.){1,3}\d+(?:-[A-Za-z0-9.]+)?\s*\(build\s*\d+,\s*commit\s+[a-f0-9]{7,40}\))\s*$/im.exec(raw)?.[1]??null;
- return line&&line.length<=180&&/^[0-9A-Za-z .,_()+-]+$/.test(line)?line:null;
+ const lines=String(text??'').split(/\r?\n/),candidates=[];
+ const semantic=/^\s*((?:\d+\.){1,3}\d+(?:-[A-Za-z0-9.]+)?\s*\(build\s*\d+,\s*commit\s+[a-f0-9]{7,40}\))\s*$/i;
+ for(const line of lines){
+  const labeled=/^\s*(?:llama(?:\.cpp|-server)?\s+)?version\s*:?\s+(.*)\s*$/i.exec(line),plain=semantic.exec(line);
+  if(labeled||plain)candidates.push((labeled?.[1]??plain[1]).trim());
+ }
+ if(candidates.length!==1)return null;
+ const v=candidates[0];
+ // Exact numeric build or semantic version, optional evidenced build/commit.
+ // No arbitrary suffix (paths, user/host strings), truncation or guess.
+ const exact=/^\d+(?:\.\d+){0,3}(?:-[A-Za-z0-9.]+)*(?:\s*\((?:[a-f0-9]{7,40}|build\s*\d+,\s*commit\s+[a-f0-9]{7,40})\))?$/i;
+ return v.length<=180&&exact.test(v)?v:null;
+}
+function pinnedDeviceStructure(text){
+ const lines=String(text??'').split(/\r?\n/),heads=lines.flatMap((line,i)=>/^\s*Available devices\s*:\s*$/i.test(line)?[i]:[]);
+ if(heads.length!==1)return null;
+ const known=/^(CUDA|MTL|Metal|Vulkan|HIP|ROCm)(0|[1-9]\d{0,3})$/i,knownPrefix=/^(?:CUDA|MTL|Metal|Vulkan|HIP|ROCm)(?:\d*|[^_\s:].*)$/i;
+ const family=x=>/^cuda$/i.test(x)?'cuda':/^(?:mtl|metal)$/i.test(x)?'metal':/^vulkan$/i.test(x)?'vulkan':'rocm';
+ const roster=[],seen=new Set();let other=0,none=false,ended=false;
+ for(const line of lines.slice(heads[0]+1)){
+  if(!line.trim()){if(roster.length||other||none)ended=true;continue;}
+  if(/^\s*\(none\)\s*$/i.test(line)){if(ended||none||roster.length||other)return null;none=true;continue;}
+  const labeled=/^\s*([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$/.exec(line),match=labeled&&known.exec(labeled[1]);
+  if(!labeled){ended=true;continue;}
+  // Non-list diagnostics after the heading cannot establish a device. Known
+  // device rows reappearing after such a break are ambiguous, not evidence.
+  const isOther=/^\s/.test(line)||/^(?:BLAS|CPU)$/i.test(labeled[1]);
+  const malformedKnown=knownPrefix.test(labeled[1])&&!match;
+  if(!match&&!malformedKnown&&!isOther){ended=true;continue;}
+  if(ended||none||malformedKnown||!labeled[2].trim()||labeled[2].length>512||/[\u0000-\u0008\u000a-\u001f\u007f]/.test(labeled[2]))return null;
+  const backend=match?family(match[1]):null,index=match?Number(match[2]):null,id=match?backend+':'+index:'other:'+labeled[1].toLowerCase();
+  if(seen.has(id)||seen.size>=128)return null;seen.add(id);
+  if(match)roster.push({backend,index});else other++;
+ }
+ // Ignore descriptions, available memory, unknown identifier strings and
+ // ordering: only canonical indexed backend structure contributes to digest.
+ roster.sort((a,b)=>a.backend.localeCompare(b.backend)||a.index-b.index);
+ return {roster,other,none};
+}
+function explicitCpuNone(help){
+ const lines=help.split(/\r?\n/),starts=lines.flatMap((line,i)=>/^(?:\s*)(?:-[A-Za-z0-9-]+,\s*)?--device(?=[\s,=]|$)/.test(line)?[i]:[]);
+ if(starts.length!==1)return false;
+ const start=starts[0],parts=[lines[start]];
+ for(let i=start+1;i<Math.min(lines.length,start+6);i++){
+  if(!lines[i].trim()||/^\s*-{1,2}[A-Za-z0-9]/.test(lines[i])||!/^\s/.test(lines[i]))break;
+  parts.push(lines[i]);
+ }
+ return /\bnone\b/i.test(parts.join(' '));
 }
 const output=(r)=>String(r?.stdout??'')+'\n'+String(r?.stderr??'');
 const commandFlags=Object.freeze(['--version','--help','--list-devices']);
@@ -101,21 +148,20 @@ export async function probeEngineAdapter(engineId,{binary,expectedSha256,signal,
    const raw=output(r);if(!raw.trim()||Buffer.byteLength(raw)>2*2**20)throw Error('invalid-probe-output');
    await verifyHashProofs([proof],stop);if(await fs.realpath(binary)!==canonical)throw Error('path-changed');results.push(raw);
   }
-  const [versionText,help,devices]=results,version=parseVersion(versionText),deviceFlags=parseLlamaDevices(devices);
-  if(!version||!deviceFlags||!/(?:--model(?:[\s,=]|$)|(?:^|\s)-m(?:\s|,|$))/m.test(help))throw Error('unrecognized-installed-protocol');
-  const observed=Object.entries(deviceFlags).filter(([,v])=>v===true).map(([key])=>key);
+  const [versionText,help,devices]=results,version=parseVersion(versionText),deviceStructure=pinnedDeviceStructure(devices);
+  if(!version||!deviceStructure||!/(?:--model(?:[\s,=]|$)|(?:^|\s)-m(?:\s|,|$))/m.test(help))throw Error('unrecognized-installed-protocol');
+  const observed=[...new Set(deviceStructure.roster.map(x=>x.backend))];
   // CPU is an available engine placement only when its actual strict
   // no-device/no-offload flags are present, not inferred from the vendor.
-  const lines=help.split(/\r?\n/),deviceFlagLine=lines.findIndex(line=>/(?:^|[\s,])--device(?=[\s,=]|$)/.test(line));
-  const explicitNone=deviceFlagLine>=0&&/\bnone\b/i.test(lines.slice(deviceFlagLine,deviceFlagLine+4).join(' '));
+  const explicitNone=explicitCpuNone(help);
   if(explicitNone&&supportedLaunchKnobs('llama.cpp',help).includes('gpuLayers')&&/(?:--no-kv-offload|-nkvo)(?=[\s,=]|$)/m.test(help)&&/(?:--no-op-offload|-nopo)(?=[\s,=]|$)/m.test(help))observed.push('cpu');
   const optimizations=supportedLaunchKnobs('llama.cpp',help);
   const legacy=installedEngineCapabilities({id:'llama.cpp',version},help).optimizations.ngramCache;
   if(legacy.static)optimizations.push('ngram-cache-static');if(legacy.dynamic)optimizations.push('ngram-cache-dynamic');
   const format=/\bgguf\b/i.test(help)?['gguf']:[];
-  row.availability='probe-verified';row.identity.version=version;row.provenance='pinned-executable-capability-advertisement';
-  row.capabilities={formats:state(format,format.length?['pinned-executable-model-format-advertisement']:[]),backends:state(observed,observed.length?['pinned-executable-device-list-and-strict-cpu-flags']:[]),optimizations:state(optimizations,optimizations.length?['pinned-executable-help-typed-options']:[])};
-  row.identity.probeDigest=digest({engineId,executableDigest:row.identity.executableDigest,version,capabilities:row.capabilities});
+  row.availability='probe-verified';row.identity.version=version;row.provenance='pinned-executable-capability-advertisement-v2';
+  row.capabilities={formats:state(format,format.length?['pinned-executable-model-format-advertisement']:[]),backends:state(observed,observed.length?['pinned-executable-device-structure-v2-and-strict-cpu-flags']:[]),optimizations:state(optimizations,optimizations.length?['pinned-executable-help-typed-options']:[])};
+  row.identity.probeDigest=digest({schema:'badgr-pinned-native-probe-v2',engineId,executableDigest:row.identity.executableDigest,version,capabilities:row.capabilities,deviceStructure});
   row.admission={state:'unverified',reason:'advertised-capabilities-only; exact artifact fit, owned launch, independent guards and measured runtime proof still required'};
   return row;
  }catch(e){stop.throwIfAborted();return {...row,availability:'probe-failed',identity:{version:null,executableDigest:row.identity.executableDigest,probeDigest:null},capabilities:{formats:unknown(),backends:unknown(),optimizations:unknown()},admission:{state:'blocked',reason:['pin-mismatch','path-changed','probe-failed','invalid-probe-output','unrecognized-installed-protocol'].includes(e.message)?e.message:'executable-identity-or-probe-unavailable'}};}

@@ -107,3 +107,45 @@ test('one-cycle discovery is explicit, bounded, cached and honors same lock/cade
   release=acquireLock(home);await assert.rejects(runEngineDiscoveryCycle({home,now:now+61*60000,enabled:true,dryRun:false,fetchImpl}),/lock exists/i);assert.equal(calls,1);
  }finally{release?.();await fs.rm(root,{recursive:true,force:true});}
 });
+
+test('pinned probe rejects ambiguous or malformed device/engine version reports without exposing raw fixture strings',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'badgr-pinned-structure-'));
+ try{
+  const binary=path.join(root,'selected'),bytes=Buffer.from('pinned structure test'),expectedSha256=hash(bytes);await fs.writeFile(binary,bytes,{mode:0o700});
+  const probe=(deviceText,versionText='version: 1234 (abcdef1)',helpText=help)=>probeEngineAdapter('llama.cpp',{binary,expectedSha256,execImpl:async(_file,[flag])=>({stdout:flag==='--version'?versionText:flag==='--help'?helpText:deviceText,stderr:''})});
+  const cases=[
+   ['Available devices:\n CUDA: fixture secret','version: 1234 (abcdef1)'],
+   ['Available devices:\n CUDA0:','version: 1234 (abcdef1)'],
+   ['Available devices:\n CUDA01: ambiguous','version: 1234 (abcdef1)'],
+   ['Available devices:\n CUDA0: one\n cuda0: second','version: 1234 (abcdef1)'],
+   ['Available devices:\n MTL0: one\n Metal0: alias','version: 1234 (abcdef1)'],
+   ['Available devices:\n CUDA0: one\n Available devices:\n CUDA1: second','version: 1234 (abcdef1)'],
+   ['Available devices:\n (none)\n CUDA0: contradictory','version: 1234 (abcdef1)'],
+   ['Available devices:\n CUDA0: one\n\n CUDA1: after list break','version: 1234 (abcdef1)'],
+   ['Available devices:\n CUDA0: one','version: 1234 (abcdef1)\nversion: 1235 (abcdef2)'],
+   ['Available devices:\n CUDA0: one','version: 1234 (private user fixture)'],
+   ['Available devices:\n CUDA0: one','version: 1234 '+ 'x'.repeat(200)],
+  ];
+  for(const [dev,ver] of cases){const r=await probe(dev,ver);assert.equal(r.availability,'probe-failed');assert.equal(r.admission.state,'blocked');assert.equal(r.identity.probeDigest,null);assert.deepEqual(r.capabilities.backends,{state:'unknown',values:[],evidence:[]});assert(!JSON.stringify(r).includes('fixture secret'));}
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+
+test('pinned v2 structure recognizes actual indexed aliases, binds roster not transient descriptions, and keeps CPU evidence separate',async()=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'badgr-pinned-roster-'));
+ try{
+  const binary=path.join(root,'selected'),bytes=Buffer.from('pinned roster fixture'),expectedSha256=hash(bytes);await fs.writeFile(binary,bytes,{mode:0o700});
+  const probe=(deviceText,versionText='version: 8680 (15f786e65)',helpText=help)=>probeEngineAdapter('llama.cpp',{binary,expectedSha256,execImpl:async(_file,[flag])=>({stdout:flag==='--version'?versionText:flag==='--help'?helpText:deviceText,stderr:''})});
+  const a=await probe('startup log\nAvailable devices:\n  CUDA0: private-description 999 MiB free\n  MTL0: fixture\n  Vulkan2: fixture\n  HIP1: fixture\n  BLAS: Accelerate\n'),
+        b=await probe('Available devices:\n  BLAS: different description\n  ROCm1: other\n  Metal0: other\n  Vulkan2: other\n  CUDA0: private-description 123 MiB free\n'),
+        c=await probe('Available devices:\n  BLAS: Accelerate\n  ROCm1: other\n  Metal0: other\n  Vulkan2: other\n  CUDA1: other\n');
+  assert.equal(a.availability,'probe-verified');assert.equal(a.admission.state,'unverified');assert.equal(a.provenance,'pinned-executable-capability-advertisement-v2');
+  assert.deepEqual(a.capabilities.backends.values,['cpu','cuda','metal','rocm','vulkan']);assert.equal(a.identity.probeDigest,b.identity.probeDigest);assert.notEqual(a.identity.probeDigest,c.identity.probeDigest);
+  assert(!JSON.stringify(a).includes('private-description'));assert(!JSON.stringify(a).includes('999 MiB'));assert(!JSON.stringify(a).includes('CUDA0'));assert(!JSON.stringify(a).includes('Accelerate'));
+  for(const dev of ['Available devices:\n  (none)\n','Available devices:\n','Available devices:\n  BLAS: Accelerate\n']){const r=await probe(dev);assert.equal(r.availability,'probe-verified');assert.deepEqual(r.capabilities.backends.values,['cpu']);}
+  const unrelated=help.replace('--device LIST device options (none for CPU only)','--device LIST devices\n--split-mode none');
+  const cpuUnproven=await probe('Available devices:\n  (none)', 'version: 8680 (15f786e65)',unrelated);assert.equal(cpuUnproven.capabilities.backends.state,'unknown');
+  const unknown=await probe('Available devices:\n  SYCL0: fixture accelerator','version: 8680 (15f786e65)',unrelated);assert.equal(unknown.capabilities.backends.state,'unknown');assert.equal(unknown.admission.state,'unverified');assert(!JSON.stringify(unknown).includes('SYCL0'));
+  const wrapped=await probe('Available devices:\n  MTL0: Apple M2 (16 GiB)','1.1.0-dev (build 1, commit c7a2009)',help.replace('--device LIST device options (none for CPU only)','--device LIST comma separated devices\n    (none = no offloading)'));
+  assert.equal(wrapped.identity.version,'1.1.0-dev (build 1, commit c7a2009)');assert.deepEqual(wrapped.capabilities.backends.values,['cpu','metal']);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
