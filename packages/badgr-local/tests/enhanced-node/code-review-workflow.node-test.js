@@ -46,6 +46,10 @@ test('real scripted local CLI pipeline, equal requested budgets and linked recei
   const rows=store.list({kind:'plan',limit:1000}).map(x=>x.payload).sort((a,b)=>a.sequence-b.sequence);assert.equal(rows.length,100);
   let previous=null;for(const {digest,...body} of rows){assert.equal(body.previous,previous);assert.equal(digest,stableHash(body));previous=digest;}
   assert(!JSON.stringify(rows).includes('raw-invalid-DO-NOT-ARCHIVE'));assert(!JSON.stringify(rows).includes(f.config.generator.baseUrl));
+  const terminal=rows.at(-1),arms=rows.filter(x=>x.kind.endsWith('arm-v1'));assert.equal(terminal.armTimingObservations.length,14);assert.deepEqual(terminal.armTimingObservations,r.armTimingObservations);assert.deepEqual(terminal.armTimingObservations.map(x=>x.armDigest),terminal.armDigests);assert.equal(new Set(terminal.armTimingObservations.map(x=>x.caseId+':'+x.arm)).size,14);
+  for(const [i,o] of terminal.armTimingObservations.entries()){const link=arms[i];assert.equal(o.armDigest,link.digest);assert.equal(o.caseId,link.caseId);assert.equal(o.arm,link.arm);assert.equal(o.complete,link.complete);assert.equal(o.requestAndGradingSeconds,link.cost.elapsedSeconds);assert.equal(o.orchestrationSeconds,Math.max(0,o.wallSeconds-o.requestAndGradingSeconds));assert.ok(o.wallSeconds>=o.requestAndGradingSeconds);assert.equal(Object.hasOwn(link,'wallSeconds'),false);}
+  for(const [arm,a] of Object.entries(r.armStats)){const obs=terminal.armTimingObservations.filter(x=>x.arm===arm);assert.equal(obs.reduce((n,x)=>n+x.wallSeconds,0),a.efficiency.timing.wallSeconds);assert.ok(Math.abs(obs.reduce((n,x)=>n+x.requestAndGradingSeconds,0)-a.efficiency.timing.requestAndGradingSeconds)<1e-9);assert.ok(Math.abs(obs.reduce((n,x)=>n+x.orchestrationSeconds,0)-a.efficiency.timing.orchestrationSeconds)<1e-9);}
+  assert.match(terminal.timingBoundary,/excludes terminal run receipt append/);
  }finally{store?.close();await f.close();await rm(home,{recursive:true,force:true});}
 });
 test('invalid alias/remote/credentials and same alias rejected without HTTP',()=>{
@@ -61,7 +65,7 @@ test('alias mismatch, redirects and over-limit responses cause typed unmeasured 
  });
  const rows=[];
  try{const r=await runCodeReviewWorkflow({config:f.config,append:async row=>rows.push(row)});
-  assert.equal(r.complete,false);assert.equal(r.comparison,null);assert.equal(r.cost.nativeUsage.generatedTokens.total,null);for(const a of Object.values(r.armStats)){assert.equal(a.efficiency.successfulCasesPerHour,null);assert.equal(a.efficiency.perSuccessfulCase.generatedTokens,null);assert.equal(a.efficiency.completePairedEvidence,false);}assert.equal(rows.filter(x=>x.kind.endsWith('stage-v1')&&x.status==='infrastructure-failure').length,3);
+  assert.equal(r.complete,false);assert.equal(r.comparison,null);assert.equal(r.cost.nativeUsage.generatedTokens.total,null);assert.equal(r.armTimingObservations.length,14);assert.equal(r.armTimingObservations.filter(x=>!x.complete).length,3);assert.ok(r.armTimingObservations.filter(x=>!x.complete).every(x=>x.wallSeconds>=x.requestAndGradingSeconds));for(const a of Object.values(r.armStats)){assert.equal(a.efficiency.successfulCasesPerHour,null);assert.equal(a.efficiency.perSuccessfulCase.generatedTokens,null);assert.equal(a.efficiency.completePairedEvidence,false);}assert.equal(rows.filter(x=>x.kind.endsWith('stage-v1')&&x.status==='infrastructure-failure').length,3);
  }finally{await f.close();}
 });
 test('ledger failure prevents request and abort after intent records no HTTP attempt',async()=>{
@@ -73,6 +77,7 @@ test('ledger failure prevents request and abort after intent records no HTTP att
   const out=await runCodeReviewWorkflow({config:f.config,signal:controller.signal,append:async r=>{rows.push(r);if(r.kind.endsWith('stage-intent-v1'))controller.abort();}});
   assert.equal(f.requests.length,0);assert.equal(out.complete,false);assert.equal(out.cost.attempted,0);assert.equal(out.cost.nativeUsage.generatedTokens.observedSubtotal,null);assert.equal(out.armStats['independent-alias-review'].efficiency.timing.wallSeconds,null);assert.equal(out.armStats['independent-alias-review'].efficiency.timing.requestAndGradingSeconds,null);assert.equal(out.armStats['self-review'].efficiency.successfulCasesPerHour,null);
   assert.equal(rows.find(r=>r.kind.endsWith('stage-v1')).attempted,false);
+  const arm=rows.find(r=>r.kind.endsWith('arm-v1'));assert.equal(out.armTimingObservations.length,1);const [obs]=out.armTimingObservations;assert.equal(obs.armDigest,arm.digest);assert.equal(obs.complete,false);assert.equal(obs.caseId,arm.caseId);assert.equal(obs.requestAndGradingSeconds,0);assert.equal(obs.orchestrationSeconds,obs.wallSeconds);assert.deepEqual(rows.at(-1).armTimingObservations,out.armTimingObservations);
   await assert.rejects(runCodeReviewWorkflow({config:f.config,append:async r=>{if(r.kind.endsWith('stage-v1'))throw Error('disk');}}),/disk/);
   assert.equal(f.requests.length,1);
  }finally{await f.close();}

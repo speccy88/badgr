@@ -33,3 +33,12 @@ require every case in both arms measured and complete; zero successes gives
 zero success/hour but undefined cost per success. Interrupted/partial runs keep
 observed costs and coverage without these rates. Each arm is still unranked;
 there is no cross-tokenizer, hardware or public leaderboard admission.
+
+The final run receipt also persists ordered `armTimingObservations`: one row per
+actually appended case/arm receipt, linked by `armDigest`, with case/arm identity,
+actual complete status, wall seconds, request-and-grading seconds and measured
+orchestration seconds. These reconstruct the per-arm timing totals without
+changing preceding stage/arm receipts or claiming timing for unentered arms.
+The measured wall interval ends after that arm's durable receipt; the terminal
+run receipt's own append cannot be included. Partial rows are descriptive and
+cannot qualify a complete paired comparison or ranking.

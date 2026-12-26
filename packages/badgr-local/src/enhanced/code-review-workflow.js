@@ -139,7 +139,11 @@ export async function runCodeReviewWorkflow({config,signal,append}={}){
  const completeRun=arms.length===14&&arms.every(x=>x.complete);
  const armStats=Object.fromEntries(ARMS.map(arm=>{const xs=arms.filter(x=>x.arm===arm),successes=xs.filter(x=>x.strictSuccess===true).length,cost=stats(all.filter(x=>x.arm===arm));return [arm,{completed:xs.filter(x=>x.complete).length,expected:7,strictSuccesses:successes,strictRate:completeRun?successes/7:null,initialMeasured:xs.filter(x=>x.initialStrictSuccess!==null).length,initialSuccesses:xs.filter(x=>x.initialStrictSuccess===true).length,cost,initialCost:stats(all.filter(x=>x.arm===arm&&x.stage==='initial')),efficiency:armEfficiency(cost,xs.length?xs.reduce((n,x)=>n+x.wallSeconds,0):null,successes,completeRun)}];}));
  const comparison=completeRun?{independentMinusSelf:armStats[ARMS[1]].strictRate-armStats[ARMS[0]].strictRate,independentOnly:CASES.filter(c=>arms.find(x=>x.caseId===c.id&&x.arm===ARMS[1]).strictSuccess&&!arms.find(x=>x.caseId===c.id&&x.arm===ARMS[0]).strictSuccess).length,selfOnly:CASES.filter(c=>arms.find(x=>x.caseId===c.id&&x.arm===ARMS[0]).strictSuccess&&!arms.find(x=>x.caseId===c.id&&x.arm===ARMS[1]).strictSuccess).length}:null;
+ // Retain the measured timing of each actually appended arm receipt. No
+ // synthetic rows for cases that were never entered, and no changes to the
+ // stage/arm ledger: the final run receipt binds these observations by digest.
+ const armTimingObservations=arms.map(a=>{const {wallSeconds,requestAndGradingSeconds,orchestrationSeconds}=timing(a.wallSeconds,a.cost.elapsedSeconds);return {caseId:a.caseId,arm:a.arm,armDigest:a.armDigest,complete:a.complete,wallSeconds,requestAndGradingSeconds,orchestrationSeconds};});
  const cost=stats(all),elapsedSeconds=(performance.now()-runStart)/1000;
- const result={preview,complete:completeRun,comparison,armStats,cost,elapsedSeconds,workflowTiming:timing(elapsedSeconds,cost.elapsedSeconds),timingBoundary:'monotonic after fixture check through last durable arm receipt; excludes terminal run receipt append',armDigests:arms.map(x=>x.armDigest),rankEligible:false};
+ const result={preview,complete:completeRun,comparison,armStats,cost,elapsedSeconds,workflowTiming:timing(elapsedSeconds,cost.elapsedSeconds),timingBoundary:'monotonic after fixture check through last durable arm receipt; excludes terminal run receipt append',armDigests:arms.map(x=>x.armDigest),armTimingObservations,rankEligible:false};
  await record('run',result);return result;
 }
