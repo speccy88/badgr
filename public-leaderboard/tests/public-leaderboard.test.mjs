@@ -36,7 +36,7 @@ test('build copies only approved static assets and summaries; no examples, hidde
  try{
   await fs.mkdir(input);const row=generated(),name=row.contributionId+'.json';await fs.writeFile(path.join(input,name),JSON.stringify(row,null,2)+'\n');
   assert.deepEqual(await buildSite({contributionDirectory:input,outDirectory:out}),{contributions:1,results:2});
-  assert.deepEqual((await fs.readdir(out)).sort(),['.nojekyll','app.js','artifact-dates.json','index.html','results.json','style.css']);
+  assert.deepEqual((await fs.readdir(out)).sort(),['.nojekyll','app.js','artifact-dates.json','index.html','provenance-public.json','results.json','style.css']);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(out,'results.json'),'utf8')),{schemaVersion:1,contributions:[row],dates:{schemaVersion:1,releases:[],tests:[]},generalObservations:[],architecture:{schemaVersion:1,models:[]},pythonObservations:[],engineObservations:[]});
   const app=await fs.readFile(path.join(out,'app.js'),'utf8'),html=await fs.readFile(path.join(out,'index.html'),'utf8');
   assert.equal(app.includes('innerHTML'),false);assert.match(html,/Content-Security-Policy/);assert.match(html,/Exact protocol/);

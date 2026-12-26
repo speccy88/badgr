@@ -36,3 +36,13 @@ table{min-width:2350px}th{white-space:normal;min-width:105px}th:nth-child(-n+4){
 #engine-observation-controls[hidden],#engine-observation-table[hidden]{display:none}
 
 #engine-measured-matrix[hidden],#engine-matrix-table[hidden]{display:none}#engine-matrix-table table{min-width:680px}#engine-matrix-table td{min-width:130px}#engine-matrix-table td:first-child{min-width:230px}
+
+/* Evidence details remain readable without widening the main explorer. */
+#evidence-table{min-width:720px;table-layout:fixed}
+#evidence-table[hidden]{display:none}
+#evidence-table th{min-width:0}
+#evidence-table th:first-child{width:27%}
+#evidence-table th:nth-child(2){width:24%}
+#evidence-table th:nth-child(3){width:22%}
+#evidence-table th:nth-child(4){width:27%}
+#evidence-table .run-details{max-width:none}

@@ -8,6 +8,7 @@ import {loadArchitectureMetadata,loadArchivedArchitectureMetadata} from './archi
 import {validateGeneralObservation} from './general-intelligence-schema.mjs';
 import {loadPythonObservations} from './python-coding-registry.mjs';
 import {loadEngineObservations} from './engine-observation-registry.mjs';
+import {publicProvenance} from './provenance-public.mjs';
 const HERE=path.dirname(fileURLToPath(import.meta.url));
 export async function loadContributions(directory=path.join(HERE,'contributions')){
  const rows=[],entries=await fs.readdir(directory,{withFileTypes:true});
@@ -56,12 +57,13 @@ export async function buildSite({contributionDirectory=path.join(HERE,'contribut
  const engineObservations=await loadEngineObservations(engineDirectory);
  const reviewedArchitecture=await loadArchitectureMetadata(architectureMetadataFile,contributions,generalObservations);
  const architecture=await loadArchivedArchitectureMetadata(reviewedArchitecture,[{directory:contributionDirectory,observations:contributions,idField:'contributionId'},{directory:generalDirectory,observations:generalObservations,idField:'cohortDigest'}]);
- const names=['index.html','style.css','app.js','results.json','artifact-dates.json','.nojekyll'];
+ const names=['index.html','style.css','app.js','results.json','artifact-dates.json','provenance-public.json','.nojekyll'];
  await fs.mkdir(outDirectory,{recursive:true});
  for(const e of await fs.readdir(outDirectory,{withFileTypes:true}))if(!names.includes(e.name)||!e.isFile()||e.isSymbolicLink())throw Error('Output directory contains unexpected files; use a fresh build directory');
  for(const name of names.slice(0,3))await fs.copyFile(path.join(HERE,'site',name),path.join(outDirectory,name));
  await fs.writeFile(path.join(outDirectory,'results.json'),JSON.stringify({schemaVersion:SCHEMA_VERSION,contributions,dates,generalObservations,architecture,pythonObservations,engineObservations})+'\n');
  await fs.writeFile(path.join(outDirectory,'artifact-dates.json'),JSON.stringify(artifactDates)+'\n');
+ await fs.writeFile(path.join(outDirectory,'provenance-public.json'),JSON.stringify(publicProvenance({contributions,dates,generalObservations,pythonObservations,engineObservations}))+'\n');
  await fs.writeFile(path.join(outDirectory,'.nojekyll'),'');
  return {contributions:contributions.length,results:contributions.reduce((sum,c)=>sum+c.results.length,0)};
 }

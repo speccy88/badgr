@@ -43,3 +43,26 @@ A claimed fraction with an actual denominator must have matching numerator, samp
 Baseline on source commit `ae691f98305b8021a44afca671443902cc8ae42b`: 147 public contributions / 181 legacy observations; no General, Python or engine registry records. 159 observations declared complete coverage, 124 existing protocol-comparable flags. All 181 have at least one omitted normalized runtime setting (threads is null for every contribution), so none gains a new controlled proof from this optional report. The legacy results.json remains byte-identical. Counts can increase in future releases; this baseline is not a preloaded value.
 
 This report is an incremental data contract for later UI integrations; it is not enabled by the scheduler, not a new benchmark runner, not a new public ranking path. Source metadata and observations from external evidence are deliberately separated until independently reviewed.
+
+### Public evidence explorer
+
+The Pages build now derives `provenance-public.json` directly from the same
+validated public archive inputs as `results.json`, including separate public
+General, Python and engine registries when present. It never reads the private
+external-claim sidecar. The additive dataset contains exact observation join
+keys, source and archive-date status, measured/requested coverage, metric
+availability and sample-count/statistic evidence, and comparison limitations;
+it excludes metric values, raw cases, prompts, traces, hardware details,
+settings and private records. An existing archive's contribution and artifact
+date bytes are unchanged.
+
+The Evidence & comparability section joins the projected metadata to the exact
+existing public observation identity, displays a model/workload label without
+showing digest strings, and filters records by source, coverage and text.
+Missing/stale metadata disables only this section, preserving the existing
+benchmark explorer. Complete coverage is not success or proof of controlled
+comparability. Historical median sample counts stay unavailable rather than
+being inferred from requested cases. An original comparable-protocol flag does
+not establish complete effective-runtime or hardware proof. No source URL is
+invented from the model card's release reference; private/external claims are not
+published or ranked. This section provides no new score or pooled estimate.

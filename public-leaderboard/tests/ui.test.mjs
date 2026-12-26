@@ -1,5 +1,6 @@
 // Minimal DOM contract simulation for portable CI. Visual layout checked separately in a real browser.
 import {test} from 'node:test';
+import {publicProvenance} from '../provenance-public.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
@@ -21,13 +22,13 @@ class E {
  get selectedOptions(){return this.children.filter(x=>x.value===this.value)}
  dispatch(name){this.events[name]?.()}
 }
-async function ui(row,dates={schemaVersion:1,releases:[],tests:[]},view='grouped',generalObservations=[],architecture={schemaVersion:1,models:[]},pythonObservations=[],engineObservations=[],artifactDates={schemaVersion:1,artifacts:[]}){
- const ids=['count-hardware','count-models','count-results','count-submissions','date-coverage','python-domain-note','coverage-hidden','show-coverage-only','hardware-cards','all-hardware','hardware','model','backend','version','quantization','architecture','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty','rating-agentic-rows','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-agentic-note','rating-general-rows','rating-general-profile','rating-general-sort','rating-general-direction','rating-general-note','rating-python-rows','rating-python-profile','rating-python-sort','rating-python-direction','rating-python-note','rating-python-controls','rating-python-table','engine-legacy-note','engine-observation-note','engine-observation-controls','engine-observation-table','engine-observation-rows','engine-observation-scope','engine-observation-profile','engine-observation-metric','engine-observation-direction','engine-measured-matrix','engine-matrix-summary','engine-matrix-metric','engine-matrix-model','engine-matrix-backend','engine-matrix-workload','engine-matrix-lineage','engine-matrix-note','engine-matrix-table','engine-matrix-head','engine-matrix-rows'];
- const options=['hardware','model','backend','version','quantization','architecture','context','suite','workload','protocol','sort','direction','secondary','view','columns','domain','domain-protocol','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-general-profile','rating-general-sort','rating-general-direction','rating-python-profile','rating-python-sort','rating-python-direction','engine-observation-scope','engine-observation-profile','engine-observation-metric','engine-observation-direction','engine-matrix-metric','engine-matrix-model','engine-matrix-backend','engine-matrix-workload','engine-matrix-lineage'];
+async function ui(row,dates={schemaVersion:1,releases:[],tests:[]},view='grouped',generalObservations=[],architecture={schemaVersion:1,models:[]},pythonObservations=[],engineObservations=[],artifactDates={schemaVersion:1,artifacts:[]},evidenceOverride=undefined){
+ const ids=['evidence-note','evidence-table','evidence-rows','evidence-source','evidence-coverage','evidence-search','count-hardware','count-models','count-results','count-submissions','date-coverage','python-domain-note','coverage-hidden','show-coverage-only','hardware-cards','all-hardware','hardware','model','backend','version','quantization','architecture','context','suite','workload','protocol','max-peak','max-limit','min-speed','min-quality','sort','direction','secondary','view','columns','domain','domain-protocol','benchmark-table','heads','domain-matrix-panel','matrix-tier','matrix-count','matrix-heads','matrix-results','reset','match-note','shown','results','empty','rating-agentic-rows','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-agentic-note','rating-general-rows','rating-general-profile','rating-general-sort','rating-general-direction','rating-general-note','rating-python-rows','rating-python-profile','rating-python-sort','rating-python-direction','rating-python-note','rating-python-controls','rating-python-table','engine-legacy-note','engine-observation-note','engine-observation-controls','engine-observation-table','engine-observation-rows','engine-observation-scope','engine-observation-profile','engine-observation-metric','engine-observation-direction','engine-measured-matrix','engine-matrix-summary','engine-matrix-metric','engine-matrix-model','engine-matrix-backend','engine-matrix-workload','engine-matrix-lineage','engine-matrix-note','engine-matrix-table','engine-matrix-head','engine-matrix-rows'];
+ const options=['evidence-source','evidence-coverage','hardware','model','backend','version','quantization','architecture','context','suite','workload','protocol','sort','direction','secondary','view','columns','domain','domain-protocol','rating-agentic-profile','rating-agentic-sort','rating-agentic-direction','rating-general-profile','rating-general-sort','rating-general-direction','rating-python-profile','rating-python-sort','rating-python-direction','engine-observation-scope','engine-observation-profile','engine-observation-metric','engine-observation-direction','engine-matrix-metric','engine-matrix-model','engine-matrix-backend','engine-matrix-workload','engine-matrix-lineage'];
  const map=Object.fromEntries(ids.map(id=>[id,new E(options.includes(id)?'select':'div')]));
  map.sort.append(...['hardware','model','peak','limit','speed','quality','useful'].map(x=>new E('option',x,x)));map.sort.value='hardware';
  const source=await fs.readFile(new URL('../site/app.js',import.meta.url),'utf8');
- const ctx={document:{getElementById:id=>map[id],createElement:tag=>new E(tag)},Option:function(label,value){return new E('option',label,value)},fetch:async url=>({ok:true,json:async()=>url==='./artifact-dates.json'?artifactDates:({schemaVersion:1,contributions:Array.isArray(row)?row:[row],dates,generalObservations,architecture,pythonObservations,engineObservations})})};
+ const ctx={document:{getElementById:id=>map[id],createElement:tag=>new E(tag)},Option:function(label,value){return new E('option',label,value)},fetch:async url=>({ok:true,json:async()=>url==='./provenance-public.json'?(evidenceOverride??null):url==='./artifact-dates.json'?artifactDates:({schemaVersion:1,contributions:Array.isArray(row)?row:[row],dates,generalObservations,architecture,pythonObservations,engineObservations})})};
  vm.runInNewContext(source,ctx,{filename:'app.js'});
  // Fetch chain is asynchronous; wait through the real Node event loop once.
  await new Promise(r=>setImmediate(r));if(view!=='decision'){map.view.value=view;map.view.dispatch('input')}return map;
@@ -323,4 +324,35 @@ test('exact artifact date and model identity cannot leak to an unrelated sibling
  assert.match(text(cell(m,0,'model')),/Reviewed-identity/);assert.doesNotMatch(text(cell(m,1,'model')),/Reviewed-identity/);
  assert.match(text(cell(m,0,'releaseDate')),/2025-12-31/);assert.match(text(cell(m,1,'releaseDate')),/Publisher date unavailable/);
  change(m,'direction','asc');assert.match(text(cell(m,1,'releaseDate')),/Publisher date unavailable/);
+});
+
+test('public provenance exact join, source and coverage filter, missing samples and stale evidence refusal',async()=>{
+ const row=summarizeGuardedArchive(fixture(),args),dates={schemaVersion:1,releases:[],tests:[]};
+ const evidence=publicProvenance({contributions:[row],dates});
+ const m=await ui(row,dates,'grouped',[],{schemaVersion:1,models:[]},[],[],{schemaVersion:1,artifacts:[]},evidence);
+ assert.equal(m['evidence-rows'].children.length,2);
+ assert.match(text(m['evidence-rows']),/Locally measured/);
+ assert.match(text(m['evidence-rows']),/Sample count unavailable/);
+ assert.match(text(m['evidence-rows']),/Measurement source URL not recorded/);
+ assert.match(text(m['evidence-rows']),/Recorded time unavailable/);
+ assert.ok(!text(m['evidence-rows']).includes(row.contributionId));
+ change(m,'evidence-source','unmeasured');assert.equal(m['evidence-rows'].children.length,0);
+ change(m,'evidence-source','locally-measured');change(m,'evidence-search','impossible');assert.equal(m['evidence-rows'].children.length,0);
+ change(m,'evidence-search','');assert.equal(m['evidence-rows'].children.length,2);
+ const bad=structuredClone(evidence);bad.observations[0].id='invalid';
+ const n=await ui(row,dates,'grouped',[],{schemaVersion:1,models:[]},[],[],{schemaVersion:1,artifacts:[]},bad);
+ assert.equal(n['evidence-table'].hidden,true);assert.match(n['evidence-note'].textContent,/inconsistent/);assert.equal(n.results.children.length,1);
+});
+
+test('actual public archive evidence projection renders all observations and filters exact coverage',async()=>{
+ const {loadContributions}=await import('../build.mjs'),{loadDateMetadata}=await import('../dates.mjs');
+ const contributions=await loadContributions(),dates=await loadDateMetadata(new URL('../dates.json',import.meta.url),contributions);
+ const e=publicProvenance({contributions,dates}),m=await ui(contributions,dates,'decision',[],{schemaVersion:1,models:[]},[],[],{schemaVersion:1,artifacts:[]},e);
+ assert.equal(m['evidence-rows'].children.length,contributions.reduce((n,c)=>n+c.results.length,0));
+ assert.equal(e.observations.filter(o=>o.recordedAt).length,dates.tests.length);
+ change(m,'evidence-coverage','complete');assert.equal(m['evidence-rows'].children.length,e.observations.filter(o=>o.coverage.complete).length);
+ change(m,'evidence-coverage','partial');assert.equal(m['evidence-rows'].children.length,e.observations.filter(o=>!o.coverage.complete&&o.coverage.measured>0).length);
+ change(m,'evidence-coverage','none');assert.equal(m['evidence-rows'].children.length,e.observations.filter(o=>!o.coverage.measured).length);
+ change(m,'evidence-coverage','');change(m,'evidence-source','unmeasured');assert.equal(m['evidence-rows'].children.length,0);
+ assert.ok(!text(m['evidence-rows']).includes(contributions[0].contributionId));
 });
