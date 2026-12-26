@@ -1,6 +1,7 @@
 import {effectiveStartupLaunchConfig,startupCooldown,activeStartupCooldown,sanitizeStartupFailureRecord} from './startup-diagnostics.js';
 import {openNaturalDualRating,advanceNaturalDualRating,closedDualOrdinaryEvidence,hasDualAutomationEvidence} from './dual-rating-automation.js';
-import {freshDualMutationVeto} from './dual-rating-retention.js';
+import {freshDualMutationVeto,freshManagedMutationVeto} from './dual-rating-retention.js';
+import {pythonCrossWorkStatus} from './python-session-safety.js';
 import {nextHistoricalCadence,cadencePointer} from './domain-cadence.js';
 import {planDomainReacquisition,proveDomainArtifactAbsent,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition,domainReacquisitionBlocks,domainReacquisitionFilter,verifyNewDomainArtifact} from './domain-reacquisition.js';
 import {rotationEvidence,resourceRotationFor,rankResourceRotation} from './resource-rotation.js';
@@ -498,6 +499,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   const base={schema:1,settings:p,startedAt:nowISO(now),results:[],catalogId:null,best:s.best,nextDueAt:s.nextDueAt};
   if(!dryRun&&!manual&&(!p.enabled||p.mode!=='automatic'))return {...base,status:'disabled',reason:'Enable automatic mode in preferences, or select one model manually.'};
   if(!dryRun&&!manual&&!force&&s.nextDueAt&&Date.parse(s.nextDueAt)>now())return {...base,status:'not-due'};
+  if(!dryRun){const pythonCleanup=pythonCrossWorkStatus(store);if(pythonCleanup.blocked)return {...base,status:'blocked',reason:'Previous Python session cleanup is not verified; no benchmark or managed mutation started',pythonCleanup,archiveId:null};}
   const unattended=!dryRun&&!manual&&!force&&p.allowDownloads&&!p.localOnly;
   const stateBytes=()=>{try{return fs.statSync(stateFile(home)).size}catch{return 0}};
   const operationalHeadroomBytes=unattended?OPERATIONAL_TRANSFER_HEADROOM_BYTES:0;
@@ -522,7 +524,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   // Existing per-operation legacy proof remains mandatory, including its own
   // intent replay; the dual gate is an additional veto, never authorization.
   const dualVeto=(sha,operation)=>freshDualMutationVeto({store,state:stateAt(home),artifactSha:sha,operation});
-  const assertDual=(sha,operation)=>{const v=dualVeto(sha,operation);if(v.veto)throw Object.assign(Error('Dual rating retention veto: '+v.reason),{retryable:operation.endsWith('acquisition')||operation==='historical-reacquisition-transfer'});};
+  const assertDual=(sha,operation)=>{const v=freshManagedMutationVeto({store,state:stateAt(home),artifactSha:sha,operation});if(v.veto)throw Object.assign(Error((v.reason.startsWith('python-session-')?'Python session cleanup veto: ':'Dual rating retention veto: ')+v.reason),{retryable:operation.endsWith('acquisition')||operation==='historical-reacquisition-transfer'});};
   const deleteWithDual=async(entry,managed,operation,strictProof=null,verifySupplemental=null)=>{
    const gate=()=>{assertDual(entry.sha256,operation);if(verifySupplemental&&!verifySupplemental())throw Error('Closed dual ordinary proof changed before unlink');};gate();
    return (deps.deleteOwned??deleteOwned)(entry,managed,deadline,{strictProof,assertDual:gate});

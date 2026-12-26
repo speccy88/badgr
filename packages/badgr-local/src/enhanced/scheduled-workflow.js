@@ -1,3 +1,4 @@
+import {assertPythonCrossWorkSafe} from './python-session-safety.js';
 import {startupFailureRecord,effectiveStartupLaunchConfig} from './startup-diagnostics.js';
 import {executionReservationId} from './engine-execution-ledger.js';
 import {validateEngineExecutionTicket,openEngineExecutionTicket,checkpointEngineExecution,settleEngineExecution} from './engine-research-admission.js';
@@ -383,7 +384,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
  const pythonCheckpoint=async signal=>{if(!pythonAdmission)throw Error('Python exact admission missing');await assertPythonScheduledLease(pythonAdmission,signal);await verifyHashProofs(pythonAdmission.nativeFiles.proofs,signal);};
  const guard=async({id,signal})=>{
   try{
-   const c=byKey.get(id);if(!c)return {allowed:false};if(engineExecution)await checkpointEngineExecution(engineAdmission,{signal});if(python)await pythonCheckpoint(signal);
+   const c=byKey.get(id);if(!c)return {allowed:false};if(!python)assertPythonCrossWorkSafe(store);if(engineExecution)await checkpointEngineExecution(engineAdmission,{signal});if(python)await pythonCheckpoint(signal);
    if(dual){if(!dualWitness||now()>=dualAdmission.expiresAt)throw Error('Dual reserved admission missing or expired');dualWitness.guardEntered();await assertDualLease(dualAdmission,signal);}
    const pinned=await pinnedScheduledExecutable(c,{signal});
    if(pinned&&process.platform!=='linux')throw Error('Pinned running native identity proof unavailable on this platform');
@@ -478,6 +479,7 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    if(!await watchdog.arm()){if(dual)dualWitness.prelaunchRefused('memory-guard-arm-denied');failure=watchdog.reason()??'Memory guard could not be armed';if(/host swap-out|host available memory|gpu memory|page-out|memory.pressure/i.test(failure))resourceDeferral={category:'prelaunch-resource-stabilization',reason:'counter-or-reserve-changed-before-launch',runtimeStarted:false};return {completed:false}}
    if(dual){await dualNativeRecheck(dualNative.proofs,watchdog.signal);await assertDualLease(dualAdmission,watchdog.signal);watchdog.signal.throwIfAborted();}
    if(python){stage='python-artifact-proof';await pythonCheckpoint(watchdog.signal);pythonArtifact=await preparePythonNativeArtifact({store,candidate:c,managedRoot:pythonAdmission.managed,owned:pythonAdmission.owned,watchdog,signal:watchdog.signal});await pythonCheckpoint(watchdog.signal);}
+   if(!python){assertPythonCrossWorkSafe(store);watchdog.signal.throwIfAborted();}
    if(python)pythonAdmission.witness.launchEntered();
    if(p.pinned)await pinnedScheduledExecutable(c,{signal:watchdog.signal,previous:p.pinned});
    if(engineExecution)await checkpointEngineExecution(engineAdmission,{signal:watchdog.signal,hardware:p.hardware});
@@ -791,10 +793,10 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
   }
   return {completed:false};
  };
- const result=await runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:false,enabled:true,executor,guard,signal,now,...(dual?{onLocked:initDual,onPreExecutorCancelled:actualSignal=>{dualWitness?.cancelledBeforeExecutor(actualSignal);},afterLocked:async outcome=>{
+ const result=await runScheduled({plan,profile,home:path.join(home,'schedule'),limits:config.limits,dryRun:false,enabled:true,executor,guard,signal,now,...(dual?{onLocked:async args=>{assertPythonCrossWorkSafe(store);return initDual(args);},onPreExecutorCancelled:actualSignal=>{dualWitness?.cancelledBeforeExecutor(actualSignal);},afterLocked:async outcome=>{
   if(!dualWitness||outcome.results.some(r=>r.status==='completed'))return;
   try{await assertDualLease(dualAdmission);await dualCurrentSource();const lives=store.listScheduledAutomation(dual.dispatchId);if(lives.length>1)throw Error('Ambiguous dual lifecycle');const receipt=dualWitness.finish({schedulerResult:outcome,lifecycle:lives[0]??null});if(stableHash(redact(receipt))!==stableHash(receipt))throw Error('Dual failure receipt changed by privacy normalization');dualFailureReceiptId=persist(store,'plan',receipt);}catch{/* Unknown or raw observation: retain outstanding exact reservation. */}
- }}:engineExecution?{onLocked:initEngine,afterLocked:async outcome=>{if(engineAdmission)try{await settleEngineExecution(engineAdmission,outcome);}catch{/* Remain unresolved; never replay this exact reserved lane. */}}}:python?{onLocked:initPython,afterLocked:async outcome=>{if(pythonAdmission)try{await settlePythonScheduledTicket(pythonAdmission,outcome);}catch{/* Exact Python settlement unavailable: remain unresolved. */}}}:{})});
+ }}:engineExecution?{onLocked:async args=>{assertPythonCrossWorkSafe(store);return initEngine(args);},afterLocked:async outcome=>{if(engineAdmission)try{await settleEngineExecution(engineAdmission,outcome);}catch{/* Remain unresolved; never replay this exact reserved lane. */}}}:python?{onLocked:initPython,afterLocked:async outcome=>{if(pythonAdmission)try{await settlePythonScheduledTicket(pythonAdmission,outcome);}catch{/* Exact Python settlement unavailable: remain unresolved. */}}}:{onLocked:()=>assertPythonCrossWorkSafe(store)})});
  return {...result,guardStops,noDownloads:true,...(dual?{dualFailureReceiptId}:{})};
 }
 

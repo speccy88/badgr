@@ -10,6 +10,7 @@ import {DUAL_FAILURE,DUAL_EMPTY_CUTOFF} from './dual-rating-failure.js';
 import {inspectCompletionOrphan,heldCoverageArtifact} from './coverage-completion-hold.js';
 import {domainReacquisitionBlocks} from './domain-reacquisition.js';
 import {quarantineIdleState} from './domain-quarantine-evidence.js';
+import {pythonCrossWorkStatus} from './python-session-safety.js';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v),obj=v=>v&&typeof v==='object'&&!Array.isArray(v);
 const operations=new Set(['ordinary-retention','terminal-research-retention','cache-eviction','historical-reacquisition-transfer','historical-reacquisition-retention','owner-weight-release','failed-cohort-retirement','domain-quarantine-retirement','ordinary-acquisition']);
 const deny=reason=>({veto:true,reason,mutationAuthorized:false}),clear=()=>({veto:false,reason:'no-additional-hold-veto',mutationAuthorized:false});
@@ -33,13 +34,28 @@ export function freshDualMutationVeto({store,state,artifactSha,operation}={}){
   return clear();
  }catch{return deny('unverified-dual-retention-evidence');}
 }
+/** Additional exact Python replay at actual managed mutation boundaries.
+ * Do not use this heavyweight fresh proof for bulk catalog filtering. The
+ * ordinary automation lock checks Python before work and replays again at
+ * its actual transfers/unlinks; direct operator paths use this same wrapper.
+ * A clear replay is never deletion or acquisition authorization. */
+export function freshManagedMutationVeto(args={}){
+ const d=freshDualMutationVeto(args);if(d.veto)return d;
+ const python=pythonCrossWorkStatus(args.store);
+ return python.blocked?deny(python.reason):clear();
+}
+export function assertManagedMutationSafe(args={}){
+ const v=freshManagedMutationVeto(args);
+ if(v.veto)throw Error((v.reason.startsWith('python-session-')?'Python session cleanup veto: ':'Dual rating retention veto: ')+v.reason);
+ return v;
+}
 /** Union pre-intent gate only. It deliberately does not try to exempt the
  * operation's own newly-written retirement intent from existing journal
  * safeguards. At actual unlink use freshDualMutationVeto AND the existing
  * operation-specific fresh replay, which knows its exact own intent.
  * No caller-declared existingProtected/terminalProof flags. */
 export function freshUnionRetentionVeto(args={}){
- const d=freshDualMutationVeto(args);if(d.veto)return d;
+ const d=freshManagedMutationVeto(args);if(d.veto)return d;
  const {store,state,artifactSha,operation}=args;
  try{
   if(!obj(state.attempts)||!obj(state.owned))return deny('invalid-existing-ownership-ledger');
@@ -78,7 +94,7 @@ export async function withManagedDownloadVeto({home,store,destinationRoot,artifa
    let state;const file=path.join(home,'automation-state.json');
    try{const st=fs.lstatSync(file);if(!st.isFile()||st.isSymbolicLink()||st.size>64*2**20)throw Error('Invalid private automation state');state=JSON.parse(fs.readFileSync(file,'utf8'));}
    catch(e){if(e.code!=='ENOENT')throw e;state={schema:1};}
-   const v=freshDualMutationVeto({store,state,artifactSha,operation:'ordinary-acquisition'});if(v.veto)throw Object.assign(Error('Dual rating retention veto: '+v.reason),{retryable:true});
+   try{assertManagedMutationSafe({store,state,artifactSha,operation:'ordinary-acquisition'});}catch(e){throw Object.assign(e,{retryable:true});}
   };
   gate();return await run(gate);
  }finally{releaseSchedule?.();release();}

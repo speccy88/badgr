@@ -1,4 +1,4 @@
-import {freshDualMutationVeto} from './dual-rating-retention.js';
+import {assertManagedMutationSafe} from './dual-rating-retention.js';
 // SPDX-License-Identifier: Apache-2.0
 // Explicit operator review and separate exact confirmation for one ordinary
 // failed cohort. No automatic application, no benchmark/retrial/deletion loop.
@@ -48,7 +48,7 @@ export async function reviewFailedCohortRetirement({home,store,sha,authorization
   const stateFile=path.join(home,'automation-state.json'),st=await exactStat(o=>fs.lstat(stateFile,o));
   requireProof(safeFile(st)&&(st.mode&0o077)===0&&st.size<=64*2**20,'Private exact automation state required');
   const state=JSON.parse(await fs.readFile(stateFile,'utf8'));requireProof(state.schema===1&&state.owned&&state.attempts,'Invalid automation state');
-  requireProof(!freshDualMutationVeto({store,state,artifactSha:sha,operation:'failed-cohort-retirement'}).veto,'Dual rating retention veto');
+  assertManagedMutationSafe({store,state,artifactSha:sha,operation:'failed-cohort-retirement'});
   const {scopeFor}=await import('./automation.js');
   const source=await verifySource({signal:stop});requireProof(validSourceProof(source),'Verified clean runner source unavailable');
   const settingsFile=path.join(home,'automation-settings.json'),settingsSeal=await sealedFile(settingsFile,{privateMode:true,maxBytes:1024*1024,signal:stop});
@@ -83,7 +83,7 @@ export async function reviewFailedCohortRetirement({home,store,sha,authorization
   requireProof(eq(await verifySource({signal:stop}),source),'Current runner source changed');
   requireProof(await current()&&sameFullMetadata(st,await exactStat(o=>fs.lstat(stateFile,o))),'Retirement file/state changed before intent');
   requireProof(stillSealed(settingsSeal)&&stillSealed(binarySeal)&&eq(prove(state,store,reviewed),evidence),'Archive or native settings changed before retirement intent');
-  requireProof(!freshDualMutationVeto({store,state,artifactSha:sha,operation:'failed-cohort-retirement'}).veto,'Dual rating retention veto');
+  assertManagedMutationSafe({store,state,artifactSha:sha,operation:'failed-cohort-retirement'});
   const intent=envelope('plan',{kind:FAILED_INTENT,artifactId:'sha256:'+sha,confirmDigest,review,publisher,proof:evidence,priorOwned:own});
   deadline();store.add(intent);
   state.failedCohortRetirements??={};state.failedCohortRetirements[sha]={phase:'failed-cohort-retirement-intent',artifactSha:sha,intentId:intent.id};
@@ -107,7 +107,7 @@ export async function reviewFailedCohortRetirement({home,store,sha,authorization
     replay();
     const finalFile=lstatSync(own.file),finalDir=fstatSync(directory.fd),finalState=lstatSync(stateFile);
     requireProof(safeFile(finalFile)&&sameFullMetadata(before,finalFile)&&sameFullMetadata(dirBefore,finalDir)&&safeDir(finalDir)&&sameFullMetadata(published,finalState)&&canonicalPathEqual(realpathSync(own.file),own.file)&&canonicalPathEqual(realpathSync(dir),dir)&&readdirSync(dir).length===1,'Retirement final synchronous identity changed');
-    requireProof(stillSealed(settingsSeal)&&stillSealed(binarySeal),'Native settings or executable changed at unlink boundary');requireProof(!freshDualMutationVeto({store,state,artifactSha:sha,operation:'failed-cohort-retirement'}).veto,'Dual rating retention veto');deadline();await fs.unlink(own.file);await directory.sync();
+    requireProof(stillSealed(settingsSeal)&&stillSealed(binarySeal),'Native settings or executable changed at unlink boundary');assertManagedMutationSafe({store,state,artifactSha:sha,operation:'failed-cohort-retirement'});deadline();await fs.unlink(own.file);await directory.sync();
    }finally{await directory.close();}
    try{await fs.lstat(own.file);throw Error('Retired path still exists');}catch(e){if(e.code!=='ENOENT')throw e;}
    requireProof(canonicalPathEqual(await fs.realpath(dir),dir)&&(await fs.readdir(dir)).length===0,'Retirement directory absence not confirmed');
