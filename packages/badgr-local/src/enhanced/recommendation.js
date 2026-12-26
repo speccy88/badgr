@@ -25,14 +25,39 @@ function hardwareIdentity(hw){
 function evidenceIdentity(t){
  return {id:t.id,version:t.version,seed:t.seed,fixtureHash:t.fixtureHash??null,budget:t.budget??null,mode:t.mode,category:t.category,framework:t.framework??'reference',frameworkVersion:t.frameworkVersion??null};
 }
+const same=(a,b)=>stableHash(a??null)===stableHash(b??null);
+/** A separate descriptive cost projection. Failed/partial invocations are
+ * never inserted into the quality ranking. One exact archived run only. */
+function operationalRun(run,trialRecords,records,workload){
+ const p=run.payload,requested=p.requestedCases??p.summary?.taskEfficiency?.coverage?.requested??null,expected=Number.isSafeInteger(requested)&&requested>=trialRecords.length?requested:null;
+ const base={runId:p.runId,model:p.model??null,workload,rankEligible:false,coverage:{requestedRunCases:expected,recordedRunCases:trialRecords.length,selectedCases:null,unrecordedRunCases:expected===null?null:expected-trialRecords.length},taskEfficiency:null};
+ const unavailable=reason=>({...base,status:'unavailable',reason});
+ if(!Number.isSafeInteger(p.summary?.attempted)||p.summary.attempted!==trialRecords.length||!trialRecords.length)return unavailable('missing-or-ambiguous-trial-records');
+ const seen=new Set(),trials=[];
+ for(const row of trialRecords){const q=row.payload,t=q.trial;
+  // Outer immutable scope must agree. Missing historical scope is not filled
+  // from another run. Disabled cases may lack a fixture hash or budget.
+  if(!t||typeof t.id!=='string'||!t.id||typeof t.version!=='string'||!t.version||!Number.isInteger(t.seed)||!same(q.model,p.model)||!same(q.artifactId,p.artifactId)||!same(q.hardware,p.hardware)||!same(q.scheduled,p.scheduled)||!same(q.scheduleRunId,p.scheduleRunId)||!same(q.automationIdentity,p.automationIdentity)||p.scheduled===true&&(!same(q.benchmarkMode,p.benchmarkMode)||!same(q.level,p.level)))return unavailable('trial-scope-unverified');
+  const id=stableHash({id:t.id,version:t.version,seed:t.seed,mode:t.mode??null});if(seen.has(id))return unavailable('duplicate-exact-case');seen.add(id);trials.push(t);
+ }
+ let lifecycle='attached-or-legacy-unverified';
+ if(p.scheduled===true){const lives=records.filter(r=>r.kind==='plan'&&r.payload?.kind==='scheduled-result'&&r.payload.scheduleRunId===p.scheduleRunId);
+  if(lives.length!==1||typeof run.id!=='string'||lives[0].payload.scheduled!==true||!Array.isArray(lives[0].payload.reportIds)||lives[0].payload.reportIds.filter(id=>id===run.id).length!==1||!same(lives[0].payload.artifactId,p.artifactId)||!same(lives[0].payload.automationIdentity,p.automationIdentity)||!same(lives[0].payload.benchmarkMode,p.benchmarkMode))return unavailable('scheduled-lifecycle-link-unverified');
+  const l=lives[0].payload;lifecycle=l.memorySafety?.cleanup?.confirmed!==true?'owned-cleanup-unverified':l.completed===true&&l.memorySafety?.breach===null?'guarded-completed':'guarded-incomplete-cleanup-confirmed';
+ }
+ const selected=trials.filter(t=>selectedTrial(t,workload));if(!selected.length)return unavailable('no-recorded-matching-workload');
+ return {...base,status:'observed-attempts-only',reason:null,lifecycle,coverage:{...base.coverage,selectedCases:selected.length},taskEfficiency:summarizeTaskEfficiency(selected,{expectedAttempts:workload==='all'?expected:null})};
+}
 /** Never rank unmatched sets, unmeasured cases, incomplete trials, or mixed framework versions.
  * When crossMachine=true, exact trials can be compared across hardware but each row retains its hardware. */
 export function recommendRuns(records,{workload='agent',sort='throughput',crossMachine=false,minCases=1,allowDemo=false}={}){
  if(!WORKLOADS.includes(workload)||!['throughput','accuracy','latency'].includes(sort)||!Number.isInteger(minCases)||minCases<1||minCases>10000)throw Error('Invalid recommendation configuration');
- const groups=new Map(),skipped=[],lifecycles=guardedLifecycleIndex(records);
+ const groups=new Map(),skipped=[],operationalEfficiency=[],lifecycles=guardedLifecycleIndex(records);
  const runs=records.filter(r=>r.kind==='agent'&&r.payload.kind==='run'&&r.payload.runId&&(allowDemo||r.payload.source!=='synthetic-demo'));
+ const runCounts=new Map();for(const r of runs)runCounts.set(r.payload.runId,(runCounts.get(r.payload.runId)??0)+1);const operationalSeen=new Set();
  for(const run of runs){
   const p=run.payload,trialRecords=records.filter(r=>r.kind==='agent'&&r.payload.kind==='trial'&&r.payload.runId===p.runId&&(allowDemo||r.payload.source!=='synthetic-demo'));
+  if(!operationalSeen.has(p.runId)){operationalSeen.add(p.runId);operationalEfficiency.push(runCounts.get(p.runId)===1?operationalRun(run,trialRecords,records,workload):{runId:p.runId,model:p.model??null,workload,rankEligible:false,status:'unavailable',reason:'duplicate-run',taskEfficiency:null});}
   if(!guardedLifecycleOK(p,lifecycles)){skipped.push({runId:p.runId,reason:'guarded run has no verified successful cleanup'});continue;}
   if(trialRecords.length!==p.summary?.attempted){skipped.push({runId:p.runId,reason:'missing trial records or duplicate results'});continue;}
   const trials=trialRecords.map(r=>r.payload.trial).filter(Boolean).filter(t=>selectedTrial(t,workload));
@@ -61,5 +86,5 @@ export function recommendRuns(records,{workload='agent',sort='throughput',crossM
   const front=pareto(ordered,[{field:'strictRate',direction:'max'},{field:'correctTasksPerMinute',direction:'max'},{field:'medianLatencySeconds',direction:'min'}]).map(r=>r.runId);
   ranked.push({comparisonKey,matchedCases:ordered[0]?.cases??0,rankingBasis:metric,comparative:ordered.length>=2,paretoFrontier:front,topTwoPaired:paired,rows:ordered.map(({trials,...row})=>row)});
  }
- return {schema:1,workload,sort,crossMachine,source:allowDemo?'synthetic-demo':'measured-matched-agent-trials',groups:ranked,skipped,warning:allowDemo?'Fictional sample values for illustration only; no actual model or hardware was measured.':'A ranking is conditional on these cases/settings and verified local measurement provenance. No universal intelligence score.'};
+ return {schema:1,workload,sort,crossMachine,source:allowDemo?'synthetic-demo':'measured-matched-agent-trials',groups:ranked,skipped,operationalEfficiency,warning:allowDemo?'Fictional sample values for illustration only; no actual model or hardware was measured.':'A ranking is conditional on these cases/settings and verified local measurement provenance. No universal intelligence score.'};
 }

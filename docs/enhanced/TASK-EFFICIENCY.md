@@ -107,3 +107,30 @@ Only actual measured agent reports appear; runtime-only reports do not become
 task outcomes. The filters preserve separate workload and coverage. Zero
 strict successes with a real positive elapsed denominator yields zero; absent
 measurements are not converted into zero.
+
+## Failed responses and archived operational diagnostics
+
+A malformed assistant envelope can still carry actual native usage. The mission
+runner now preserves only bounded, self-consistent returned prompt/completion
+counters (and optional valid reasoning count) plus observed request elapsed
+time, while recording the protocol failure and retaining no malformed message,
+tool argument, arbitrary usage field or provider response body. A request that
+throws without usage still records its observed elapsed time, with token costs
+unavailable. A returned response after cancellation/timeout may contribute its
+actual bounded cost but cannot be graded as a success. Invalid counters,
+missing component counts or unknown usage on any attempted turn prevent the corresponding
+all-attempt token denominator; optional missing `total_tokens` is permitted when
+both native component counts are valid and reconcile. No guessed tokens.
+
+The private `badgr enhance recommend` report adds `operationalEfficiency`, a
+separate non-ranked diagnostic for each exact archived run/workload. It checks
+unique run and trial identities, recorded counts and outer artifact, model,
+hardware and schedule scope; a scheduled run additionally requires its exact
+linked lifecycle. A failed lifecycle with known child cleanup can show observed
+mission-only costs without becoming an eligible ranking row. Unknown or missing
+scope returns unavailable; selected and missing requested coverage are explicit
+(where originally recorded). Infrastructure/cancelled attempts are distinct from
+measured model failures and their observed cost is included, never assigned a
+model-quality failure or guessed token count. No cross-run pooling, no energy
+estimate and no change to the existing recommendation ranking admission. These
+are source/fixture-tested changes, not new physical benchmarks.

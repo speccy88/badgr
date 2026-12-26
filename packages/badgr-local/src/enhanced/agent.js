@@ -21,7 +21,15 @@ const MAX_STATE = 1024 * 1024;
 const MAX_FILES = 128;
 export class InfrastructureError extends Error {}
 export class BenchmarkBudgetError extends Error {}
-export class ModelProtocolError extends Error {}
+// Returned usage can survive a malformed assistant envelope without retaining
+// its message, unknown fields, provider error body or inferred token counts.
+function returnedUsage(u){
+ const count=x=>Number.isSafeInteger(x)&&x>=0&&x<=2147483647;
+ if(!u||!count(u.prompt_tokens)||!count(u.completion_tokens)||u.total_tokens!==undefined&&(!count(u.total_tokens)||u.total_tokens!==u.prompt_tokens+u.completion_tokens))return {};
+ const r=u.completion_tokens_details?.reasoning_tokens;
+ return {prompt_tokens:u.prompt_tokens,completion_tokens:u.completion_tokens,...(u.total_tokens!==undefined?{total_tokens:u.total_tokens}:{}),...(count(r)&&r<=u.completion_tokens?{completion_tokens_details:{reasoning_tokens:r}}:{})};
+}
+export class ModelProtocolError extends Error {constructor(message,usage){super(message);this.observedUsage=returnedUsage(usage);}}
 function safeRel(path) {
   if (typeof path!=='string'||!path||path.length>1024||path.includes('\\')||path.includes('\0')||path.startsWith('/')||path.split('/').some(p=>!p||p==='.'||p==='..')) throw new Error('Expected safe relative path');
   return path;
@@ -461,7 +469,7 @@ export function createOpenAIAdapter({baseUrl='http://127.0.0.1:8080/v1',model,ap
     if(!r.ok)throw new InfrastructureError('Inference endpoint HTTP '+r.status);
     let j;
     try{j=await r.json();}catch{throw new ModelProtocolError('Inference endpoint returned malformed JSON');}
-    if(!j.choices?.[0]?.message)throw new ModelProtocolError('Inference response missing assistant message');
+    if(!j?.choices?.[0]?.message)throw new ModelProtocolError('Inference response missing assistant message',j?.usage);
     return {message:j.choices[0].message,usage:j.usage??{},finishReason:j.choices[0].finish_reason??null,requestSettings:{max_tokens:body.max_tokens,temperature:body.temperature,top_p:body.top_p,seed,extensions}};
   }};
 }
@@ -490,14 +498,16 @@ export async function runMission(mission,{adapter,sandbox,seed=mission.seed??0,s
       stats.iterations++;
       const callStart=performance.now();
       const requestSignal=AbortSignal.any([missionSignal,AbortSignal.timeout(budget.requestTimeoutMs)]);
+      const accountUsage=u=>{const usage=returnedUsage(u);if(Number.isSafeInteger(usage.prompt_tokens)&&Number.isSafeInteger(usage.completion_tokens)&&Number.isSafeInteger(stats.promptTokens+usage.prompt_tokens)&&Number.isSafeInteger(stats.completionTokens+usage.completion_tokens)){stats.promptTokens+=usage.prompt_tokens;stats.completionTokens+=usage.completion_tokens;stats.usageTurns++;return usage;}return {};};
+      const rejectedTurn=(u,disposition)=>{const usage=accountUsage(u);trace.push({type:'model',elapsedMs:performance.now()-callStart,content:null,toolCalls:[],finishReason:null,usage,requestSettings:null,disposition});};
       let r;
       try{r=await adapter.complete({messages:[...history],tools:allowedToolNames===undefined?tools:tools.filter(t=>allowedToolNames.includes(t.function.name)),seed,budget,signal:requestSignal});}
-      catch(e){if(requestSignal.aborted)throw new Error('Model request timed out or cancelled');if(e instanceof ModelProtocolError)throw e;throw new InfrastructureError('Model request failed: '+e.message);}
+      catch(e){rejectedTurn(e instanceof ModelProtocolError?e.observedUsage:null,requestSignal.aborted?'cancelled-or-timeout':e instanceof ModelProtocolError?'model-protocol-error':'infrastructure-error');if(requestSignal.aborted)throw new Error('Model request timed out or cancelled');if(e instanceof ModelProtocolError)throw e;throw new InfrastructureError('Model request failed: '+e.message);}
+      // A late response can carry real costs but never become a successful task.
+      if(requestSignal.aborted){rejectedTurn(r?.usage,'cancelled-or-timeout');throw new Error('Model request timed out or cancelled');}
       const msg=r?.message;
-      if(!msg||typeof msg!=='object'||Array.isArray(msg)||(msg.content!==undefined&&msg.content!==null&&typeof msg.content!=='string')||(msg.tool_calls!==undefined&&msg.tool_calls!==null&&!Array.isArray(msg.tool_calls)))throw new ModelProtocolError('Invalid model message protocol');
-      if(Number.isFinite(r.usage?.prompt_tokens)&&Number.isFinite(r.usage?.completion_tokens)){
-        stats.promptTokens+=r.usage.prompt_tokens;stats.completionTokens+=r.usage.completion_tokens;stats.usageTurns++;
-      }
+      if(!msg||typeof msg!=='object'||Array.isArray(msg)||(msg.content!==undefined&&msg.content!==null&&typeof msg.content!=='string')||(msg.tool_calls!==undefined&&msg.tool_calls!==null&&!Array.isArray(msg.tool_calls))){rejectedTurn(r?.usage,'model-protocol-error');throw new ModelProtocolError('Invalid model message protocol');}
+      accountUsage(r.usage);
       trace.push({type:'model',elapsedMs:performance.now()-callStart,content:msg.content??null,toolCalls:msg.tool_calls??[],finishReason:r.finishReason??null,usage:r.usage??{},requestSettings:r.requestSettings??null});
       finishReason=r.finishReason??null;
       return r;
