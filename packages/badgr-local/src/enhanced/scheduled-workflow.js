@@ -111,7 +111,7 @@ function studySettings(value,contextTokens){
  if(!value||typeof value!=='object'||!isHash(value.identity)||!['context','sampling'].includes(value.kind)||!Array.isArray(value.seeds)||!value.seeds.every(x=>Number.isInteger(x)&&x>=0&&x<=2147483647))throw Error('Invalid guarded research study');
  const c=value.contextStudy;
  if(value.kind==='context'){
-   if(value.workload!=='long-context-retrieval-v1'||!c||c.protocol!=='long-context-retrieval-v1'||c.targetContextTokens!==contextTokens||c.promptTargetFraction!==.7||c.cases!==2||value.seeds.length!==1||value.seeds[0]!==42)throw Error('Invalid bounded context study');
+   if(value.workload!=='long-context-retrieval-v1'||!c||c.protocol!=='long-context-retrieval-v1'||c.targetContextTokens!==contextTokens||c.promptTargetFraction!==.7||c.cases!==2||c.seed!==42||Object.keys(c).sort().join(',')!=='cases,promptTargetFraction,protocol,seed,targetContextTokens'||value.seeds.length!==1||value.seeds[0]!==42)throw Error('Invalid bounded context study');
  }else if(c!==null||!['sampling-quick-repeat-v1','sampling-confirmation-v1','sampling-control-v1'].includes(value.workload)||JSON.stringify(value.seeds)!==JSON.stringify(value.workload!=='sampling-quick-repeat-v1'?[223344,557799]:[42,100045]))throw Error('Invalid matched sampling repeat study');
  return {kind:value.kind,identity:value.identity,workload:value.workload,seeds:[...value.seeds],contextStudy:c};
 }
@@ -548,10 +548,12 @@ export async function runScheduledWorkflow({config={},home,store,signal,dryRun=t
    }
    if(s.study?.kind==='context'){
     stage='context-retrieval';
-    const runLongContextStudy=contextRunner??(await import('./long-context.js')).runLongContextStudy;
-    const report=await runLongContextStudy({backend,contextStudy:{...s.study.contextStudy,maxOutputTokens:128},requestSettings:samplingRequest(s.sampling),signal:watchdog.signal,timeoutMs:s.requestTimeoutMs,maxStudyMs:Math.max(1000,Math.min(3600000,maxRunMs-(now()-start)-1000))});
-    completed=report.completed===true&&report.contextEvidence?.verified===true&&!watchdog.signal.aborted;
-    reportIds.push(record('plan',{kind:'scheduled-study',runId,studyIdentity:s.study.identity,workload:s.study.workload,repetitions:1,matched:completed,strictSuccessRate:report.correctRate??null,report:{profileConfig,...report}}));
+    const {runLongContextStudy,reviewLongContextReport}=await import('./long-context.js'),runner=contextRunner??runLongContextStudy;
+    const contextStudy={...s.study.contextStudy,maxOutputTokens:128},requestSettings=samplingRequest(s.sampling);
+    const report=await runner({backend,contextStudy,requestSettings,signal:watchdog.signal,timeoutMs:s.requestTimeoutMs,maxStudyMs:Math.max(1000,Math.min(3600000,maxRunMs-(now()-start)-1000))});
+    const replay=reviewLongContextReport({report,contextStudy,requestSettings});
+    completed=replay.verified===true&&!watchdog.signal.aborted;
+    reportIds.push(record('plan',{kind:'scheduled-study',runId,studyIdentity:s.study.identity,workload:s.study.workload,repetitions:1,matched:completed,strictSuccessRate:completed?replay.correctRate:null,report:{profileConfig,...report}}));
     if(!completed)failure='Context study lacked complete verified evidence';
     return {completed};
    }

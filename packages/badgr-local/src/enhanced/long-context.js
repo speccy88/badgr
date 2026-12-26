@@ -275,7 +275,7 @@ function nums(values){
 }
 function summarizeRows(rows){
  const measured=rows.filter(r=>r.status==='scored'&&r.contextEvidence?.verified),correct=measured.filter(r=>r.strictCorrect);
- return {planned:rows.length,measured:measured.length,unscored:rows.length-measured.length,strictCorrect:correct.length,correctRate:measured.length?correct.length/measured.length:null,fieldAccuracy:nums(measured.map(r=>r.accuracy)),measuredPromptTokens:nums(measured.map(r=>r.usage.promptTokens)),promptOccupancy:nums(measured.map(r=>r.contextEvidence.promptOccupancy)),totalOccupancy:nums(measured.map(r=>r.contextEvidence.totalOccupancy)),latencyMs:nums(measured.map(r=>r.metrics.elapsedMs)),ttftMs:nums(measured.map(r=>r.metrics.ttftMs)),promptMs:nums(measured.map(r=>r.metrics.promptMs))};
+ return {planned:rows.length,measured:measured.length,unscored:rows.length-measured.length,strictCorrect:correct.length,correctRate:measured.length?correct.length/measured.length:null,fieldAccuracy:nums(measured.map(r=>r.accuracy)),measuredPromptTokens:nums(measured.map(r=>r.usage.promptTokens)),promptOccupancy:nums(measured.map(r=>r.contextEvidence.promptOccupancy)),totalOccupancy:nums(measured.map(r=>r.contextEvidence.totalOccupancy)),latencyMs:nums(measured.map(r=>r.metrics.elapsedMs)),ttftMs:nums(measured.map(r=>r.metrics.ttftMs)),promptMs:nums(measured.map(r=>r.metrics.promptMs)),decodeMs:nums(measured.map(r=>r.metrics.decodeMs)),outputTokens:nums(measured.map(r=>r.usage.outputTokens)),promptTokensPerSecond:nums(measured.map(r=>r.metrics.promptTokensPerSecond)),generationTokensPerSecond:nums(measured.map(r=>r.metrics.generationTokensPerSecond))};
 }
 export function planLongContextStudy(contextStudy={},contextTokens=contextStudy.targetContextTokens){
  if(contextStudy.protocol!==undefined&&contextStudy.protocol!==LONG_CONTEXT_PROTOCOL)fail('invalid_context_protocol');
@@ -289,6 +289,51 @@ export function planLongContextStudy(contextStudy={},contextTokens=contextStudy.
  const trials=[];
  for(const l of lengths)for(let i=0;i<cases;i++)for(const variant of VARIANTS)for(const position of POSITIONS)trials.push({...l,contextTokens,variant,position,seed:seed+i*1009,maxOutputTokens,safetyMarginTokens});
  return {protocol:LONG_CONTEXT_PROTOCOL,fixtureVersion:FIXTURE_VERSION,contextTokens,targetContextTokens:targetContext,seed,seeds:Array.from({length:cases},(_,i)=>seed+i*1009),casesPerVariantPosition:cases,lengths,maxOutputTokens,safetyMarginTokens,trials};
+}
+function summarizeCurve(plan,results){
+ const byLength=plan.lengths.map(({targetTokens,fraction})=>{
+   const rows=results.filter(r=>r.targetTokens===targetTokens);
+   const expected=plan.trials.filter(r=>r.targetTokens===targetTokens).length;
+   const summary=summarizeRows(rows);
+   const byPosition=Object.fromEntries(POSITIONS.map(pos=>{const r=rows.filter(r=>r.position===pos);return [pos,{...summarizeRows(r),attempted:r.length,planned:plan.trials.filter(t=>t.targetTokens===targetTokens&&t.position===pos).length}]}));
+   const byVariant=Object.fromEntries(VARIANTS.map(v=>{const r=rows.filter(r=>r.variant===v);return [v,{...summarizeRows(r),attempted:r.length,planned:plan.trials.filter(t=>t.targetTokens===targetTokens&&t.variant===v).length}]}));
+   const fullVerified=rows.length===expected&&summary.measured===expected;
+   // Conservative capacity criterion: every independent requested retrieval /
+   // multi-hop and position trial must complete with verified token accounting;
+   // an all-correct bucket is evidence only for these specific prompts/engine.
+   const passed=fullVerified&&summary.strictCorrect===expected;
+   return {fraction,targetTokens,expectedTrials:expected,attempted:rows.length,...summary,planned:expected,fullVerified,passed,byPosition,byVariant};
+ });
+ let validatedThreshold=null;
+ for(const bucket of byLength){if(!bucket.passed)break;validatedThreshold={targetTokens:bucket.targetTokens,fraction:bucket.fraction,actualPromptTokenRange:{min:bucket.measuredPromptTokens.min,max:bucket.measuredPromptTokens.max},trials:bucket.expectedTrials,contextTokens:plan.contextTokens,criterion:'all independently seeded retrieval/multi-hop trials at all three positions scored correct; exact preflight/runtime token accounting'};}
+ return {byLength,validatedThreshold};
+}
+const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+/** Replays the exact requested case roster and numeric evidence, not aggregate
+ * flags. This is consistency validation, not independent native attestation. */
+export function reviewLongContextReport({report,contextStudy,contextTokens=contextStudy?.targetContextTokens,requestSettings={}}={}){
+ const none={verified:false,reason:'context-case-evidence-unverified',measured:0,correctRate:null,validatedThreshold:null,lengths:[]};
+ try{
+  const plan=planLongContextStudy(contextStudy,contextTokens),settings=normalizeSettings(requestSettings),results=report?.results;
+  if(report?.protocol!==LONG_CONTEXT_PROTOCOL||report.completed!==true||report.contextEvidence?.verified!==true||report.contextEvidence.contextTokens!==contextTokens||!Array.isArray(results)||results.length!==plan.trials.length)return none;
+  const matched=[],ids=new Set(),workloads=new Set();let source=null,version;
+  for(const spec of plan.trials){
+   const found=results.filter(r=>r?.seed===spec.seed&&r.variant===spec.variant&&r.position===spec.position&&r.targetTokens===spec.targetTokens);if(found.length!==1)return none;
+   const r=found[0],e=r.contextEvidence,u=r.usage,p=r.preflight,caseId=`${LONG_CONTEXT_PROTOCOL}/${spec.variant}/${spec.position}/seed-${spec.seed}/target-${spec.targetTokens}/ctx-${spec.contextTokens}`;
+   if(r.protocol!==LONG_CONTEXT_PROTOCOL||r.fixtureVersion!==FIXTURE_VERSION||r.status!=='scored'||typeof r.strictCorrect!=='boolean'||r.caseId!==caseId||ids.has(caseId)||r.contextTokens!==contextTokens||r.maxOutputTokens!==spec.maxOutputTokens||r.safetyMarginTokens!==spec.safetyMarginTokens||JSON.stringify(normalizeSettings(r.settings))!==JSON.stringify(settings)||!digest(r.workloadDigest)||workloads.has(r.workloadDigest)||!digest(r.expectedDigest)||!digest(r.comparisonFingerprint))return none;
+   if(e?.verified!==true||e.protocol!==LONG_CONTEXT_PROTOCOL||e.contextTokens!==contextTokens||!['llama.cpp-chat-input-tokens','llama.cpp-apply-template-tokenize-add-special'].includes(e.source)||p?.source!==e.source||!integer(p.tokenCount,1,spec.targetTokens)||e.nativeTokenCount!==p.tokenCount||e.runtimePromptTokens!==p.tokenCount||u?.promptTokens!==p.tokenCount||!integer(u.outputTokens,0,spec.maxOutputTokens)||e.outputTokens!==u.outputTokens||p.tokenCount+spec.maxOutputTokens+spec.safetyMarginTokens>contextTokens||spec.targetTokens-p.tokenCount>Math.max(64,Math.floor(spec.targetTokens*.03))||!finite(r.metrics?.elapsedMs,.001,600000))return none;
+   if(e.promptOccupancy!==p.tokenCount/contextTokens||e.totalOccupancy!==(p.tokenCount+u.outputTokens)/contextTokens||e.remainingTokens!==contextTokens-p.tokenCount-u.outputTokens)return none;
+   const fields=spec.variant==='retrieval'?['approved_quantity','inspection_code']:['approved_ceiling','clearance_code','permit_id'];
+   if(!r.fieldCorrect||Object.keys(r.fieldCorrect).sort().join(',')!==fields.join(',')||!Object.values(r.fieldCorrect).every(x=>typeof x==='boolean')||r.accuracy!==Object.values(r.fieldCorrect).filter(Boolean).length/fields.length||r.strictCorrect&&(!Object.values(r.fieldCorrect).every(Boolean)||!['stop','eos','end_turn','completed'].includes(r.finishReason)))return none;
+   if(source!==null&&(source!==p.source||version!==p.engineVersion))return none;source=p.source;version=p.engineVersion;
+   if(r.comparisonFingerprint!==sha({protocol:LONG_CONTEXT_PROTOCOL,fixtureVersion:FIXTURE_VERSION,workloadDigest:r.workloadDigest,contextTokens,promptTokens:p.tokenCount,settings,maxOutputTokens:spec.maxOutputTokens,safetyMarginTokens:spec.safetyMarginTokens}))return none;
+   // Reject corrupt recorded metrics; absent optional metrics remain null, not 0.
+   for(const k of ['ttftMs','promptMs','decodeMs','promptTokensPerSecond','generationTokensPerSecond'])if(r.metrics[k]!=null&&!finite(r.metrics[k]))return none;
+   ids.add(caseId);workloads.add(r.workloadDigest);matched.push(r);
+  }
+  const summary=summarizeRows(matched),{byLength,validatedThreshold}=summarizeCurve(plan,matched);
+  return {verified:true,reason:null,...summary,lengths:byLength,validatedThreshold};
+ }catch{return none;}
 }
 export async function runLongContextStudy({backend,contextStudy={},contextTokens=contextStudy.targetContextTokens,requestSettings,sampling,signal,timeoutMs=120000,maxStudyMs=300000,tokenizer}={}){
  const t=performance.now(),results=[];
@@ -315,21 +360,7 @@ export async function runLongContextStudy({backend,contextStudy={},contextTokens
    if(remaining<100||end.aborted){results.push(recordUnscored(workload,'insufficient_study_budget'));break}
    results.push(await runLongContextCase({workload,backend,signal:end,timeoutMs:Math.min(timeoutMs,remaining)}));
  }
- const byLength=plan.lengths.map(({targetTokens,fraction})=>{
-   const rows=results.filter(r=>r.targetTokens===targetTokens);
-   const expected=plan.trials.filter(r=>r.targetTokens===targetTokens).length;
-   const summary=summarizeRows(rows);
-   const byPosition=Object.fromEntries(POSITIONS.map(pos=>{const r=rows.filter(r=>r.position===pos);return [pos,{...summarizeRows(r),attempted:r.length,planned:plan.trials.filter(t=>t.targetTokens===targetTokens&&t.position===pos).length}]}));
-   const byVariant=Object.fromEntries(VARIANTS.map(v=>{const r=rows.filter(r=>r.variant===v);return [v,{...summarizeRows(r),attempted:r.length,planned:plan.trials.filter(t=>t.targetTokens===targetTokens&&t.variant===v).length}]}));
-   const fullVerified=rows.length===expected&&summary.measured===expected;
-   // Conservative capacity criterion: every independent requested retrieval /
-   // multi-hop and position trial must complete with verified token accounting;
-   // an all-correct bucket is evidence only for these specific prompts/engine.
-   const passed=fullVerified&&summary.strictCorrect===expected;
-   return {fraction,targetTokens,expectedTrials:expected,attempted:rows.length,...summary,planned:expected,fullVerified,passed,byPosition,byVariant};
- });
- let validatedThreshold=null;
- for(const bucket of byLength){if(!bucket.passed)break;validatedThreshold={targetTokens:bucket.targetTokens,fraction:bucket.fraction,actualPromptTokenRange:{min:bucket.measuredPromptTokens.min,max:bucket.measuredPromptTokens.max},trials:bucket.expectedTrials,contextTokens:plan.contextTokens,criterion:'all independently seeded retrieval/multi-hop trials at all three positions scored correct; exact preflight/runtime token accounting'};}
+ const {byLength,validatedThreshold}=summarizeCurve(plan,results);
  const summary=summarizeRows(results),completed=results.length===plan.trials.length&&summary.measured===plan.trials.length&&!end.aborted;
  const verified=completed, status=completed?'completed':summary.measured===0&&results.length<=1?'unsupported':'partial';
  return {protocol:LONG_CONTEXT_PROTOCOL,fixtureVersion:FIXTURE_VERSION,status,completed,reason:completed?null:end.aborted?'study_budget_or_watchdog_stop':results[0]?.reason??'incomplete_verified_length_curve',contextEvidence:{verified,protocol:LONG_CONTEXT_PROTOCOL,contextTokens:plan.contextTokens,targetContextTokens:plan.targetContextTokens,measuredTrials:summary.measured,plannedTrials:plan.trials.length,observedThreshold:validatedThreshold},...summary,planned:plan.trials.length,contextTokens:plan.contextTokens,targetContextTokens:plan.targetContextTokens,settings,seeds:plan.seeds,lengths:byLength,validatedThreshold,results,workloadDigest:sha({protocol:LONG_CONTEXT_PROTOCOL,fixtureVersion:FIXTURE_VERSION,plan,settings,attemptedDigests:results.map(r=>r.workloadDigest??null)}),elapsedMs:performance.now()-t,limitations:['Synthetic retrieval and two-record evidence tasks, not a guarantee of general long-context reasoning or model maximum window.','Source position is the exact record index/fraction, not an estimated token offset.','Distinct case references reduce long shared prompt prefixes, but latency can still reflect runtime caching and is not verified cold-start timing.','Only exact tokenizer and runtime usage agreement is scored; missing counts, truncation or mismatches remain unscored.','Do not rank different context lengths, fixture digests, sampling profiles or token accounting protocols as matched benchmarks.']};

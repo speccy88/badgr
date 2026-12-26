@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {LONG_CONTEXT_PROTOCOL,buildLongContextWorkload,runLongContextCase,planLongContextStudy,runLongContextStudy,compareContextObservations,createNativeContextTokenizer} from '../../src/enhanced/long-context.js';
+import {LONG_CONTEXT_PROTOCOL,buildLongContextWorkload,runLongContextCase,planLongContextStudy,runLongContextStudy,compareContextObservations,createNativeContextTokenizer,reviewLongContextReport} from '../../src/enhanced/long-context.js';
 
 // Test-only tokenizer and runtime. These validate algorithms, not actual context support.
 const fakeCount=messages=>messages.map(m=>m.content.match(/\S+/g)?.length??0).reduce((a,b)=>a+b,0)+19;
@@ -142,3 +142,5 @@ test('duplicate JSON keys or abnormal finish reason cannot count as strict corre
  const b=await runLongContextCase({workload,backend:fromFixture(workload,{finishReason:'length'})});
  assert.equal(b.strictCorrect,false);
 });
+
+test('production native tokenizer adapter report replays all exact 36 cases and separately measured prefill/decode samples with harmless mock transport',async()=>{let generated=0;const backend={kind:'llama.cpp',baseURL:'http://127.0.0.1:9002/v1',model:'synthetic',engineVersion:'fixture',fetch:async(_url,opts)=>new Response(JSON.stringify({input_tokens:fakeCount(JSON.parse(opts.body).messages)}),{status:200}),async generate(req){const i=generated++;return {text:JSON.stringify(solveSynthetic(req.messages)),usage:{promptTokens:fakeCount(req.messages),outputTokens:20},finishReason:'stop',metrics:{elapsedMs:100,ttftMs:15,promptMs:20,decodeMs:i%2?null:70,promptTokensPerSecond:40+i,generationTokensPerSecond:i%2?null:10+i}};}};const contextStudy={protocol:LONG_CONTEXT_PROTOCOL,targetContextTokens:4096,promptTargetFraction:.7,cases:2,seed:42};const report=await runLongContextStudy({backend,contextStudy,maxStudyMs:15000});assert.equal(generated,36);const replay=reviewLongContextReport({report,contextStudy});assert.equal(replay.verified,true);assert.equal(replay.measured,36);assert.deepEqual(replay.lengths,report.lengths);assert.equal(replay.lengths[0].promptTokensPerSecond.n,12);assert.equal(replay.lengths[0].generationTokensPerSecond.n,6);assert.equal(replay.lengths[0].outputTokens.p50,20);assert.equal(replay.validatedThreshold.actualPromptTokenRange.min,report.validatedThreshold.actualPromptTokenRange.min);});

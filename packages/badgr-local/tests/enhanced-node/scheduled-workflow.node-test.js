@@ -186,6 +186,19 @@ test('context study uses loaded owned backend, guard signal, explicit finite dur
  }finally{await owned?.unload();await clean(f);}
 });
 
+test('context study rejects forged complete summary without exact case evidence under the owned guard',{skip:process.platform==='win32'},async()=>{
+ const f=await fixture();let owned;
+ try{
+  const config={...f.config,benchmarkMode:'inference',sandboxImage:undefined,benchmark:{...f.config.benchmark,contextTokens:4096,study:{kind:'context',identity:'b'.repeat(64),workload:'long-context-retrieval-v1',contextStudy:{protocol:'long-context-retrieval-v1',targetContextTokens:4096,promptTargetFraction:.7,cases:2,seed:42},seeds:[42]}}};
+  let called=false;
+  const r=await runScheduledWorkflow({config,home:f.home,store:f.store,dryRun:false,preflight:safePreflight,thermal:safeThermal,memorySample:safeMemory,backendFactory:opts=>(owned=createBackend(opts)),contextRunner:async({backend,contextStudy,signal,maxStudyMs})=>{called=true;assert.equal(backend,owned);assert.ok(backend.child);assert.ok(signal&&!signal.aborted);assert.ok(maxStudyMs>=1000&&maxStudyMs<=50000);assert.equal(contextStudy.targetContextTokens,4096);return {protocol:'long-context-retrieval-v1',completed:true,contextEvidence:{verified:true,contextTokens:4096},correctRate:1,validatedThreshold:{actualPromptTokenRange:{min:999999}},results:[]};}});
+  assert.ok(called);assert.equal(r.results[0].status,'failed');assert.equal(owned.child,null);
+  const report=f.store.list({kind:'plan'}).find(r=>r.payload.kind==='scheduled-study').payload;
+  assert.equal(report.matched,false);assert.equal(report.strictSuccessRate,null);assert.equal(report.report.contextEvidence.verified,true); // raw report retained, not admitted
+  const malformed={...config,benchmark:{...config.benchmark,study:{...config.benchmark.study,contextStudy:{...config.benchmark.study.contextStudy,promptTargetFractions:[.7]}}}};await assert.rejects(runScheduledWorkflow({config:malformed,home:f.home,store:f.store,dryRun:true}),/Invalid bounded context study/);
+ }finally{await owned?.unload();await clean(f);}
+});
+
 test('opt-in domain promotion is balanced, archived separately and never changes quick baseline',async()=>{
  const f=await fixture();let calls=[];
  const factory=()=>{const b={model:'fixture',kind:'fixture',child:null,load:async()=>{b.child={pid:123,exitCode:null,signalCode:null,kill(){throw Error('unexpected fixture termination')}};return {managed:true}},unload:async()=>{b.child=null;return {ok:true}},generate:async()=>{throw Error('mock suite')}};return b};

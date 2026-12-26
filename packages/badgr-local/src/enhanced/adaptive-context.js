@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Read-only advisory context ladder. No launch, model IO, network or archive mutation.
 import {evaluateFitPolicy} from './fit-policy.js';
-import {planLongContextStudy,LONG_CONTEXT_PROTOCOL} from './long-context.js';
+import {planLongContextStudy,LONG_CONTEXT_PROTOCOL,reviewLongContextReport} from './long-context.js';
 import {stableHash} from './store.js';
 export const CONTEXT_LADDER=Object.freeze(Array.from({length:12},(_,i)=>512*2**i));
 export const CURRENT_CONTEXT_PROTOCOL_MAX=131072;
@@ -10,52 +10,32 @@ const finite=(x,min,max)=>Number.isFinite(x)&&x>=min&&x<=max;
 const exact=(a,b)=>a!==undefined&&b!==undefined&&stableHash(a)===stableHash(b);
 const unknown=reason=>({state:'unknown',reason});
 function insist(ok,msg){if(!ok)throw Error(msg);}
-function cleanGuard(g,runtime,cap){
+export function cleanContextGuard(g,runtime,cap){
  return g?.kind===runtime&&g.breach===null&&g.cleanup?.attempted===true&&g.cleanup.confirmed===true&&g.killRequested===false&&g.swapoutDelta===0&&
  (runtime!=='llama.cpp-metal'||g.pageoutDelta===0)&&integer(g.processSamples,3,1e8)&&integer(g.devicePeakBytes,1,cap)&&g.ceilingBytes===cap&&
  integer(g.hostReserveBytes,1,Number.MAX_SAFE_INTEGER)&&integer(g.minHostAvailableBytes,g.hostReserveBytes,Number.MAX_SAFE_INTEGER)&&
  (runtime==='llama.cpp-cuda'?g.residency==='gpu-reported-full'&&g.strictCudaEvidence?.state==='verified'&&g.devicePeakBytes===g.peakGpuProcessBytes&&integer(g.gpuReserveBytes,1,Number.MAX_SAFE_INTEGER)&&integer(g.minGpuFreeBytes,g.gpuReserveBytes,Number.MAX_SAFE_INTEGER):runtime==='llama.cpp-metal'?g.residency==='gpu-reported-full'&&g.devicePeakBytes===g.peakPhysicalFootprintBytes:runtime==='llama.cpp-cpu'&&g.devicePeakBytes===g.peakRssBytes);
 }
 const digest=x=>typeof x==='string'&&HEX.test(x);
-function actualCase(row,spec){
- const e=row?.contextEvidence,u=row?.usage,p=row?.preflight;
- return row?.protocol===LONG_CONTEXT_PROTOCOL&&row.fixtureVersion==='1.0.0'&&row.status==='scored'&&typeof row.strictCorrect==='boolean'&&
- row.seed===spec.seed&&row.variant===spec.variant&&row.position===spec.position&&row.contextTokens===spec.contextTokens&&row.targetTokens===spec.targetTokens&&
- row.maxOutputTokens===spec.maxOutputTokens&&row.safetyMarginTokens===spec.safetyMarginTokens&&digest(row.workloadDigest)&&digest(row.comparisonFingerprint)&&
- e?.verified===true&&e.protocol===LONG_CONTEXT_PROTOCOL&&e.contextTokens===spec.contextTokens&&['llama.cpp-chat-input-tokens','llama.cpp-apply-template-tokenize-add-special'].includes(e.source)&&
- p?.source===e.source&&integer(p.tokenCount,1,spec.targetTokens)&&e.nativeTokenCount===p.tokenCount&&e.runtimePromptTokens===p.tokenCount&&u?.promptTokens===p.tokenCount&&
- integer(u.outputTokens,0,spec.maxOutputTokens)&&e.outputTokens===u.outputTokens&&p.tokenCount+spec.maxOutputTokens+spec.safetyMarginTokens<=spec.contextTokens&&
- spec.targetTokens-p.tokenCount<=Math.max(64,Math.floor(spec.targetTokens*.03))&&finite(row.metrics?.elapsedMs,.001,600000);
-}
 function analyse(row,contextTokens,{runtime,maxMemoryBytes,practicalP90Ms}){
  const none={accepted:unknown('no-reconciled-runtime-count'),fits:unknown('no-clean-reconciled-runtime-fit'),stable:unknown('no-complete-reconciled-context-run'),guardClean:unknown('no-clean-guard'),useful:unknown('no-complete-measured-study'),practical:unknown('no-matched-complete-useful-latency'),measuredPromptTokens:null,latencyP90Ms:null};
  if(!row)return none;
  if(row.memorySafety?.breach!==null&&row.memorySafety?.breach!==undefined)
    return {...none,stable:{state:'no',reason:'observed-guard-breach'},guardClean:{state:'no',reason:'observed-guard-breach'},stop:true};
- if(!cleanGuard(row.memorySafety,runtime,maxMemoryBytes))return {...none,stop:true};
+ if(!cleanContextGuard(row.memorySafety,runtime,maxMemoryBytes))return {...none,stop:true};
  const guardClean={state:'yes',reason:'matched-clean-guard-evidence'};
  const c=row.configuration,report=row.studyReport;
  if(row.status!=='completed'||row.studyMatched!==true||!digest(row.studyIdentity)||row.studyIdentity!==c?.studyIdentity||c?.studyKind!=='context'||c.workload!=='long-context-retrieval-v1'||c.contextTokens!==contextTokens||!report||report.protocol!==LONG_CONTEXT_PROTOCOL)return {...none,guardClean,stop:true};
  const expectedStudy={protocol:LONG_CONTEXT_PROTOCOL,targetContextTokens:contextTokens,promptTargetFraction:.7,cases:2,seed:42};
  if(!exact(c.contextStudy,expectedStudy))return {...none,guardClean,stop:true};
- let plan;try{plan=planLongContextStudy(expectedStudy,contextTokens)}catch{return {...none,guardClean,stop:true}}
- const results=report.results;
- if(!Array.isArray(results)||results.length!==plan.trials.length||report.completed!==true||report.contextEvidence?.verified!==true||report.contextEvidence.contextTokens!==contextTokens)return {...none,guardClean,stop:true};
- const matched=[];
- for(const spec of plan.trials){
-   const rows=results.filter(r=>r?.targetTokens===spec.targetTokens&&r?.seed===spec.seed&&r?.variant===spec.variant&&r?.position===spec.position);
-   if(rows.length!==1||!actualCase(rows[0],spec))return {...none,guardClean,stop:true};
-   matched.push(rows[0]);
- }
- if(new Set(matched.map(x=>x.workloadDigest)).size!==matched.length||new Set(matched.map(x=>x.preflight.source)).size!==1)return {...none,guardClean,stop:true};
+ const replay=reviewLongContextReport({report,contextStudy:expectedStudy,contextTokens,requestSettings:c.sampling??{}});
+ if(!replay.verified)return {...none,guardClean,stop:true};
  const accepted={state:'yes',reason:'native-tokenizer-and-runtime-counts-reconciled'};
- const useful={state:matched.every(r=>r.strictCorrect)?'yes':'no',reason:'all-independent-retrieval-and-multihop-cases'};
- const latencies=matched.map(r=>r.metrics.elapsedMs).sort((a,b)=>a-b);
- const latencyP90Ms=latencies[Math.ceil(latencies.length*.9)-1];
+ const useful={state:replay.strictCorrect===replay.measured?'yes':'no',reason:'all-independent-retrieval-and-multihop-cases'};
+ const latencyP90Ms=replay.latencyMs.p90;
  const practical={state:useful.state==='yes'&&latencyP90Ms<=practicalP90Ms?'yes':'no',reason:'strict-quality-and-user-latency-budget'};
- const largest=Math.max(...matched.map(r=>r.targetTokens)),high=matched.filter(r=>r.targetTokens===largest);
- const measuredPromptTokens={min:Math.min(...high.map(r=>r.usage.promptTokens)),max:Math.max(...high.map(r=>r.usage.promptTokens))};
- return {accepted,fits:{state:'yes',reason:'observed-clean-reconciled-runtime-fit'},stable:{state:'yes',reason:'complete-reconciled-context-study-and-clean-guard'},guardClean,useful,practical,measuredPromptTokens,latencyP90Ms,measuredCases:matched.length,stop:practical.state!=='yes'};
+ const high=replay.lengths.at(-1).measuredPromptTokens,measuredPromptTokens={min:high.min,max:high.max};
+ return {accepted,fits:{state:'yes',reason:'observed-clean-reconciled-runtime-fit'},stable:{state:'yes',reason:'complete-reconciled-context-study-and-clean-guard'},guardClean,useful,practical,measuredPromptTokens,latencyP90Ms,measuredCases:replay.measured,performance:replay.lengths,stop:practical.state!=='yes'};
 }
 function scopeMatch(r,s){return r?.sha256===s.artifactSha256&&r.workloadScope===s.workloadScope&&r.configuration?.studyGroupIdentity===s.studyGroupIdentity;}
 /** Rows are caller-provided exports of private scheduler results; this function

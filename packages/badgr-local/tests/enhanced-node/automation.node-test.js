@@ -10,6 +10,7 @@ import {createHash} from 'node:crypto';
 import {openStore,envelope} from '../../src/enhanced/store.js';
 import {configureAutomation,getAutomationStatus,previewAutomation,runAutomation,watchAutomation} from '../../src/enhanced/automation.js';
 import {enhancedCli} from '../../src/enhanced/cli.js';
+import {contextStudyFixture,contextGuardFixture} from './helpers/context-study-fixture.js';
 const hw={platform:'linux',architecture:'x64',cpu:{model:'Synthetic CPU'},memory:{totalBytes:16*2**30,availableBytes:12*2**30},gpus:[],runtimes:{'llama.cpp-cpu':{available:true,version:'fixture-v1',cpu:true}},disk:{freeBytes:100*2**30}};
 const why=r=>JSON.stringify({status:r?.status,reason:r?.reason,results:r?.results?.map(x=>({id:x.id,status:x.status,reason:x.reason}))});
 const hash=b=>createHash('sha256').update(b).digest('hex');
@@ -562,8 +563,8 @@ test('opt-in staged model promotion retains only exact owned artifact, ordinary 
   studies++;const c=config.candidates[0],artifactId='sha256:'+c.sha256,scheduleRunId='staged-'+studies;
   if(studies===1){
    assert.equal(config.benchmark.study.kind,'context');
-   const report=envelope('plan',{kind:'scheduled-study',automationIdentity:config.automationIdentity,artifactId,scheduleRunId,studyIdentity:config.benchmark.study.identity,workload:config.benchmark.study.workload,matched:true,repetitions:1,strictSuccessRate:1,report:{contextEvidence:{verified:true},completed:true,validatedThreshold:{actualPromptTokenRange:{min:2400}},correctRate:1}});store.add(report);
-   const result=envelope('plan',{kind:'scheduled-result',automationIdentity:config.automationIdentity,artifactId,scheduleRunId,completed:true,reportIds:[report.id],memorySafety:{breach:null,cleanup:{attempted:true,confirmed:true}}});store.add(result);return{executed:1,results:[{status:'completed',resultId:result.id}]};
+   const report=envelope('plan',{kind:'scheduled-study',automationIdentity:config.automationIdentity,artifactId,scheduleRunId,studyIdentity:config.benchmark.study.identity,workload:config.benchmark.study.workload,matched:true,repetitions:1,strictSuccessRate:1,report:contextStudyFixture(config.benchmark.study.contextStudy)});store.add(report);
+   const result=envelope('plan',{kind:'scheduled-result',automationIdentity:config.automationIdentity,artifactId,scheduleRunId,completed:true,reportIds:[report.id],memorySafety:contextGuardFixture(c.backend.kind)});store.add(result);return{executed:1,results:[{status:'completed',resultId:result.id}]};
   }
   assert.equal(config.benchmark.study.kind,'sampling');
   // Explicitly unsupported / incomplete with confirmed owned cleanup.

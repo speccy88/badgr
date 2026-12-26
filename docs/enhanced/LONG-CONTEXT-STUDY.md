@@ -85,3 +85,27 @@ The review exposes 512, 1024, ... through 1,048,576 tokens, plus exact user/publ
 The planner selects only the next ascending unattempted, metadata-complete, advisory-allowed supported band. A suggestion is not a scheduler reservation. All actual execution still requires the normal exact owned scheduler/fit/guard checks and separately reverified archive evidence. It consumes the existing three-fraction, two-seed, both-variant, three-position protocol; a complete band requires every exact case, actual native tokenizer counts reconciled with inference usage, independent workload digests, positive latency, clean sampled lifecycle, zero extra swap and (Metal) pageouts, and confirmed cleanup. It records configured context, observed accepted/fit/stable status, strict usefulness, practical p90 latency, and conservative actual prompt token range. A clean guard alone does not establish a stable context: clean failed-load, missing, incomplete and unverified actual context studies retain unknown stable status, while a separately reported guard-clean status describes the lifecycle. A failed accuracy or practical threshold is not a memory failure; unverified or duplicate history is not an accuracy score.
 
 Settings are bounded: maxTrials (1–12), maxStudyMs (1s–1h), remainingMs, cleanupReserveMs (at least 60s), practicalP90Ms, min/maxContextTokens and the normal fit estimator configuration. Stop on exact prior guard breach, incomplete/unknown/unmatched proof on the selected scope, failed quality/latency, duplicate attempts, a static policy ceiling, or exhausted budget. No automatic retries, no assumed cold cache, and no relaxation of memory safety. This is a planning/analysis entry point, not yet wired to automatic campaign dispatch.
+
+## Archived performance and exact replay
+
+Each length band, position, and task variant now reports independent sample
+counts and distributions (minimum, maximum, mean, p50, p90) for observed output
+length, prompt/prefill latency and throughput, decode latency and generation
+throughput, alongside end-to-end latency and TTFT. A missing native metric has
+`n: 0` and null statistics; no token rate is reconstructed from a missing timer.
+These are measured report fields, not cold-cache guarantees or a new
+cross-context rank.
+
+The existing scheduler still uses precisely the 36-case, three-length, two-seed
+protocol and unchanged launch, watchdog and duration limits. It now replays the
+exact unique requested case roster, native/runtime token counts and occupancy,
+sampling and comparison fingerprint before marking a context report matched.
+A summary-only `completed` or `verified` flag is insufficient. Adaptive and
+staged capacity summaries reuse this consistency replay, recompute the
+consecutive reliable threshold from exact cases, and require the existing full
+clean sampled lifecycle and exact scheduled study identity. Old incomplete or
+summary-only records remain visible as unverified evidence; they are not wrong
+answers, zeros, or rewritten historical observations. Genuine measured wrong
+answers remain measured. The replay is internal consistency checking, not
+independent hardware attestation; no new context job or data publication is
+enabled by this change.

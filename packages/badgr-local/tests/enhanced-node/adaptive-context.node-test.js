@@ -4,6 +4,7 @@ import {fileURLToPath} from 'node:url';
 import {planAdaptiveContext,CONTEXT_LADDER} from '../../src/enhanced/adaptive-context.js';
 import {planLongContextStudy,LONG_CONTEXT_PROTOCOL} from '../../src/enhanced/long-context.js';
 import {stableHash} from '../../src/enhanced/store.js';
+import {contextStudyFixture} from './helpers/context-study-fixture.js';
 const G=2**30,runtime='llama.cpp-cuda',scope={artifactSha256:'a'.repeat(64),workloadScope:'b'.repeat(64),studyGroupIdentity:'c'.repeat(64)};
 const model={format:'gguf',complete:true,weightBytes:1*G,shape:{architecture:'llama',layers:24,hiddenSize:2048,attentionHeads:16,kvHeads:4,keyHeadDim:128,valueHeadDim:128,contextLength:1048576,vocabSize:32768,metadataComplete:true,metadataSource:'gguf-header'}};
 const hardware={platform:'linux',architecture:'x64',memory:{totalBytes:16*G,availableBytes:12*G,unified:false},gpus:[{vendor:'nvidia',totalBytes:8*G,freeBytes:7.75*G,unified:false}],runtimes:{[runtime]:{available:true,version:'test-fixture'}}};
@@ -13,7 +14,7 @@ function row(contextTokens,{correct=true,latency=1000}={}){
  return {sha256:scope.artifactSha256,workloadScope:scope.workloadScope,status:'completed',studyMatched:true,studyIdentity,
  configuration:{studyKind:'context',studyIdentity,studyGroupIdentity:scope.studyGroupIdentity,workload:'long-context-retrieval-v1',contextTokens,contextStudy},
  memorySafety:{kind:runtime,breach:null,cleanup:{attempted:true,confirmed:true},killRequested:false,swapoutDelta:0,processSamples:3,devicePeakBytes:G,ceilingBytes:8*G,hostReserveBytes:G,minHostAvailableBytes:4*G,gpuReserveBytes:1,minGpuFreeBytes:G,residency:'gpu-reported-full',strictCudaEvidence:{state:'verified'},peakGpuProcessBytes:G},
- studyReport:{protocol:LONG_CONTEXT_PROTOCOL,completed:true,contextEvidence:{verified:true,contextTokens},results:plan.trials.map(s=>({...s,protocol:LONG_CONTEXT_PROTOCOL,fixtureVersion:'1.0.0',status:'scored',strictCorrect:correct,workloadDigest:stableHash(s),comparisonFingerprint:stableHash({s,test:true}),preflight:{source:'llama.cpp-chat-input-tokens',tokenCount:s.targetTokens},usage:{promptTokens:s.targetTokens,outputTokens:40},contextEvidence:{verified:true,protocol:LONG_CONTEXT_PROTOCOL,contextTokens,source:'llama.cpp-chat-input-tokens',nativeTokenCount:s.targetTokens,runtimePromptTokens:s.targetTokens,outputTokens:40},metrics:{elapsedMs:latency}}))}};
+ studyReport:contextStudyFixture(contextStudy,{correct,latency})};
 }
 test('ladder exposes 512 to 1Mi, stops actual protocol at 131072 without invented observations',()=>{
  assert.equal(CONTEXT_LADDER[0],512);assert.equal(CONTEXT_LADDER.at(-1),1048576);

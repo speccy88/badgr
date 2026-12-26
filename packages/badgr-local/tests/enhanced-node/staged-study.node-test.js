@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {contextStudyFixture,contextGuardFixture} from './helpers/context-study-fixture.js';
 import {stagedQueue,queueIdentity,promotionEvidence,enqueuePromotion,protectsArtifact,nextStageCell,reserveStageCell,settleStageCell,finishPromotion,stagedEnabled} from '../../src/enhanced/staged-study.js';
 const G=2**30,sha='a'.repeat(64),scope='scope',key='key',identity='exact';
 const settings={stagedStudy:true,researchMode:'balanced',researchKnobs:'all',benchmarkMode:'agent',promotionMode:'heldout',promotionMinStrict:.75,promotionMinCorrectPerMinute:1,promotionCases:8,stagedStudyHours:48,stagedStudyMinutes:15,contextTokens:4096,maxContextTokens:8192,fitPolicy:'safe-fit',maxMemoryGiB:8,binary:'llama-server'};
@@ -32,8 +33,8 @@ test('exact runtime identity and lifetime bound queue; unknown pending cleanup b
 test('context to predicted Taguchi only with verified evidence; context and sampling separate',()=>{
  const q=stagedQueue();enqueue(q);
  for(let i=0;i<2;i++){const cell=next(q);assert.equal(cell.studyKind,'context');reserveStageCell(q,cell,'context-'+i);
-  settleStageCell(q,{status:'completed',cleanupVerified:true,lifecycleId:'life'+i,metrics:{studyMatched:true,matched:true,repetitions:1,memorySafety:{breach:null,cleanup:{confirmed:true}},studyReport:{contextEvidence:{verified:true},validatedThreshold:{actualPromptTokenRange:{min:Math.floor(cell.contextTokens*.6)}}}}});}
- let cell=next(q);assert.equal(cell.studyKind,'sampling');assert.equal(cell.contextTokens,8192);assert.equal(q.active.contextRecommendation.reliablePromptTokens,4915);
+  settleStageCell(q,{status:'completed',cleanupVerified:true,lifecycleId:'life'+i,metrics:{studyMatched:true,matched:true,repetitions:1,memorySafety:contextGuardFixture(runtime),studyReport:contextStudyFixture(cell.contextStudy)}});}
+ let cell=next(q);assert.equal(cell.studyKind,'sampling');assert.equal(cell.contextTokens,8192);assert.equal(q.active.contextRecommendation.reliablePromptTokens,Math.floor(8192*.7));
  for(let i=0;i<10;i++){
   assert.ok(cell);reserveStageCell(q,cell,'sampling-'+i);settleStageCell(q,{status:'completed',cleanupVerified:true,lifecycleId:'s'+i,metrics:{studyMatched:true,matched:true,repetitions:2,strictSuccessRate:.75,correctTasksPerMinute:2,studyReport:{summary:{measured:8,attempted:8,wilson95:{lower:.3,upper:.9}}}}});cell=next(q);
  }
