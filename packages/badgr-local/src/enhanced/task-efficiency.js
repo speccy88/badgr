@@ -1,0 +1,102 @@
+/** Private descriptive task-efficiency evidence. Never used for ranking or admission. */
+import {distribution,wilson} from './statistics.js';
+import {stableHash} from './store.js';
+
+const NEVER_STARTED=new Set(['disabled','unsupported']);
+const MEASURED=new Set(['completed','model_failure','model_protocol_failure','timeout','budget_exceeded']);
+const OTHER_ATTEMPTS=new Set(['infrastructure_failure','infrastructure_error','cancelled']);
+const count=x=>Number.isSafeInteger(x)&&x>=0;
+const duration=x=>Number.isFinite(x)&&x>0;
+const sha=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+const finiteSum=xs=>{const sum=xs.reduce((a,b)=>a+b,0);return Number.isFinite(sum)?sum:null;};
+const countSum=xs=>{const sum=finiteSum(xs);return count(sum)?sum:null;};
+const success=t=>t.status==='completed'&&t.strictSuccess===true;
+const knownOutcome=t=>(MEASURED.has(t.status)||OTHER_ATTEMPTS.has(t.status))&&typeof t.strictSuccess==='boolean'&&(!t.strictSuccess||t.status==='completed');
+const observed=(xs,sum=finiteSum)=>{
+ const values=xs.filter(x=>x!==null),observedTotal=values.length?sum(values):null;
+ return {observed:values.length,expected:xs.length,observedTotal,total:values.length===xs.length?observedTotal:null,distribution:distribution(values)};
+};
+const rate=(n,d,scale)=>n!==null&&Number.isFinite(d)&&d>0&&Number.isFinite(scale*n/d)?scale*n/d:null;
+
+/** Exact native OpenAI-style counters, archived by runMission. No estimate from characters,
+ * requested budgets, visible content, latency/TPS, or zero-initialized missing stats. */
+function usage(t){
+ const missing={input:null,output:null,reasoning:null};
+ const s=t.stats;
+ if(!s||!count(s.iterations)||s.iterations===0||s.tokensReported!==true||s.usageTurns!==s.iterations||!Array.isArray(t.trace))return missing;
+ const turns=t.trace.filter(r=>r?.type==='model');
+ if(turns.length!==s.iterations)return missing;
+ const inputs=[],outputs=[],reasons=[];
+ for(const turn of turns){
+  const u=turn.usage;
+  if(!u||!count(u.prompt_tokens)||!count(u.completion_tokens))return missing;
+  if(u.total_tokens!==undefined&&(!count(u.total_tokens)||u.total_tokens!==u.prompt_tokens+u.completion_tokens))return missing;
+  inputs.push(u.prompt_tokens);outputs.push(u.completion_tokens);
+  const r=u.completion_tokens_details?.reasoning_tokens;
+  reasons.push(count(r)&&r<=u.completion_tokens?r:null);
+ }
+ const input=countSum(inputs),output=countSum(outputs);
+ if(input===null||output===null||s.promptTokens!==input||s.completionTokens!==output)return missing;
+ return {input,output,reasoning:reasons.every(count)?countSum(reasons):null};
+}
+
+/** Energy is optional, supplied only by a caller that independently verified a native
+ * meter receipt covering this exact mission interval. This module checks linkage and
+ * scope, not the physical meter. Existing archives have no such receipts. */
+function energyValue(t,e){
+ if(!e||e.method!=='measured-task-energy-v1'||e.boundary!=='entire-mission-elapsed-v1'||
+ !['whole-system','single-device'].includes(e.scope)||!sha(e.sourceSha256)||!sha(e.meterScopeSha256)||!sha(e.trialSha256)||
+ e.trialSha256!==stableHash(t)||!duration(e.joules))return null;
+ return e.joules;
+}
+
+/** One invocation/run scope only. Include every actual attempt (including errors and
+ * cancellation) in cost denominators; disabled/unsupported cases were never started.
+ * Not a replacement for strict quality statistics, which exclude infrastructure. */
+export function summarizeTaskEfficiency(trials,{expectedAttempts=null,verifiedEnergyByIndex=null}={}){
+ if(!Array.isArray(trials)||trials.some(t=>!t||typeof t!=='object'||Array.isArray(t)))throw new TypeError('Expected mission trial objects');
+ if(expectedAttempts!==null&&(!count(expectedAttempts)||expectedAttempts<trials.length))throw new TypeError('Invalid expected attempt count');
+ if(verifiedEnergyByIndex!==null&&(!Array.isArray(verifiedEnergyByIndex)||verifiedEnergyByIndex.length!==trials.length))throw new TypeError('Energy receipt index must match every trial');
+ const attempted=trials.map((trial,index)=>({trial,index})).filter(({trial})=>!NEVER_STARTED.has(trial.status));
+ const rows=attempted.map(({trial})=>trial),validOutcomes=rows.filter(knownOutcome),successes=validOutcomes.filter(success).length;
+ const allOutcomes=rows.length>0&&validOutcomes.length===rows.length;
+ const modelMeasured=validOutcomes.filter(t=>MEASURED.has(t.status));
+ const time=observed(rows.map(t=>duration(t.elapsedSeconds)?t.elapsedSeconds:null));
+ // The source of counters is an adapter, not a claim of physical/runtime equivalence.
+ // Never combine unknown or different sources to compute a token rate.
+ const adapters=new Set(rows.map(t=>typeof t.adapter==='string'&&t.adapter.trim()?t.adapter:null));
+ const runScopes=new Set(rows.map(t=>JSON.stringify([t.adapter??null,t.model??null,t.version??null,t.framework??null,t.frameworkVersion??null])));
+ const sameCounters=adapters.size===1&&!adapters.has(null)&&runScopes.size===1;
+ const counters=rows.map(usage);
+ const input=observed(counters.map(u=>u.input),countSum),output=observed(counters.map(u=>u.output),countSum);
+ const processed=observed(counters.map(u=>u.input===null||u.output===null?null:countSum([u.input,u.output])),countSum);
+ const reasoning=observed(counters.map(u=>u.reasoning),countSum);
+ if(!sameCounters)for(const x of [input,output,processed,reasoning]){x.total=null;x.observedTotal=null;x.distribution=distribution([]);}
+ const energy=observed(attempted.map(({trial,index})=>energyValue(trial,verifiedEnergyByIndex?.[index])));
+ const energyScopes=new Set(attempted.map(({index})=>verifiedEnergyByIndex?.[index]?.scope??null));
+ const meters=new Set(attempted.map(({index})=>verifiedEnergyByIndex?.[index]?.meterScopeSha256??null));
+ const energyScope=meters.size===1&&!meters.has(null)&&energyScopes.size===1&&!energyScopes.has(null)&&energy.total!==null?[...energyScopes][0]:null;
+ if(!energyScope){energy.total=null;energy.observedTotal=null;energy.distribution=distribution([]);}
+ const n=allOutcomes?successes:null;
+ return {
+  schema:'task-efficiency-v1',scope:'observed-mission-attempts-only',
+  coverage:{requested:expectedAttempts,recorded:trials.length,attempted:rows.length,notStarted:trials.length-rows.length,
+   knownOutcomes:validOutcomes.length,strictSuccesses:n,modelMeasured:modelMeasured.length,
+   modelFailures:modelMeasured.filter(t=>!success(t)).length,infrastructureOrCancelled:validOutcomes.filter(t=>OTHER_ATTEMPTS.has(t.status)).length,
+   strictSuccessFraction:allOutcomes?successes/rows.length:null,strictSuccessWilson95:allOutcomes?wilson(successes,rows.length):null,
+   // A supplied expected count is not a proof that the requested fixture set matches.
+   allRequestedRecorded:expectedAttempts===null?null:expectedAttempts===trials.length},
+  durationSeconds:{method:'sum-entire-mission-wall-time-v1',...time},
+  tokens:{method:'native-prompt-completion-usage-per-model-turn-v1',adapter:sameCounters?[...adapters][0]:null,compatibleSource:sameCounters,
+   prompt:input,generated:output,processed,reasoning,
+   // No native disaggregated counters available in current archive schema.
+   finalAnswer:null,toolInput:null,toolOutput:null},
+  energyJoules:{method:energyScope?'measured-task-energy-v1':null,scope:energyScope,...energy},
+  successfulTasksPerHour:rate(n,time.total,3600),
+  successfulTasksPerMillionGeneratedTokens:sameCounters?rate(n,output.total,1e6):null,
+  successfulTasksPerMillionProcessedTokens:sameCounters?rate(n,processed.total,1e6):null,
+  successfulTasksPerKWh:energyScope?rate(n,energy.total,3.6e6):null,
+  timingExcludes:'between-mission gaps, model load outside mission, suite setup outside mission',
+  comparison:'Descriptive only; compare matched guarded workload, runtime/harness, counter and measurement scope.'
+ };
+}

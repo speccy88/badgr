@@ -1,0 +1,72 @@
+# Measured task efficiency (private, descriptive)
+
+Agent runs now archive `summary.taskEfficiency` (including per-mode summaries).
+Existing archive recommendations derive the same additive object from their
+already-eligible matched trial records; existing ranking/sorting and public
+leaderboard bytes are unchanged. No historical records are rewritten. The
+reusable `summarizeTaskEfficiency(trials, options)` reads existing mission trial
+shapes, not runtime-smoke TPS records. It does not change the quality grader.
+
+## Denominators
+
+* Strict successful tasks are explicit completed strict passes only. Failed
+  tasks, budget exhaustion, timeouts, model-protocol errors and actual
+  infrastructure/cancelled attempts consume elapsed time in this descriptive
+  operational metric; disabled/unsupported not-started rows do not.
+  This operational success fraction is **not** the historical strict quality
+  rate (which excludes infrastructure). Unknown outcomes prevent rates.
+* Successful tasks/hour = 3600 × strict successes / total observed mission
+  elapsed seconds. Mission time includes generation, tools, objective grading
+  and cleanup within that mission. It excludes between-mission gaps, model
+  loading/suite setup outside mission; it is not wall-clock campaign throughput.
+* Successful tasks per million **generated** tokens = 1,000,000 × strict
+  successes / total completion tokens, including unsuccessful attempts.
+  Per million **processed** tokens instead divides by prompt + completion
+  tokens, including repeated context across turns. These are different metrics.
+* Successful tasks/kWh = 3,600,000 × strict successes / measured joules
+  over the same entire mission boundaries. Current task archives have no
+  complete native energy measurements, so this is null.
+
+Each denominator must be available for every actual attempted task to expose
+its ratio. Coverage, observed totals where sources are homogeneous, duration
+distribution (median, p95 using the existing linear-quantile convention,
+sample SD), and descriptive Wilson interval of operational pass fraction
+are separate fields. Wilson is descriptive under finite-case sampling, not a
+guarantee of performance on unrelated tasks. Unattempted requested cases are
+never secretly zero-score trials. A partial report only describes observed
+attempts; `allRequestedRecorded` checks count, not exact fixture completeness.
+Comparisons still require existing exact matched fixture/hardware/harness
+evidence. Never rank mixed protocols/operating conditions or extrapolate to
+unmeasured tasks. No coefficients weight quality, duration or resources.
+
+## Native token counts
+
+Existing archived model-turn `trace[].usage.prompt_tokens` and
+`completion_tokens` must be nonnegative safe integers and reconcile exactly
+with the trial's native aggregate stats and all observed iterations. Optional
+`total_tokens`, if present, must reconcile. Reasoning counts use actual native
+`completion_tokens_details.reasoning_tokens` on **every** turn, bounded by
+completion tokens. Reasoning is already included within completion tokens,
+not added twice. The managed scheduled adapter now retains this native
+counter when available. No token estimate from characters, requested budget,
+reasoning text, tool-call strings, or throughput. Final answer and tool input/
+output tokens are null because current adapters do not provide native
+disaggregated counters. Missing counts and partial/corrupt counters never
+turn into zero. Different adapters' counters are not pooled.
+
+## Future energy integration
+
+The optional `verifiedEnergyByIndex` array is **not** a meter reader or
+attestation verifier. Only an independently verified native measurement
+collector should supply it. Array positions must match exact trial order;
+each receipt requires `method: 'measured-task-energy-v1'`,
+`boundary: 'entire-mission-elapsed-v1'`, `scope: 'whole-system'|'single-device'`,
+`sourceSha256` of the independently verified raw receipt,
+`meterScopeSha256` identifying the precise meter/boundary and
+`trialSha256: stableHash(trial)`, and positive finite `joules`.
+All trials must use the same scope and meter identity. Device-only energy
+is not whole-system energy. The aggregator checks exact trial linkage and
+scope but cannot validate physical metering or provenance; no existing
+runtime/scheduler call supplies this optional field. Never derive joules
+from TDP, estimated wattage, tokens/s, unrelated performance test energy,
+or peak memory. No estimated energy or pricing is presented as measurement.

@@ -2,6 +2,7 @@
 import {stableHash} from './store.js';
 import {guardedLifecycleIndex,guardedLifecycleOK} from './matrix.js';
 import {missionSummary,pareto,pairedComparison} from './statistics.js';
+import {summarizeTaskEfficiency} from './task-efficiency.js';
 const excluded=new Set(['disabled','unsupported','infrastructure_failure','infrastructure_error','cancelled']);
 const categoryMap={
  conversation:['knowledge','general_knowledge','instruction_following','structured_json','french_language'],
@@ -46,7 +47,7 @@ export function recommendRuns(records,{workload='agent',sort='throughput',crossM
   const comparisonKey=stableHash({workload,matched,hardware:crossMachine?null:hw,...(p.profileConfig?.engineProfile?{engine:p.profileConfig.engineProfile,version:p.hardware?.runtimes?.[p.runtimeKind]?.version??null,optimization:p.profileConfig.optimization?{mode:p.profileConfig.optimization.mode,staticSha256:p.profileConfig.optimization.staticSha256??null,maxBytes:p.profileConfig.optimization.maxBytes}:null}:{})});
   const summary=missionSummary(trials);
   const row={runId:p.runId,model:p.model,framework:p.framework??'reference',hardware:hw,workload,comparability:'matched-case evidence only',
-   artifactIdentity:p.artifactId??null,artifactIdentitySource:p.artifactId?'operator-supplied':'unknown',strictRate:summary.strictRate,strictSuccesses:summary.strictSuccesses,cases:summary.trials,strictWilson95:summary.strictWilson95,correctTasksPerMinute:summary.correctTasksPerMinute,medianLatencySeconds:summary.latencySeconds.median,meanLatencySeconds:summary.latencySeconds.mean,
+   artifactIdentity:p.artifactId??null,artifactIdentitySource:p.artifactId?'operator-supplied':'unknown',strictRate:summary.strictRate,strictSuccesses:summary.strictSuccesses,cases:summary.trials,strictWilson95:summary.strictWilson95,taskEfficiency:summarizeTaskEfficiency(trials),correctTasksPerMinute:summary.correctTasksPerMinute,medianLatencySeconds:summary.latencySeconds.median,meanLatencySeconds:summary.latencySeconds.mean,
    trials:trials.map(t=>({caseId:t.id,seed:t.seed,strictSuccess:t.strictSuccess,status:t.status}))};
   if(!groups.has(comparisonKey))groups.set(comparisonKey,[]);groups.get(comparisonKey).push(row);
  }

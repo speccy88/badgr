@@ -295,7 +295,7 @@ function backendAdapter(backend,load,expected){
  return {kind:verifiedManagedAdapterKind(backend,load,expected),model:backend.model,async complete({messages,tools,seed,budget,signal}){
   let r;try{r=await backend.generate({messages,tools:tools.length?tools:undefined,maxTokens:budget.maxTokens,timeoutMs:budget.requestTimeoutMs,seed,temperature:budget.temperature,top_p:budget.topP,top_k:budget.topK,thinking:budget.thinking,signal})}
   catch(e){if(e instanceof BackendError&&['protocol_error','inference_error'].includes(e.code))throw new ModelProtocolError(e.message);throw new InfrastructureError(e.message)}
-  return {message:{role:'assistant',content:r.text??'',tool_calls:r.toolCalls??[]},usage:{prompt_tokens:r.usage?.promptTokens,completion_tokens:r.usage?.outputTokens},finishReason:r.finishReason,requestSettings:{temperature:budget.temperature,topP:budget.topP,topK:budget.topK,thinking:budget.thinking,maxTokens:budget.maxTokens,seed},metrics:r.metrics}
+  return {message:{role:'assistant',content:r.text??'',tool_calls:r.toolCalls??[]},usage:{prompt_tokens:r.usage?.promptTokens,completion_tokens:r.usage?.outputTokens,...(Number.isSafeInteger(r.usage?.reasoningTokens)&&r.usage.reasoningTokens>=0&&r.usage.reasoningTokens<=r.usage?.outputTokens?{completion_tokens_details:{reasoning_tokens:r.usage.reasoningTokens}}:{})},finishReason:r.finishReason,requestSettings:{temperature:budget.temperature,topP:budget.topP,topK:budget.topK,thinking:budget.thinking,maxTokens:budget.maxTokens,seed},metrics:r.metrics}
  }}
 }
 function persist(store,kind,payload){const row=envelope(kind,redact(payload));store.add(row);return row.id}
