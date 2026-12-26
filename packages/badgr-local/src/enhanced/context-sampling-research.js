@@ -2,7 +2,7 @@
  * full-residency guards, timed execution and verified cleanup. */
 import {stableHash} from './store.js';
 import {evaluateFitPolicy} from './fit-policy.js';
-import {reviewLongContextReport} from './long-context.js';
+import {reviewLongContextReport,reviewPartialLongContextReport} from './long-context.js';
 import {cleanContextGuard} from './adaptive-context.js';
 const FACTORS=['temperature','topP','topK'];
 const LEVELS=[[.2,.1,.7],[.95,.8,1],[20,10,40]];
@@ -75,15 +75,21 @@ export function planContextSampling({model,hardware,runtime,settings,baseLaunchC
 }
 export function contextCapacity(rows){
  const candidates=rows.filter(r=>r?.configuration?.studyKind==='context'),counts=new Map();for(const r of candidates){const c=r.configuration,key=c.studyGroupIdentity+':'+c.contextTokens;counts.set(key,(counts.get(key)??0)+1);}
- const measurements=[],unverified=[];
+ const measurements=[],unverified=[],partialObservations=[];
  for(const r of candidates){const c=r.configuration,g=r.memorySafety,contextTokens=c.contextTokens;
   let exactPlan=false;try{exactPlan=/^[a-f0-9]{64}$/.test(c.studyGroupIdentity??'')&&JSON.stringify(c.seeds)==='[42]'&&c.repetitions===1&&c.workload==='long-context-retrieval-v1'&&stableHash(c.contextStudy)===stableHash({protocol:'long-context-retrieval-v1',targetContextTokens:contextTokens,promptTargetFraction:.7,cases:2,seed:42})&&c.studyIdentity===studyIdentity({baseScope:c.studyGroupIdentity,contextTokens,contextStudy:c.contextStudy,sampling:c.sampling,seed:42,repetitions:1,workload:c.workload});}catch{}
-  if(!exactPlan||r.status!=='completed'||r.studyMatched!==true||r.studyIdentity!==c.studyIdentity||counts.get(c.studyGroupIdentity+':'+contextTokens)!==1||!Number.isSafeInteger(g?.ceilingBytes)||!cleanContextGuard(g,g.kind,g.ceilingBytes)){unverified.push({contextTokens,reason:'guard-or-study-identity-unverified'});continue;}
-  const replay=reviewLongContextReport({report:r.studyReport,contextStudy:c.contextStudy,contextTokens,requestSettings:c.sampling??{}});
+  if(!exactPlan||r.studyIdentity!==c.studyIdentity||counts.get(c.studyGroupIdentity+':'+contextTokens)!==1||!Number.isSafeInteger(g?.ceilingBytes)||!cleanContextGuard(g,g.kind,g.ceilingBytes)){unverified.push({contextTokens,reason:'guard-or-study-identity-unverified'});continue;}
+  const input={report:r.studyReport,contextStudy:c.contextStudy,contextTokens,requestSettings:c.sampling??{}};
+  if(r.status!=='completed'||r.studyMatched!==true){
+   const partial=r.status==='failed'&&r.studyMatched===false?reviewPartialLongContextReport(input):null;
+   if(partial?.verified)partialObservations.push({contextTokens,peakMemoryBytes:g.devicePeakBytes,...partial});
+   unverified.push({contextTokens,reason:'incomplete-study'});continue;
+  }
+  const replay=reviewLongContextReport(input);
   if(!replay.verified){unverified.push({contextTokens,reason:replay.reason});continue;}
   measurements.push({contextTokens,measuredPromptTokens:replay.measuredPromptTokens,correctRate:replay.correctRate,validatedThreshold:replay.validatedThreshold,lengths:replay.lengths,elapsedMs:r.studyReport.elapsedMs??null,peakMemoryBytes:g.devicePeakBytes});
  }
- return {maximumReliableContext:Math.max(0,...measurements.map(r=>r.validatedThreshold?.actualPromptTokenRange?.min??0))||null,measurements,unverified};
+ return {maximumReliableContext:Math.max(0,...measurements.map(r=>r.validatedThreshold?.actualPromptTokenRange?.min??0))||null,measurements,unverified,partialObservations};
 }
 const metricsOrder=(a,b)=>b.strictSuccessRate-a.strictSuccessRate||b.correctTasksPerMinute-a.correctTasksPerMinute;
 const observation=r=>({id:r.configuration.id,sampling:r.configuration.sampling,strictSuccessRate:r.strictSuccessRate,correctTasksPerMinute:r.correctTasksPerMinute,uncertainty:r.studyReport?.summary?.wilson95??null});

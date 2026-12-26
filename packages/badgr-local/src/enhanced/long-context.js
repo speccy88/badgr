@@ -311,14 +311,25 @@ function summarizeCurve(plan,results){
 const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 /** Replays the exact requested case roster and numeric evidence, not aggregate
  * flags. This is consistency validation, not independent native attestation. */
-export function reviewLongContextReport({report,contextStudy,contextTokens=contextStudy?.targetContextTokens,requestSettings={}}={}){
+function replayContextReport({report,contextStudy,contextTokens=contextStudy?.targetContextTokens,requestSettings={}}={},partial=false){
  const none={verified:false,reason:'context-case-evidence-unverified',measured:0,correctRate:null,validatedThreshold:null,lengths:[]};
  try{
   const plan=planLongContextStudy(contextStudy,contextTokens),settings=normalizeSettings(requestSettings),results=report?.results;
-  if(report?.protocol!==LONG_CONTEXT_PROTOCOL||report.completed!==true||report.contextEvidence?.verified!==true||report.contextEvidence.contextTokens!==contextTokens||!Array.isArray(results)||results.length!==plan.trials.length)return none;
+  if(report?.protocol!==LONG_CONTEXT_PROTOCOL||!Array.isArray(results)||results.length>plan.trials.length)return none;
+  if(partial){
+   if(report.completed!==false||!['partial','unsupported'].includes(report.status)||report.contextEvidence?.verified!==false||report.contextEvidence.contextTokens!==contextTokens)return none;
+  }else if(report.completed!==true||report.contextEvidence?.verified!==true||report.contextEvidence.contextTokens!==contextTokens||results.length!==plan.trials.length)return none;
   const matched=[],ids=new Set(),workloads=new Set();let source=null,version;
-  for(const spec of plan.trials){
-   const found=results.filter(r=>r?.seed===spec.seed&&r.variant===spec.variant&&r.position===spec.position&&r.targetTokens===spec.targetTokens);if(found.length!==1)return none;
+  for(const [index,spec] of plan.trials.entries()){
+   const same=r=>r?.seed===spec.seed&&r.variant===spec.variant&&r.position===spec.position&&r.targetTokens===spec.targetTokens;
+   // The actual runner appends in plan order; a partial report must be an exact prefix.
+   if(partial&&index>=results.length)break;
+   const found=partial?(same(results[index])?[results[index]]:[]):results.filter(same);if(found.length!==1)return none;
+   if(partial&&found[0].status==='unscored'){
+    const r=found[0];
+    if(r.protocol!==LONG_CONTEXT_PROTOCOL||r.fixtureVersion!==FIXTURE_VERSION||r.contextTokens!==contextTokens||r.maxOutputTokens!==spec.maxOutputTokens||r.safetyMarginTokens!==spec.safetyMarginTokens||r.contextEvidence?.verified!==false||r.strictCorrect!==null||r.accuracy!==null||!safeCode(r.reason))return none;
+    matched.push(r);continue;
+   }
    const r=found[0],e=r.contextEvidence,u=r.usage,p=r.preflight,caseId=`${LONG_CONTEXT_PROTOCOL}/${spec.variant}/${spec.position}/seed-${spec.seed}/target-${spec.targetTokens}/ctx-${spec.contextTokens}`;
    if(r.protocol!==LONG_CONTEXT_PROTOCOL||r.fixtureVersion!==FIXTURE_VERSION||r.status!=='scored'||typeof r.strictCorrect!=='boolean'||r.caseId!==caseId||ids.has(caseId)||r.contextTokens!==contextTokens||r.maxOutputTokens!==spec.maxOutputTokens||r.safetyMarginTokens!==spec.safetyMarginTokens||JSON.stringify(normalizeSettings(r.settings))!==JSON.stringify(settings)||!digest(r.workloadDigest)||workloads.has(r.workloadDigest)||!digest(r.expectedDigest)||!digest(r.comparisonFingerprint))return none;
    if(e?.verified!==true||e.protocol!==LONG_CONTEXT_PROTOCOL||e.contextTokens!==contextTokens||!['llama.cpp-chat-input-tokens','llama.cpp-apply-template-tokenize-add-special'].includes(e.source)||p?.source!==e.source||!integer(p.tokenCount,1,spec.targetTokens)||e.nativeTokenCount!==p.tokenCount||e.runtimePromptTokens!==p.tokenCount||u?.promptTokens!==p.tokenCount||!integer(u.outputTokens,0,spec.maxOutputTokens)||e.outputTokens!==u.outputTokens||p.tokenCount+spec.maxOutputTokens+spec.safetyMarginTokens>contextTokens||spec.targetTokens-p.tokenCount>Math.max(64,Math.floor(spec.targetTokens*.03))||!finite(r.metrics?.elapsedMs,.001,600000))return none;
@@ -332,9 +343,17 @@ export function reviewLongContextReport({report,contextStudy,contextTokens=conte
    ids.add(caseId);workloads.add(r.workloadDigest);matched.push(r);
   }
   const summary=summarizeRows(matched),{byLength,validatedThreshold}=summarizeCurve(plan,matched);
+  if(partial){
+   if(report.status==='unsupported'&&(summary.measured!==0||matched.length>1))return none;
+   const coverage=(x,planned)=>({...x,planned,attempted:x.attempted??x.planned,unattempted:planned-(x.attempted??x.planned),unavailable:planned-x.measured});
+   return {verified:true,reason:null,completed:false,reportStatus:report.status,authenticatedHistory:false,rankEligible:false,scope:'partial-case-consistency-only',...coverage(summary,plan.trials.length),lengths:byLength.map(x=>{const {passed,fullVerified,...band}=x;return {...coverage(band,band.planned),byPosition:Object.fromEntries(Object.entries(band.byPosition).map(([k,v])=>[k,coverage(v,v.planned)])),byVariant:Object.fromEntries(Object.entries(band.byVariant).map(([k,v])=>[k,coverage(v,v.planned)]))};}),validatedThreshold:null};
+  }
   return {verified:true,reason:null,...summary,lengths:byLength,validatedThreshold};
  }catch{return none;}
 }
+export function reviewLongContextReport(input){return replayContextReport(input);}
+/** Descriptive partial replay only: never a completed study or capacity evidence. */
+export function reviewPartialLongContextReport(input){return replayContextReport(input,true);}
 export async function runLongContextStudy({backend,contextStudy={},contextTokens=contextStudy.targetContextTokens,requestSettings,sampling,signal,timeoutMs=120000,maxStudyMs=300000,tokenizer}={}){
  const t=performance.now(),results=[];
  let plan,settings;

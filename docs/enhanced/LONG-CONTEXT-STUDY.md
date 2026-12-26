@@ -109,3 +109,18 @@ answers, zeros, or rewritten historical observations. Genuine measured wrong
 answers remain measured. The replay is internal consistency checking, not
 independent hardware attestation; no new context job or data publication is
 enabled by this change.
+
+### Partial observations (descriptive only)
+
+An exact exported partial run with a clean matching guard can retain its measured
+case evidence. `context-capacity-plan --dry-run` exposes `partialObservation`
+(and context study summaries expose `partialObservations` when the report is
+present). Replay requires an exact ordered prefix of the planned case roster;
+scored cases must pass the existing token/accuracy/fingerprint consistency
+checks. Unscored attempts and never-attempted cases are counted separately;
+missing measurements have null rates/metrics, not zero. Counts and observed
+latency/speed are per requested length, position and variant. Partial correctness
+rates describe only measured cases, not the requested complete trial population.
+These are caller-export consistency checks, not authenticated archive evidence,
+rankable results, verified complete context capacity or a basis to advance the
+adaptive ladder. Existing full-study admission and scheduler behavior are unchanged.

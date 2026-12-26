@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Read-only advisory context ladder. No launch, model IO, network or archive mutation.
 import {evaluateFitPolicy} from './fit-policy.js';
-import {planLongContextStudy,LONG_CONTEXT_PROTOCOL,reviewLongContextReport} from './long-context.js';
+import {planLongContextStudy,LONG_CONTEXT_PROTOCOL,reviewLongContextReport,reviewPartialLongContextReport} from './long-context.js';
 import {stableHash} from './store.js';
 export const CONTEXT_LADDER=Object.freeze(Array.from({length:12},(_,i)=>512*2**i));
 export const CURRENT_CONTEXT_PROTOCOL_MAX=131072;
@@ -25,10 +25,15 @@ function analyse(row,contextTokens,{runtime,maxMemoryBytes,practicalP90Ms}){
  if(!cleanContextGuard(row.memorySafety,runtime,maxMemoryBytes))return {...none,stop:true};
  const guardClean={state:'yes',reason:'matched-clean-guard-evidence'};
  const c=row.configuration,report=row.studyReport;
- if(row.status!=='completed'||row.studyMatched!==true||!digest(row.studyIdentity)||row.studyIdentity!==c?.studyIdentity||c?.studyKind!=='context'||c.workload!=='long-context-retrieval-v1'||c.contextTokens!==contextTokens||!report||report.protocol!==LONG_CONTEXT_PROTOCOL)return {...none,guardClean,stop:true};
+ if(!digest(row.studyIdentity)||row.studyIdentity!==c?.studyIdentity||c?.studyKind!=='context'||c.workload!=='long-context-retrieval-v1'||c.contextTokens!==contextTokens||!report||report.protocol!==LONG_CONTEXT_PROTOCOL)return {...none,guardClean,stop:true};
  const expectedStudy={protocol:LONG_CONTEXT_PROTOCOL,targetContextTokens:contextTokens,promptTargetFraction:.7,cases:2,seed:42};
  if(!exact(c.contextStudy,expectedStudy))return {...none,guardClean,stop:true};
- const replay=reviewLongContextReport({report,contextStudy:expectedStudy,contextTokens,requestSettings:c.sampling??{}});
+ const input={report,contextStudy:expectedStudy,contextTokens,requestSettings:c.sampling??{}};
+ if(row.status!=='completed'||row.studyMatched!==true){
+   const partial=row.status==='failed'&&row.studyMatched===false?reviewPartialLongContextReport(input):null;
+   return {...none,guardClean,stop:true,...(partial?.verified?{partialObservation:partial}:{})};
+ }
+ const replay=reviewLongContextReport(input);
  if(!replay.verified)return {...none,guardClean,stop:true};
  const accepted={state:'yes',reason:'native-tokenizer-and-runtime-counts-reconciled'};
  const useful={state:replay.strictCorrect===replay.measured?'yes':'no',reason:'all-independent-retrieval-and-multihop-cases'};

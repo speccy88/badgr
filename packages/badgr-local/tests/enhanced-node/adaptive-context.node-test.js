@@ -62,6 +62,8 @@ test('actual CLI requires dry-run and returns next advisory without archive crea
   const run=(args)=>spawnSync(process.execPath,[fileURLToPath(cli),'enhance','context-capacity-plan','--config',config,...args],{encoding:'utf8',timeout:10000});
   const ok=run(['--dry-run']);assert.equal(ok.status,0,ok.stderr);
   const p=JSON.parse(ok.stdout);assert.equal(p.next.contextTokens,2048);assert.equal(p.executionAuthorized,false);
+  const partial=row(2048);partial.status='failed';partial.studyMatched=false;partial.studyReport.completed=false;partial.studyReport.status='partial';partial.studyReport.contextEvidence.verified=false;partial.studyReport.results=partial.studyReport.results.slice(0,12);
+  writeFileSync(config,JSON.stringify({...base,prior:[partial]}));const observed=run(['--dry-run']);assert.equal(observed.status,0,observed.stderr);const diagnostic=JSON.parse(observed.stdout);assert.equal(diagnostic.rows[0].partialObservation.measured,12);assert.equal(diagnostic.rows[0].partialObservation.authenticatedHistory,false);assert.equal(diagnostic.next,null);
   assert.notEqual(run([]).status,0);assert.notEqual(run(['--dry-run','--execute']).status,0);
  }finally{rmSync(dir,{recursive:true,force:true})}
 });
@@ -78,4 +80,10 @@ test('clean lifecycle alone does not establish stable, accepted, or fit context'
  const complete=planAdaptiveContext({...base,prior:[row(2048)]});assert.equal(complete.highestGuardedStableContext,2048);
  const breached=row(2048);breached.memorySafety.breach={code:'host_swap_pressure'};
  const b=planAdaptiveContext({...base,prior:[breached]}).rows[0];assert.equal(b.stable.state,'no');assert.equal(b.guardClean.state,'no');
+});
+
+test('read-only partial context observation cannot advance or prove useful/stable context',()=>{
+ const r=row(2048);r.status='failed';r.studyMatched=false;r.studyReport.completed=false;r.studyReport.status='partial';r.studyReport.contextEvidence.verified=false;r.studyReport.results=r.studyReport.results.slice(0,12);
+ const p=planAdaptiveContext({...base,prior:[r]});const b=p.rows.find(x=>x.contextTokens===2048);assert.equal(b.partialObservation.measured,12);assert.equal(b.partialObservation.planned,36);assert.equal(b.partialObservation.rankEligible,false);assert.equal(b.partialObservation.validatedThreshold,null);assert.equal(b.accepted.state,'unknown');assert.equal(b.stable.state,'unknown');assert.equal(p.highestUsefulMeasuredPromptTokens,null);assert.equal(p.next,null);
+ const bad=structuredClone(r);bad.memorySafety.cleanup.confirmed=false;assert.equal(planAdaptiveContext({...base,prior:[bad]}).rows.find(x=>x.contextTokens===2048).partialObservation,undefined);
 });
