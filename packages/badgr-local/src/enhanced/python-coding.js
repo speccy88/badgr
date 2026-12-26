@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Independent tool-free source-generation protocol; never invokes host Python.
-// Not yet a scheduler lane or a public contribution format.
+// Used by the restricted guarded scheduler/independent archive; this pure
+// grading module alone never grants dispatch or publication authority.
 import {createHash,randomUUID} from 'node:crypto';
-import {PodmanSandbox} from './agent.js';
+import {PodmanSandbox,validPythonCodingSubprocessResult} from './agent.js';
 import {stableHash} from './store.js';
 import {PYTHON_CASES} from './fixtures/python-coding.js';
 export {PYTHON_CASES};
@@ -57,10 +58,10 @@ export function matchPythonGroupOutput(stdout,marker,expected){
  if(typeof stdout!=='string'||typeof marker!=='string'||!/^BADGR_PYTHON_[a-f0-9-]+$/.test(marker)||!stdout.startsWith(marker+':')||!stdout.endsWith('\n'))return false;
  const raw=stdout.slice(marker.length+1,-1);if(/[\r\n]/.test(raw))return false;const observed=comparableJson(raw),wanted=comparableJson(JSON.stringify(expected));return observed!==null&&wanted!==null&&JSON.stringify(observed)===JSON.stringify(wanted);
 }
-// Closure assertions must originate from the future direct-text guarded runner.
+// Closure assertions must originate from the owned direct-text guarded runner.
 // This module cannot authenticate that external lifecycle: publication=false.
 export function validatePythonCodingProvenance(p){req(p&&p.protocol===PYTHON_PROTOCOL&&p.protocolDigest===PYTHON_PROTOCOL_DIGEST&&p.effectiveConfigDigest===PYTHON_CONFIG_DIGEST,'Exact Python coding protocol/config required');req([p.artifactSha256,p.runtimeIdentityDigest,p.sourceClosureDigest,p.executionIsolationDigest,p.hardwareIdentityDigest].every(hex),'Exact runtime/artifact/source/hardware/isolation required');req(typeof p.runtimeKind==='string'&&p.runtimeKind.length>0&&p.runtimeKind.length<=100&&typeof p.modelAlias==='string'&&p.modelAlias.length>0&&p.modelAlias.length<=180&&/^sha256:[a-f0-9]{64}$/.test(p.sandboxImageId),'Exact runtime, model and pinned sandbox image required');req(p.directTextVerified===true&&p.toolsDisabledVerified===true&&p.externalNetworkDeniedVerified===true&&p.independentTurnsVerified===true&&p.watchdogArmed===true,'Trusted direct closed-book runner evidence required');return true;}
-function resultShape(r){return r&&typeof r.ok==='boolean'&&Number.isInteger(r.exitCode)&&typeof r.stdout==='string'&&typeof r.stderr==='string';}
+export function pythonGroupDisposition(result,marker,expected){if(!validPythonCodingSubprocessResult(result))return 'unmeasured';return result.ok&&matchPythonGroupOutput(result.stdout,marker,expected)?'passed':'failed';}
 const uuid=v=>typeof v==='string'&&/^[a-f0-9-]{36}$/.test(v);
 const clean=c=>c?.containerRemoveExitCode===0&&c.containerExistsExitCode===1&&c.workspaceLstatCode==='ENOENT';
 function groupRow(index,status){return {index,measured:status==='passed'||status==='failed',passed:status==='passed'?true:status==='failed'?false:null,status};}
@@ -80,8 +81,8 @@ export async function gradePythonCodingTrial({caseId,response,provenance,signal}
   deadline.throwIfAborted();const marker='BADGR_PYTHON_'+randomUUID(),code='INPUT_JSON='+JSON.stringify(JSON.stringify(g.args))+'\nMARKER='+JSON.stringify(marker)+'\n'+HARNESS;
   const execution=await sandbox.executePythonCodingGroup({source:parsed.source,code,timeoutMs:PYTHON_CONFIG.groupTimeoutMs,signal:deadline});deadline.throwIfAborted();
   req(uuid(execution.containerNonce)&&uuid(execution.workspaceNonce)&&clean(execution.cleanup),'Python coding judge cleanup proof unavailable');const r=execution.result;
-  const status=!resultShape(r)?'unmeasured':r.ok===true&&r.exitCode===0&&matchPythonGroupOutput(r.stdout,marker,g.expected)?'passed':'failed';groups.push(groupRow(i,status));
-  groupReceipts.push({schema:1,caseId,caseHash:base.caseHash,requestDigest:base.requestDigest,responseDigest:stableHash(response),sourceDigest:parsed.sourceDigest,index:i,inputDigest:stableHash(g.args),disposition:status,sandbox:{verified:isolation.verified,imageId:isolation.imageId,adapter:isolation.adapter,memoryMiB:isolation.memoryMiB,cpus:isolation.cpus,maxPids:isolation.maxPids},execution:{...execution,marker}});
+  const status=pythonGroupDisposition(r,marker,g.expected);groups.push(groupRow(i,status));
+  groupReceipts.push({schema:1,caseId,caseHash:base.caseHash,requestDigest:base.requestDigest,responseDigest:stableHash(response),sourceDigest:parsed.sourceDigest,index:i,inputDigest:stableHash(g.args),disposition:status,sandbox:{verified:isolation.verified,imageId:isolation.imageId,adapter:isolation.adapter,memoryMiB:isolation.memoryMiB,cpus:isolation.cpus,maxPids:isolation.maxPids},execution:{...execution,result:status==='unmeasured'?null:r,marker}});
 
  }
  return {...base,status:groups.every(g=>g.measured)?'measured':'partial-unmeasured',sourceDigest:parsed.sourceDigest,format:parsed.format,formatCompliant:parsed.formatCompliant,groupReceipts,sandboxVerification:isolation.verification,groups};
