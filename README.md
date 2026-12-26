@@ -26,6 +26,8 @@ It is for local-model enthusiasts, developers, and researchers who want to know 
 
 See the [engine platform guide](docs/enhanced/engine-platform.md) for the new inference engine inventory, capability evidence, and guarded-workflow boundaries.
 
+See the [implementation and measurement status](docs/enhanced/IMPLEMENTATION-STATUS.md) for which protocols are implemented, which have actual published measurements, and what remains gated or unavailable.
+
 ## Design philosophy
 
 - **Local-first, not cloud-dependent.** Benchmarking does not require an account, an external GPU service or a hosted fallback. The enhanced dashboard binds to loopback.
