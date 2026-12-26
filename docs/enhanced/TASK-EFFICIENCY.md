@@ -93,3 +93,17 @@ aggregate. Even a complete requested-count receipt is not proof of matched
 fixtures, guard, effective configuration or same measurement scope. A mixed
 adapter/model/protocol/framework/version pool refuses aggregate costs and
 rates rather than producing a pooled figure; coverage remains diagnostic.
+
+## Public archive view (narrower denominator)
+
+The public dashboard exposes a separate Task efficiency view using only the
+archived agent summary's measured-case count, strict successes and positive
+elapsedSeconds. The descriptive ratio is 3600 × strict successes / measured
+task seconds, including measured failures. These legacy summaries cannot
+recover excluded infrastructure attempt time, full lifecycle time, exact
+generated/reasoning tokens or energy; this is not full operational cost per
+success. No historical bytes change, no score/rank/estimate is introduced.
+Only actual measured agent reports appear; runtime-only reports do not become
+task outcomes. The filters preserve separate workload and coverage. Zero
+strict successes with a real positive elapsed denominator yields zero; absent
+measurements are not converted into zero.

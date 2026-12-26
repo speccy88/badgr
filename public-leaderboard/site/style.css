@@ -46,3 +46,7 @@ table{min-width:2350px}th{white-space:normal;min-width:105px}th:nth-child(-n+4){
 #evidence-table th:nth-child(3){width:22%}
 #evidence-table th:nth-child(4){width:27%}
 #evidence-table .run-details{max-width:none}
+#efficiency-table{min-width:760px;table-layout:fixed}
+#efficiency-table[hidden]{display:none}
+#efficiency-table th{min-width:0}
+#efficiency-table th:first-child{width:27%}
