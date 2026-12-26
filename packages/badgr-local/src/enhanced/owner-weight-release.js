@@ -1,4 +1,4 @@
-import {freshDualMutationVeto} from './dual-rating-retention.js';
+import {assertManagedMutationSafe} from './dual-rating-retention.js';
 // SPDX-License-Identifier: Apache-2.0
 // Explicit one-copy owner-approved release. Never invoked by automation.
 import fs from 'node:fs/promises';
@@ -42,7 +42,7 @@ export async function reviewOwnerWeightRelease({home,store,sha,expected,authoriz
   const stateFile=path.join(home,'automation-state.json'),st=await exactStat(o=>fs.lstat(stateFile,o));
   requireProof(safeFile(st)&&(st.mode&0o077)===0&&st.size<=64*2**20,'Private exact automation state required');
   const state=JSON.parse(await fs.readFile(stateFile,'utf8'));requireProof(state.schema===1&&state.owned&&state.attempts,'Invalid automation state');
-  requireProof(!freshDualMutationVeto({store,state,artifactSha:sha,operation:'owner-weight-release'}).veto,'Dual rating retention veto');
+  assertManagedMutationSafe({store,state,artifactSha:sha,operation:'owner-weight-release'});
   const source=await verifySource({signal:stop});requireProof(validSourceProof(source),'Verified clean runner source unavailable');
   const prove=(s,db)=>{
    const b=domainReacquisitionBlocks(s,db);requireProof(!b.unknown&&!b.globalUnsettled&&!b.retirementUnsettled&&!b.blocked.has(sha),'Unresolved or permanently retired artifact protected');
@@ -71,7 +71,7 @@ export async function reviewOwnerWeightRelease({home,store,sha,expected,authoriz
   requireProof(digest===confirmDigest,'Owner weight release confirmation digest changed');
   requireProof(eq(await verifySource({signal:stop}),source)&&await current()&&sameFullMetadata(st,await exactStat(o=>fs.lstat(stateFile,o)))&&eq(JSON.parse(await fs.readFile(stateFile,'utf8')),state),'Source/file/state changed before release intent');
   requireProof(eq(prove(state,store),evidence),'Archive changed before release intent');deadline();
-  requireProof(!freshDualMutationVeto({store,state,artifactSha:sha,operation:'owner-weight-release'}).veto,'Dual rating retention veto');
+  assertManagedMutationSafe({store,state,artifactSha:sha,operation:'owner-weight-release'});
   const intent=envelope('plan',{kind:OWNER_RELEASE_INTENT,artifactId:'sha256:'+sha,confirmDigest,review,publisher,proof:evidence,priorOwned:own});
   store.add(intent);state.ownerWeightReleases??={};state.ownerWeightReleases[sha]={phase:'owner-weight-release-intent',artifactSha:sha,intentId:intent.id};
   atomicPrivateJson(stateFile,state);
@@ -90,7 +90,7 @@ export async function reviewOwnerWeightRelease({home,store,sha,expected,authoriz
     // Linux proc-fd directory anchor prevents parent-directory substitution.
     // No asynchronous boundary between replay, final lstat, and unlink.
     replay();const anchor='/proc/self/fd/'+directory.fd+'/'+path.basename(own.file),finalFile=lstatSync(anchor),finalDir=fstatSync(directory.fd);
-    requireProof(safeFile(finalFile)&&sameFullMetadata(before,finalFile)&&safeFile(lstatSync(own.file))&&sameFullMetadata(before,lstatSync(own.file))&&sameFullMetadata(dirBefore,finalDir)&&safeDir(finalDir)&&sameFullMetadata(published,lstatSync(stateFile))&&realpathSync(anchor)===own.file&&realpathSync(dir)===dir&&readdirSync(dir).length===1,'Final anchored release identity changed');requireProof(!freshDualMutationVeto({store,state,artifactSha:sha,operation:'owner-weight-release'}).veto,'Dual rating retention veto');deadline();unlinkSync(anchor);await directory.sync();
+    requireProof(safeFile(finalFile)&&sameFullMetadata(before,finalFile)&&safeFile(lstatSync(own.file))&&sameFullMetadata(before,lstatSync(own.file))&&sameFullMetadata(dirBefore,finalDir)&&safeDir(finalDir)&&sameFullMetadata(published,lstatSync(stateFile))&&realpathSync(anchor)===own.file&&realpathSync(dir)===dir&&readdirSync(dir).length===1,'Final anchored release identity changed');assertManagedMutationSafe({store,state,artifactSha:sha,operation:'owner-weight-release'});deadline();unlinkSync(anchor);await directory.sync();
     const after=await directory.stat();requireProof(after.dev===dirBefore.dev&&after.ino===dirBefore.ino,'Release directory identity changed after unlink');
     try{await fs.lstat(anchor);throw Error('Anchored path still exists');}catch(e){if(e.code!=='ENOENT')throw e;}
    }finally{await directory.close();}

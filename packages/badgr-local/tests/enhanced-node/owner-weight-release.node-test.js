@@ -118,3 +118,19 @@ run('late dual orphan after explicit owner release intent vetoes anchored unlink
  assert.equal((await fs.stat(f.file)).size,size);
  }finally{await cleanup(f);}
 });
+
+run('existing exact owner release approval cannot unlink after a late unresolved Python session intent',async()=>{
+ const f=await fixture();try{
+  const r=await reviewOwnerWeightRelease(f.args);assert.equal(r.status,'reviewable-owner-weight-release');
+  const {PYTHON_SESSION_INTENT}=await import('../../src/enhanced/python-session-safety.js'),{PYTHON_PROTOCOL,PYTHON_PROTOCOL_DIGEST,PYTHON_CONFIG_DIGEST}=await import('../../src/enhanced/python-coding.js');
+  const id='a'.repeat(64),sourceDigest='b'.repeat(64),other='c'.repeat(64);
+  const select=f.add('plan',{kind:'dual-rating-selection-proof-v1'});
+  const intent=envelope('plan',{kind:PYTHON_SESSION_INTENT,schema:1,automationIdentity:id,artifactId:'sha256:'+other,protocol:PYTHON_PROTOCOL,protocolDigest:PYTHON_PROTOCOL_DIGEST,configDigest:PYTHON_CONFIG_DIGEST,selection:{id:select.id,digest:stableHash(select)},deadline:Date.now()-1000,profileId:'python-'+id,candidateId:'synthetic',jobKey:'d'.repeat(64),sourceDigest,hardwareDigest:'e'.repeat(64)},{id:'python-intent-'+id,at:new Date(Date.now()-60000).toISOString()});
+  f.store.add(intent);const before=stableHash(f.state),life=stableHash(f.store.get(f.life.id));
+  await assert.rejects(reviewOwnerWeightRelease({...f.args,confirmDigest:r.digest}),/Python session cleanup veto: python-session-cleanup-unresolved/);
+  assert.equal((await fs.stat(f.file)).size,size);
+  assert.equal(stableHash(JSON.parse(await fs.readFile(f.stateFile,'utf8'))),before);
+  assert.equal(stableHash(f.store.get(f.life.id)),life);
+  assert.equal(f.store.list({payloadKind:'python-coding-finalization'}).length,0);
+ }finally{await cleanup(f);}
+});
