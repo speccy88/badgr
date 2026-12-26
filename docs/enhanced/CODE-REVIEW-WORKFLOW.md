@@ -1,0 +1,13 @@
+# Paired authored-repair workflow experiment
+
+Run `badgr enhance code-review-workflow --config FILE --dry-run` to inspect the fixed study. Configuration:
+
+```json
+{"generator":{"model":"local-generator","baseUrl":"http://127.0.0.1:8080/v1"},"auditor":{"model":"local-auditor","baseUrl":"http://127.0.0.1:8081/v1"}}
+```
+
+Explicit `--execute` contacts already attached local endpoints; it never starts models, installs software or runs generated code. Only canonical loopback endpoints, no credentials, proxies, redirects or tools. Distinct aliases do **not** establish distinct weights or native engine/hardware. The fixed original Code Auditor subset covers seven categories and clean controls. Grading executes only code-owned authored repair alternatives, not arbitrary proposed repairs or generated source.
+
+Both arms use three requests (initial generator, either self-review or independent-alias review, generator correction) with the same requested per-stage token cap/seed/timeout and alternating order. The one-pass initial outcomes/cost are separately reported and are **not** an equal-budget baseline. Requests are capped at 42 and stop at the eight-minute overall deadline; actual used budget and all attempted failure durations are recorded. Only strict typed findings are shared, not free-form output or grader feedback. Actual usage counters are recorded when valid; missing totals remain null and observed subtotals expose coverage. Native counts across different roles may use different tokenizers and are not a common-tokenizer throughput measurement. No energy or physical measurements are inferred.
+
+Private plan archive receipts link reservation, pre-request intent, typed terminal stage, arm and run in order by digest. Each write gets readback before any further request. Interrupted intent remains unresolved evidence; there is no auto replay or automatic scheduler integration. Existing home/schedule locks prevent simultaneous managed jobs from this same home; attached servers may have other clients outside those locks. Only all 14 completed arms admit a descriptive paired comparison. Failed or incomplete execution has null comparison; model format failures are measured separately from transport/infrastructure failures. No public rating or rank. Tests are scripted transport fixtures, not physical model results.

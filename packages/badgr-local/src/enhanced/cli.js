@@ -60,6 +60,8 @@ Usage: badgr enhance <command> [options]
                                Manual pinned MLX-LM pp512/tg128 under native owned guard
   tune --config FILE            Bounded measured successive halving
   agent --config FILE           Run synthetic reference-agent suite with isolation
+  code-review-workflow --config FILE --dry-run|--execute
+                               Paired authored repair study, attached local aliases
   code-auditor --config FILE --dry-run|--execute
                                Independent synthetic code review, attached local endpoint only
   plan --config FILE --dry-run  Build a bounded new-model review queue; no downloads
@@ -130,7 +132,7 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','mlx-owned-study','tune','agent','code-auditor','plan','scheduled-run','general-export','javascript-coding','sync-serve','sync-push','framework-probe','calibrate']);
+const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','mlx-owned-study','tune','agent','code-auditor','code-review-workflow','plan','scheduled-run','general-export','javascript-coding','sync-serve','sync-push','framework-probe','calibrate']);
 const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
@@ -173,6 +175,21 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
    store=await openStore(dir);const result=reviewEngineVersion({store,baselineBuild,candidateBuild});say(JSON.stringify(result,null,2));return ['archive-evidence-unverified','archive-bound-exceeded'].includes(result.status)?2:0;
   }
   const c=configFile(o.config),print=x=>say(JSON.stringify(x,null,2));
+  if(command==='code-review-workflow'){
+   if(!Object.keys(o).every(k=>['home','config','dry-run','execute'].includes(k))||!!o['dry-run']===!!o.execute)throw Error('Select exactly one --dry-run or --execute');
+   const {codeReviewWorkflowPreview,runCodeReviewWorkflow}=await import('./code-review-workflow.js');
+   const preview=codeReviewWorkflowPreview(c);
+   if(o['dry-run']){print(preview);return 0;}
+   release=acquireLock(dir);let releaseSchedule;
+   try{
+    releaseSchedule=acquireLock(path.join(dir,'schedule'));store=await openStore(dir);
+    const {stableHash}=await import('./store.js');
+    const result=await runCodeReviewWorkflow({config:c,signal:abort.signal,append:payload=>{
+     const record=envelope('plan',payload);if(!store.add(record)||stableHash(store.get(record.id))!==stableHash(record))throw Error('Private ledger write/readback failed');
+    }});
+    print(result);return abort.signal.aborted?130:result.complete?0:2;
+   }finally{releaseSchedule?.();}
+  }
   if(command==='code-auditor'){
    if(!Object.keys(o).every(k=>['home','config','dry-run','execute'].includes(k))||!!o['dry-run']===!!o.execute)throw Error('Select exactly one --dry-run or --execute');
    if(!c||!Object.keys(c).every(k=>['model','baseUrl','apiKey'].includes(k))||typeof c.model!=='string'||!c.model.trim()||c.model.length>180||typeof c.baseUrl!=='string'||c.apiKey!==undefined&&typeof c.apiKey!=='string')throw Error('Code Auditor config requires exact local model and baseUrl; optional apiKey only');
