@@ -15,3 +15,36 @@ When dual work is active, it has precedence. The pending Python opportunity prot
 One immutable dispatch receipt is published before releasing the schedule lock to the sole guarded scheduler. A missing actual session intent, under both locks with independently verified session archive absence and the exact original source closure, can close as no-session-intent only; it is not a score or permission to rerun. A real intent can close only through existing exact session settlement replay. Any unresolved or malformed child/session history retains the independent cross-work cleanup veto; expiry is not cleanup proof. Completed/partial actual sessions never automatically replay. Untouched cutoff closure, no-session closure, and verified settlement all preserve exact historical evidence. The original guarded ordinary completion, same workload/owned file and existing retention permission must independently authorize any eventual ordinary unlink. No publication or rating is synthesized.
 
 Tests use actual private SQLite, archive reopen, both lock paths, synthetic guarded ordinary candidate/receipt and the actual opaque ticket path that refuses mismatched source before any child launch. They do not prove native inference quality or physical isolation on a machine. No live test is activated by source review.
+
+## Phase 2: read-only exact resume planning (not dispatched)
+
+The live default-off one-shot admission remains 43 minutes plus five seconds.
+A smaller advisory group cannot reduce that live gate. `planPythonResume` is
+an internal read-only helper for an already finalized partial cohort. It replays
+exact archived case/group receipts and actual owned-child settlement evidence,
+checks the original fixture prefix and immutable model/revision, source,
+hardware and owned artifact identity, and refuses orphan, incomplete,
+uncertain or mismatched evidence. The existing 8 GiB ceiling, 2 GiB host and
+768 MiB GPU reserves, and 200/1400 ms sampling remain unchanged. The candidate
+roster is at most two distinct artifacts; the eligible least-recently settled
+cohort is selected first, then fewer finalized cases and stable cohort identity.
+
+An advisory session plans at most four consecutive missing cases: 240 seconds
+load/collect, 180 seconds per case, 180 seconds seal and 5 seconds handoff.
+One case requires 10m05s and four cases 19m05s, conservative reservations rather
+than runtime guarantees. Saved run/job limits, remaining campaign budget,
+opportunity expiry and the absolute cutoff all apply. No acquisition, lock,
+retention change, ticket, intent, score, publication or dispatch occurs.
+
+Before live multi-session support, versioned coordinator intents must bind the
+exact cohort, parent opportunity, previous settlement digest and case roster
+with a unique session ordinal under both existing ownership locks. Every
+session needs a fresh code-owned branded ticket, exact native/sandbox/owned
+artifact proof, the existing guard and immutable reservations, positive child
+exit and process absence, independent archive and source closure, and a
+settlement before the next group is allowed. Unknown or interrupted history
+continues to block replay. Complete comparison requires all 12 distinct cases
+and 36 hidden groups; infrastructure failures are unmeasured, not zero. Legacy
+bare finalization records can be inspected but cannot establish public ranking.
+This advisory helper is not wired into automation or a CLI and has no actual
+physical or model-run validation.
