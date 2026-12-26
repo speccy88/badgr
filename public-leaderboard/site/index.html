@@ -21,7 +21,8 @@
 <label>Device<select id="hardware"></select></label><label>Model<select id="model"></select></label><label>Backend<select id="backend"></select></label><label>Runtime version<select id="version"></select></label>
 <label>Quantization<select id="quantization"></select></label><label>Architecture<select id="architecture"></select></label><label>Context tokens<select id="context"></select></label><label>Workload<select id="suite"></select></label><label>Similar recorded workload (informational)<select id="workload"></select></label><label>Exact protocol<select id="protocol"></select></label>
 <label>Maximum peak (GiB)<input id="max-peak" type="number" min="0" step="0.1" placeholder="Any"></label><label>Maximum ceiling (GiB)<input id="max-limit" type="number" min="0" step="0.1" placeholder="Any"></label>
-<label>Min generation tok/s<input id="min-speed" type="number" min="0" step="1" placeholder="Any"></label><label>Min any measured strict success %<input id="min-quality" type="number" min="0" max="100" step="1" placeholder="Any"></label>
+<label>Min generation tok/s<input id="min-speed" type="number" min="0" step="1" placeholder="Any"></label><label>Min strict success %<input id="min-quality" type="number" min="0" max="100" step="1" placeholder="Any"></label>
+<label>Quality threshold evidence<select id="quality-filter-scope"><option value="selected-complete">Selected complete reports</option><option value="any-measured">Any measured (mixed / partial)</option></select></label>
 <label>View<select id="view"><option value="decision">Decision view (exact configuration)</option><option value="grouped">Individual contributions</option><option value="observations">Raw observations</option></select></label>
 <label class="coverage-option"><input id="show-coverage-only" type="checkbox"> Show coverage-only configurations</label><label>Capability domain<select id="domain"></select></label><label>Complete domain protocol<select id="domain-protocol" disabled></select></label>
 <label>Columns<select id="columns"><option value="core">Core (compact)</option><option value="speed">Speed details</option><option value="quality">Quality details</option><option value="memory">Memory details</option><option value="all">All metrics</option></select></label>
@@ -30,6 +31,7 @@
 <p class="muted">Model release dates cite the original publisher, not quantization uploads or repository commits. Test recorded (UTC) is the actual archived benchmark result time; grouped rows show the latest known visible observation. Unknown dates sort last. Local time is displayed below UTC.</p>
 <p id="date-coverage" class="muted" role="status"></p>
 <p id="coverage-hidden" class="muted" role="status"></p>
+<p id="quality-filter-note" class="muted" role="status" hidden></p>
 <div class="sort-toolbar" aria-label="Ordering controls"><label>Sort by<select id="sort"></select></label><label>Direction<select id="direction"><option value="desc">Descending ↓</option><option value="asc">Ascending ↑</option></select></label><label>Then by (manual sort)<select id="secondary"></select></label>
 </div>
 <p class="muted">Cumulative coverage resume: distinct finalized multi-load measurements only. Partial coverage is informational; absent results remain unmeasured.</p>
