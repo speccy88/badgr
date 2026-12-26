@@ -64,6 +64,8 @@ Usage: badgr enhance <command> [options]
                                Paired authored repair study, attached local aliases
   code-auditor --config FILE --dry-run|--execute
                                Independent synthetic code review, attached local endpoint only
+  engineering-numerical --config FILE --dry-run|--execute
+                               Independent unit-aware engineering, paired EN/FR, attached local only
   plan --config FILE --dry-run  Build a bounded new-model review queue; no downloads
   schedule --dry-run            Print instructions only; never install a recurring task
   scheduled-run --config FILE [--dry-run]  Explicit guarded installed-GGUF workflow
@@ -132,7 +134,7 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','mlx-owned-study','tune','agent','code-auditor','code-review-workflow','plan','scheduled-run','general-export','javascript-coding','sync-serve','sync-push','framework-probe','calibrate']);
+const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','mlx-owned-study','tune','agent','code-auditor','engineering-numerical','code-review-workflow','plan','scheduled-run','general-export','javascript-coding','sync-serve','sync-push','framework-probe','calibrate']);
 const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
@@ -189,6 +191,16 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
     }});
     print(result);return abort.signal.aborted?130:result.complete?0:2;
    }finally{releaseSchedule?.();}
+  }
+  if(command==='engineering-numerical'){
+   if(!Object.keys(o).every(k=>['home','config','dry-run','execute'].includes(k))||!!o['dry-run']===!!o.execute)throw Error('Select exactly one --dry-run or --execute');
+   if(!c||!Object.keys(c).every(k=>['model','baseUrl','apiKey'].includes(k)))throw Error('Exact local engineering model and endpoint config required');
+   const {engineeringPreview,createEngineeringAdapter,runEngineeringNumerical}=await import('./engineering-numerical.js');
+   const adapter=createEngineeringAdapter(c),preview=engineeringPreview();if(o['dry-run']){print(preview);return 0;}
+   release=acquireLock(dir);store=await openStore(dir);const runId=randomUUID(),{stableHash}=await import('./store.js');
+   const append=payload=>{const record=envelope('plan',safePayload(payload));if(!store.add(record)||stableHash(store.get(record.id))!==stableHash(record))throw Error('Private engineering archive write/readback failed');return record;};
+   const result=await runEngineeringNumerical({adapter,signal:abort.signal,onResult:trial=>append({kind:'engineering-numerical-trial-v1',runId,protocolSha256:preview.protocolSha256,trial})});
+   const {results,...summary}=result;print(append({kind:'engineering-numerical-run-v1',runId,...summary}));return abort.signal.aborted?130:summary.coverage.complete?0:2;
   }
   if(command==='code-auditor'){
    if(!Object.keys(o).every(k=>['home','config','dry-run','execute'].includes(k))||!!o['dry-run']===!!o.execute)throw Error('Select exactly one --dry-run or --execute');
