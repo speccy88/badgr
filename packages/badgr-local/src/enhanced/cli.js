@@ -64,6 +64,8 @@ Usage: badgr enhance <command> [options]
   schedule --dry-run            Print instructions only; never install a recurring task
   scheduled-run --config FILE [--dry-run]  Explicit guarded installed-GGUF workflow
   general-export --config FILE  Complete guarded General cohort, sanitized JSON only
+  javascript-coding --config FILE --dry-run|--execute
+                               Independent direct JS code tasks, strict pinned local container
   sync-serve --config FILE      Start authenticated result-only coordinator
   sync-push --config FILE       Push summary records to private coordinator
   framework-probe --config FILE Inspect optional agent framework
@@ -126,7 +128,7 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','tune','agent','code-auditor','plan','scheduled-run','general-export','sync-serve','sync-push','framework-probe','calibrate']);
+const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','tune','agent','code-auditor','plan','scheduled-run','general-export','javascript-coding','sync-serve','sync-push','framework-probe','calibrate']);
 const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
@@ -183,6 +185,18 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
    store.add(record);print(record);return abort.signal.aborted?130:summary.coverage.complete?0:2;
   }
   if(lockedCommands.has(command)||(['scheduled-run','download-model'].includes(command)&&!o['dry-run']))release=acquireLock(dir);
+  if(command==='javascript-coding'){
+   if(!Object.keys(o).every(k=>['home','config','dry-run','execute'].includes(k))||!!o['dry-run']===!!o.execute)throw Error('Select exactly one --dry-run or --execute');
+   if(!c||!Object.keys(c).every(k=>['model','baseUrl','apiKey','sandboxImageId','nodePath','nodeSha256','nodeVersion'].includes(k)))throw Error('Exact JS benchmark configuration required');
+   const {javascriptCodingPreview,runJavascriptCoding}=await import('./javascript-coding.js');
+   const preview=javascriptCodingPreview(c);
+   if(o['dry-run']){print(preview);return 0;}
+   release=acquireLock(dir);store=await openStore(dir);const runId=randomUUID();
+   const result=await runJavascriptCoding({config:c,signal:abort.signal,onResult:trial=>store.add(envelope('plan',safePayload({kind:'javascript-coding-trial-v1',runId,protocolSha256:preview.protocolSha256,trial})))});
+   const {trials,...summary}=result;
+   const record=envelope('plan',safePayload({kind:'javascript-coding-run-v1',runId,...summary}));store.add(record);print(record);
+   return abort.signal.aborted?130:summary.coverage.complete?0:2;
+  }
   if(command==='engine-discovery-status'||command==='engine-discover'){
    const {engineDiscoveryStatus,runEngineDiscoveryCycle}=await import('./engine-discovery-cycle.js');
    if(command==='engine-discovery-status'){print(await engineDiscoveryStatus({home:dir}));return 0;}
