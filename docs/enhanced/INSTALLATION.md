@@ -3,14 +3,14 @@
 Requirements: Git, Node 24 (Node 22.13+ minimum for the standard-library SQLite database), npm. macOS, Linux and Windows share the same JavaScript code. Hardware-specific binaries and isolation support differ.
 
 ```bash
-git clone https://github.com/speccy88/badgr.git
-cd badgr
+git clone https://github.com/speccy88/modelscout.git
+cd modelscout
 npm ci --ignore-scripts
 npm run test:enhanced
 node packages/badgr-local/bin/badgr-local.js enhance --help
 ```
 
-The repository remains Apache-2.0. Nothing installs a service or downloads model weights automatically; explicit download-model is a bounded operator action. The normal Badgr entrypoint may auto-start its own model, so use the explicit `enhance` subcommand for benchmarking without replacing an existing service. Once Badgr CLI is built/bundled, `badgr enhance` is equivalent to the checkout command.
+ModelScout remains Apache-2.0. The existing `badgr` executable, package names and private storage paths are retained for compatibility. Nothing installs a service or downloads model weights automatically; explicit download-model is a bounded operator action. The normal Badgr entrypoint may auto-start its own model, so use the explicit `enhance` subcommand for benchmarking without replacing an existing service. Once Badgr CLI is built/bundled, `badgr enhance` is equivalent to the checkout command.
 
 Choose the installed inference runtime separately:
 - Linux: matching llama.cpp binary for actual CPU instruction set and GPU driver, or a running local Ollama.

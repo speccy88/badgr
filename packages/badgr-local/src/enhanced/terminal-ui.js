@@ -1,4 +1,4 @@
-// Interactive Badgr Lab terminal client; no shell commands or JSON editing. SPDX-License-Identifier: Apache-2.0
+// Interactive ModelScout terminal client; no shell commands or JSON editing. SPDX-License-Identifier: Apache-2.0
 import {emitKeypressEvents} from 'node:readline';
 const TABS=['Overview','Compatibility ladder','Automation','Comparisons','Run history','Reports'];
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
@@ -245,7 +245,7 @@ export class TerminalUI {
   if(!has(this.controller,'updatePreference'))return;
   const save=n=>{
     const apply=()=>this.perform('Saving '+f.label,({signal})=>this.controller.updatePreference(f.key,n,{signal}));
-    if((f.confirm&&n===true&&v!==true)||(f.key==='ssdMode'&&n!==v&&n!=='off')||(f.key==='retention'&&n!==v&&n!=='keep-all')||(f.key==='ownedCachePolicy'&&n!==v&&n==='evict-reacquirable')){this.confirm(f.key==='retention'?'Change model weight retention? Only successfully tested and verified Badgr-owned downloads may be deleted; all benchmark records remain.':f.key==='ownedCachePolicy'?'Allow pressure-only eviction of future verified Badgr-owned downloads? Existing files, best models, and benchmark archives stay protected.':'Enable '+f.label+'?',apply);return;}
+    if((f.confirm&&n===true&&v!==true)||(f.key==='ssdMode'&&n!==v&&n!=='off')||(f.key==='retention'&&n!==v&&n!=='keep-all')||(f.key==='ownedCachePolicy'&&n!==v&&n==='evict-reacquirable')){this.confirm(f.key==='retention'?'Change model weight retention? Only successfully tested and verified ModelScout-owned downloads may be deleted; all benchmark records remain.':f.key==='ownedCachePolicy'?'Allow pressure-only eviction of future verified ModelScout-owned downloads? Existing files, best models, and benchmark archives stay protected.':'Enable '+f.label+'?',apply);return;}
     return apply();
   };
   if(f.type==='bool')return save(!v);
@@ -344,12 +344,12 @@ export class TerminalUI {
       'Rank│ '+('Model').padEnd(this.matrixLayout(group).modelWidth)+' │ '+this.matrixLayout(group).cols.map(c=>clip(c.label??c.key,9).padStart(9)).join(' │ ')];
   }
   if(this.screen===4)return ['Measured results from the private store. Enter opens a summary.'];
-  return ['PORTABLE RESULTS · Retention applies only to verified Badgr-owned model downloads. Archived results remain.'];
+  return ['PORTABLE RESULTS · Retention applies only to verified ModelScout-owned model downloads. Archived results remain.'];
  }
  frame(){
   const width=clamp(Number(this.output.columns)||100,48,160),height=clamp(Number(this.output.rows)||28,12,60);
   const line=s=>clip(s,width-1);
-  const top=[line('◇  BADGR BENCHMARK  /  LOCAL INFERENCE WORKBENCH'),line(TABS.map((v,i)=>i===this.screen?'['+(i+1)+' '+v+']':(i+1)+' '+v).join('   ')),line('─'.repeat(width-1)),...(this.snapshot.demo?[line('DEMONSTRATION ONLY · Fictional hardware and performance data')]:[])];
+  const top=[line('◇  ModelScout  /  LOCAL INFERENCE WORKBENCH'),line(TABS.map((v,i)=>i===this.screen?'['+(i+1)+' '+v+']':(i+1)+' '+v).join('   ')),line('─'.repeat(width-1)),...(this.snapshot.demo?[line('DEMONSTRATION ONLY · Fictional hardware and performance data')]:[])];
   const header=this.header().slice(0,Math.max(1,height-9)).map(line);
   const rows=this.rows();
   const slots=Math.max(2,height-top.length-header.length-4);
@@ -368,7 +368,7 @@ export class TerminalUI {
   if(this.job&&this.pendingExit)bottom[1]=line('Status: waiting for safe cancellation and cleanup.');
   const m=this.modal;
   if(m){
-    const modal=[line('BADGR BENCHMARK  /  '+(m.kind==='confirm'?'CONFIRM':m.kind==='detail'?'DETAILS':'EDIT')),line('-'.repeat(width)),line(m.title),''];
+    const modal=[line('ModelScout  /  '+(m.kind==='confirm'?'CONFIRM':m.kind==='detail'?'DETAILS':'EDIT')),line('-'.repeat(width)),line(m.title),''];
     if(m.kind==='confirm')modal.push('Press Y to confirm, N or Esc to cancel. Default: cancel.');
     if(m.kind==='input'){
       modal.push(line(m.help),line('> '+m.value.slice(0,m.cursor)+'|'+m.value.slice(m.cursor)),line(m.error??''),'Enter saves · Esc cancels · Backspace edits');
@@ -519,7 +519,7 @@ export const automationPreferenceFields=Object.freeze([
  {key:'promotionMinCorrectPerMinute',label:'Promotion minimum correct/min',type:'number',min:0,max:10000},
  {key:'maxJobMinutes',label:'Maximum trial job minutes (0 = cycle)',type:'int',min:0,max:120},
  {key:'ownedCachePolicy',label:'Owned cache pressure policy',type:'enum',choices:['retain','evict-reacquirable'],help:'Default retain. Opt-in allows pressure-only eviction of eligible future solely-owned downloads; best, imported files and archives are protected.'},
- {key:'retention',label:'Keep downloaded model weights',type:'enum',choices:['keep-all','delete-after-test','keep-best'],help:'Only verified downloads owned by Badgr can be removed. Original models and results remain.'},
+ {key:'retention',label:'Keep downloaded model weights',type:'enum',choices:['keep-all','delete-after-test','keep-best'],help:'Only verified downloads owned by ModelScout can be removed. Original models and results remain.'},
  {key:'fitPolicy',label:'Hardware fit strategy',type:'enum',choices:['safe-fit','maximum-capacity'],help:'safe-fit = conservative; maximum-capacity = absolute best capacity within physical guards and explicit size limits.'},
  {key:'runtime',label:'Inference runtime',type:'enum',choices:['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal']},
  {key:'minModelGiB',label:'Minimum model size (GiB)',type:'number',min:0,max:128},

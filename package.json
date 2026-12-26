@@ -3,7 +3,7 @@
   "private": true,
   "license": "Apache-2.0",
   "description": "Badgr Local: free open-source local AI with an OpenAI-compatible API, built-in skills and a private control panel. Includes the badgr CLI.",
-  "homepage": "https://github.com/speccy88/badgr",
+  "homepage": "https://github.com/speccy88/modelscout",
   "repository": {
     "type": "git",
     "url": "https://github.com/AiBadgr/badgr.git"

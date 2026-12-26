@@ -12,7 +12,7 @@ export function measuredChartRows(group){
 }
 function createSvg(title,subtitle,w,h){
  const svg=node('svg',{xmlns:NS,viewBox:'0 0 '+w+' '+h,width:w,height:h,role:'img','aria-label':title+'. '+subtitle,'font-family':'system-ui,sans-serif'});
- svg.append(node('rect',{width:w,height:h,rx:18,fill:palette.bg}),node('text',{x:27,y:33,fill:palette.cyan,'font-size':13,'font-weight':800,'letter-spacing':2},'◇ BADGR BENCHMARK'),node('text',{x:27,y:68,fill:palette.text,'font-size':24,'font-weight':900},title),node('text',{x:27,y:93,fill:palette.muted,'font-size':13},short(subtitle,110)));
+ svg.append(node('rect',{width:w,height:h,rx:18,fill:palette.bg}),node('text',{x:27,y:33,fill:palette.cyan,'font-size':13,'font-weight':800,'letter-spacing':2},'◇ ModelScout'),node('text',{x:27,y:68,fill:palette.text,'font-size':24,'font-weight':900},title),node('text',{x:27,y:93,fill:palette.muted,'font-size':13},short(subtitle,110)));
  return svg;
 }
 export function matchedPlot(group,{demo=false}={}){

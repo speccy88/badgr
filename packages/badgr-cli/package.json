@@ -32,7 +32,7 @@
   "engines": {
     "node": ">=20.10.0"
   },
-  "homepage": "https://github.com/speccy88/badgr",
+  "homepage": "https://github.com/speccy88/modelscout",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/AiBadgr/badgr.git",

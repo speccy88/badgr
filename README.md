@@ -1,8 +1,10 @@
-# Badgr Lab
+# ModelScout
 
 **A local AI benchmarking workbench for making informed model and hardware decisions.**
 
-Badgr Lab is an independent, Apache-2.0 fork of [AiBadgr/badgr](https://github.com/AiBadgr/badgr). It extends the original Badgr Local inference server and benchmark with an opt-in, reproducible benchmark runner: discover models for your hardware, select or automatically test unseen compatible variants, archive measurements, and explore hypothetical hardware before purchasing or upgrading.
+ModelScout (formerly Badgr Lab) is an independent, Apache-2.0 fork of [AiBadgr/badgr](https://github.com/AiBadgr/badgr). It extends the original Badgr Local inference server and benchmark with an opt-in, reproducible benchmark runner: discover models for your hardware, select or automatically test unseen compatible variants, archive measurements, and explore hypothetical hardware before purchasing or upgrading.
+
+The repository and Pages now use the ModelScout name. Existing `badgr` commands, package names, configuration, private archives and benchmark/protocol identities remain compatible; no historical evidence is renamed.
 
 It is for local-model enthusiasts, developers, and researchers who want to know not just how quickly a model generates tokens, but how reliably it completes a useful task on their own hardware.
 
@@ -30,7 +32,7 @@ See the [engine platform guide](docs/enhanced/engine-platform.md) for the new in
 - **Evidence over marketing.** Generation speed, prompt processing, first-response latency, task success and memory mean different things. Unknown values stay unavailable; simulated values are never presented as measurements.
 - **Fair comparison.** Rank only comparable task sets and settings. Preserve runtime, model, hardware, test version and workload identity. A fast model is not necessarily the best coding or agent model.
 - **Hardware-neutral.** Detect the machine where the program runs. User-defined profiles are hypothetical, not hard-coded machine benchmarks.
-- **Explicit resource ownership.** Unattended downloads and retention are opt-in. Only models downloaded and owned by Badgr may be removed; existing files and benchmark evidence are preserved. An OS schedule is created by the operator, not installed silently.
+- **Explicit resource ownership.** Unattended downloads and retention are opt-in. Only models downloaded and owned by ModelScout may be removed; existing files and benchmark evidence are preserved. An OS schedule is created by the operator, not installed silently.
 - **Keep the original spirit.** The dark navy/cyan interface carries forward the upstream benchmark's visual language. The existing Badgr Local control panel, legacy benchmark and functional interfaces remain available without promotional sign-up cards.
 
 ## Screenshots and interactive demonstration
@@ -77,7 +79,7 @@ Try the same fictional terminal demonstration in an interactive terminal with `n
 
 <img src="docs/enhanced/screenshots/mobile.png" alt="Responsive Badgr Lab overview on a narrow viewport, using fictional data" width="360">
 
-These are actual captures of the running browser and terminal interfaces in isolated demonstration mode. All models, metrics, hardware and prices in the screenshots are fictional or explicitly hypothetical; the demo's records cannot enter normal rankings or be exported as benchmark results.
+These are actual pre-rename captures (they retain the former Badgr Lab branding) of the running browser and terminal interfaces in isolated demonstration mode. All models, metrics, hardware and prices in the screenshots are fictional or explicitly hypothetical; the demo's records cannot enter normal rankings or be exported as benchmark results.
 
 ## Quick start
 
@@ -86,8 +88,8 @@ These are actual captures of the running browser and terminal interfaces in isol
 Install Git and Node.js **24 recommended** (22.13 or newer is required for enhanced SQLite). Run:
 
 ```bash
-git clone https://github.com/speccy88/badgr.git
-cd badgr
+git clone https://github.com/speccy88/modelscout.git
+cd modelscout
 npm ci --ignore-scripts
 node packages/badgr-local/bin/badgr-local.js enhance --help
 ```
@@ -198,4 +200,4 @@ Apache-2.0; see [LICENSE](LICENSE). This is an independent fork of the original 
 
 ## Community benchmark leaderboard
 
-The community benchmark registry lists measured hardware profiles and reviewed benchmark summaries across models, quantizations, runtime builds and matched workload protocols. Contribute a sanitized JSON summary by pull request using the [contribution guide](public-leaderboard/CONTRIBUTING.md). Explore the live [Badgr Community Benchmark Leaderboard](https://speccy88.github.io/badgr/). The GitHub Pages Actions workflow validates and publishes contributions merged into `main`.
+The community benchmark registry lists measured hardware profiles and reviewed benchmark summaries across models, quantizations, runtime builds and matched workload protocols. Contribute a sanitized JSON summary by pull request using the [contribution guide](public-leaderboard/CONTRIBUTING.md). Explore the live [ModelScout Community Benchmark Leaderboard](https://speccy88.github.io/modelscout/). The GitHub Pages Actions workflow validates and publishes contributions merged into `main`.

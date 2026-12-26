@@ -1,4 +1,4 @@
-# Contributing to Badgr Lab
+# Contributing to ModelScout
 
 Keep the upstream feature path working and keep the enhancement opt-in. Use focused changes, small commits, tests and source/license attribution. Do not introduce personal benchmark traces, machine-specific configs, real secrets or proprietary data. All new fixtures must be original synthetic exercises or clearly licensed, sanitized adaptations. Do not claim a runtime is validated solely on the basis of protocol mocks.
 

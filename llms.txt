@@ -1,8 +1,8 @@
-# Badgr Lab
+# ModelScout
 
 Independent Apache-2.0 fork of AiBadgr/badgr, focused on reproducible local inference benchmarking.
 
-- Checkout: https://github.com/speccy88/badgr
+- Checkout: https://github.com/speccy88/modelscout
 - [README and tutorial](README.md)
 - [Installation](docs/enhanced/INSTALLATION.md)
 - [Architecture](docs/enhanced/ARCHITECTURE.md)

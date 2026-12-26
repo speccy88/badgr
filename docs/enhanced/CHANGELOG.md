@@ -1,4 +1,4 @@
-# Badgr Lab development milestones
+# ModelScout development milestones
 
 - Upstream preservation: Apache-2.0 fork from recorded Badgr snapshot, reproducibility lockfile.
 - Core: versioned local SQLite, migration, collision checks, local resource locking, statistics, safe record exports, read-only responsive dashboard.

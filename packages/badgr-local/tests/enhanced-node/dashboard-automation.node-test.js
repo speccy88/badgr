@@ -38,7 +38,7 @@ test('automation dashboard uses same-origin token, validates writes, starts and 
   assert.equal((await post('cancel',{})).status,200);
   assert.equal(watchCount,1);
   assert.equal((await fetch(dashboard.url+'/automation-ui.js')).status,200);
-  assert.match(await fetch(dashboard.url).then(r=>r.text()),/Discover and benchmark/);
+  const page=await fetch(dashboard.url).then(r=>r.text());assert.match(page,/Discover and benchmark/);assert.match(page,/<title>ModelScout · Local AI benchmarking<\/title>/);assert.match(page,/<strong>ModelScout<\/strong>/);
  }finally{await dashboard?.close();rmSync(home,{recursive:true,force:true});}
 });
 test('demo forbids automation API even with a trusted origin',async()=>{

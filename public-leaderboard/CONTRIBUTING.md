@@ -1,10 +1,10 @@
-# Contribute a public Badgr benchmark
+# Contribute a public ModelScout benchmark
 
 This registry accepts **small, reviewable JSON benchmark summaries through pull requests**. It does not accept private exports, source conversation history, API keys, model files, prompts, raw tool traces, log files, hostnames, IPs, local paths, user or contributor identifiers, or proprietary data. GitHub itself normally records the PR author's account; the leaderboard never collects/displays it as a benchmark field.
 
 ## Export privately, convert locally, and review
 
-Use a completed owned scheduled Badgr run where independent memory watchdog telemetry confirms the full lifecycle, including successful cleanup. CUDA requires strict full GPU residency. Never publish a failed/aborted run as a completed result. A measured failed *task* within a complete agent benchmark counts against accuracy; it is not removed.
+Use a completed owned scheduled ModelScout run where independent memory watchdog telemetry confirms the full lifecycle, including successful cleanup. CUDA requires strict full GPU residency. Never publish a failed/aborted run as a completed result. A measured failed *task* within a complete agent benchmark counts against accuracy; it is not removed.
 
 1. Export the private archive outside your repository:
 
@@ -12,9 +12,9 @@ Use a completed owned scheduled Badgr run where independent memory watchdog tele
    badgr enhance export --format json --file /path/to/private-badgr-export.json
    ```
 
-   Choose the appropriate private Badgr home if needed. **Do not copy the export to this repository.**
+   Choose the appropriate private ModelScout home if needed. **Do not copy the export to this repository.**
 
-2. Find the private ID of the completed `scheduled-result` plan record in your archive. Resolve the exact public model repository, immutable source revision and quantization; independently compare the model's SHA256 or publisher artifact checksum. Use the SHA of the Badgr source that actually ran the benchmark, not the latest commit if the runner was older.
+2. Find the private ID of the completed `scheduled-result` plan record in your archive. Resolve the exact public model repository, immutable source revision and quantization; independently compare the model's SHA256 or publisher artifact checksum. Use the SHA of the benchmark runner source that actually ran the benchmark, not the latest commit if the runner was older.
 
 3. From a local checkout:
 

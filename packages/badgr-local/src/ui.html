@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Badgr Local</title>
+<title>ModelScout · Local AI</title>
 <link rel="icon" type="image/png" href="/logo.png">
 <style>
   :root { color-scheme: dark; --bg:#07080c; --panel:#0d0f15; --raised:#12151d; --line:#1b1f2a; --line2:#272c3a; --text:#e9ebf1; --mute:#7c8396; --dim:#9aa1b3; --accent:#4c8dff; --accent2:#2f6fe4; --good:#34d399; }
@@ -117,7 +117,7 @@
 </head>
 <body>
 <header>
-  <h1>Badgr</h1>
+  <h1>ModelScout</h1>
   <nav role="tablist" aria-label="Views">
     <button role="tab" id="tab-overview" aria-selected="true" data-view="overview">Overview</button>
     <button role="tab" id="tab-models" aria-selected="false" data-view="models">Models</button>
@@ -266,7 +266,7 @@
       : unchecked.length ? 'Core tools are ready. Not checked yet: ' + unchecked.map(function (c) { return NOT_CHECKED[c.id]; }).join('; ') + '.'
       : level === 'unverified' ? 'Tools are ready. This model has not been verified with tools, so results may vary.' : '';
     function row(ok, done, doing) { return h('li', { style: 'padding:.15rem 0;color:' + (ok ? '#6ee7b7' : 'var(--dim)') }, ok ? '\u2713 ' + done : doing); }
-    return h('section', { class: 'card', id: 'setup-ready' }, h('h2', null, 'Badgr'), h('p', { class: 'sub' }, 'Your local AI is ready'),
+    return h('section', { class: 'card', id: 'setup-ready' }, h('h2', null, 'ModelScout'), h('p', { class: 'sub' }, 'Your local AI is ready'),
       h('ul', { id: 'ready-steps', style: 'list-style:none;padding:0;margin:.5rem 0' },
         row(true, 'Checked your computer'), row(true, 'Started your local model'),
         row(searchOk, 'Search is ready', 'Setting up search\u2026'), row(skillsOk, skillsText || 'Tools are ready', skillsText || 'Setting up tools\u2026')),
@@ -279,7 +279,7 @@
     var pct = dl && dl.totalBytes ? Math.min(100, Math.round(dl.doneBytes / dl.totalBytes * 100)) : null;
     var hw = st.hardware ? gb(st.hardware.ramBytes) + ' RAM' + (st.hardware.gpu ? ', ' + st.hardware.gpu : '') : null;
     function line(done, text, detail) { return h('li', { style: 'padding:.15rem 0;color:' + (done ? '#6ee7b7' : 'var(--dim)') }, (done ? '✓ ' : '• ') + text + (detail ? ' (' + detail + ')' : '')); }
-    var kids = [h('h2', null, 'Badgr'), h('p', { class: 'sub' }, failed ? 'Your local AI is not ready yet.' : 'Getting your local AI ready')];
+    var kids = [h('h2', null, 'ModelScout'), h('p', { class: 'sub' }, failed ? 'Your local AI is not ready yet.' : 'Getting your local AI ready')];
     if (!failed || st.hardware) kids.push(h('ul', { id: 'setup-steps', style: 'list-style:none;padding:0;margin:.5rem 0' },
       line(at > 0 || failed, 'Hardware detected', hw),
       line(at > 2 || (failed && st.model), 'Runtime configured'),
@@ -426,7 +426,7 @@
         var done = function (ok) { copied.textContent = ok ? 'Copied the settings' : 'Copy failed. Select the settings and copy them.'; };
         if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); }); else done(false);
       } }, 'Copy settings'),
-      h('p', { class: 'muted' }, 'Create, copy and revoke keys in Settings. Setup steps for each app are in the ', h('a', { href: 'https://github.com/speccy88/badgr/blob/main/docs/badgr-local.md', target: '_blank', rel: 'noopener' }, 'documentation'), '.'),
+      h('p', { class: 'muted' }, 'Create, copy and revoke keys in Settings. Setup steps for each app are in the ', h('a', { href: 'https://github.com/speccy88/modelscout/blob/main/docs/badgr-local.md', target: '_blank', rel: 'noopener' }, 'documentation'), '.'),
       g.remoteAccess ? null : h('p', { class: 'muted' }, 'Only for apps that run in Docker: they reach this computer from outside it, so turn on "Allow other computers" in Settings first (keys are still required) and restart Badgr Local.')));
 
     var apps = [h('h2', null, 'Applications and agents'),
@@ -1359,7 +1359,7 @@
     }
     if (app.container) kids.push(h('p', { class: 'muted', id: 'guide-container-note' }, CONTAINER_NOTE + (g.remoteAccess ? ' Other computers are currently allowed to connect.' : '')));
     if (app.untested) kids.push(h('p', { class: 'muted', id: 'guide-untested' }, 'This is a setup guide. Badgr has not tested ' + app.name + ' with Badgr Local yet, and does not install or start it for you.'));
-    kids.push(h('div', { class: 'row' }, h('a', { class: 'act quiet', id: 'guide-help', href: 'https://github.com/speccy88/badgr/blob/main/docs/badgr-local.md', target: '_blank', rel: 'noopener' }, 'Connection help'), h('span', { class: 'spacer' }), msg,
+    kids.push(h('div', { class: 'row' }, h('a', { class: 'act quiet', id: 'guide-help', href: 'https://github.com/speccy88/modelscout/blob/main/docs/badgr-local.md', target: '_blank', rel: 'noopener' }, 'Connection help'), h('span', { class: 'spacer' }), msg,
       h('button', { class: 'act', id: 'guide-done', onclick: function () { guide = null; lastKey = null; refresh(); } }, 'Done')));
     return kids;
   }

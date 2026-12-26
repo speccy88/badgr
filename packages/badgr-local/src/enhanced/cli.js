@@ -6,7 +6,8 @@ import {openStore,defaultEnhancedHome,envelope,acquireLock,recoverLock} from './
 import {createDashboard,csvRecords,htmlReport,markdownReport,svgReport} from './dashboard.js';
 import {planCandidates,scheduleGuide} from './workflow.js';
 
-const HELP=`Usage: badgr enhance <command> [options]
+const HELP=`ModelScout · local AI benchmarking
+Usage: badgr enhance <command> [options]
   automation-config [flags]     Inspect or save preferences (no JSON required)
   automation-status             Current cadence, best result and archive summaries
   automation-discover           Refresh compatible local/Hub candidates (metadata only)
@@ -218,7 +219,7 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
   if(command==='schedule'){if(!o['dry-run'])throw new Error('Schedule instructions require --dry-run. The CLI does not install permanent schedules.');print(scheduleGuide(c));return 0;}
   if(command==='dashboard'){
    dashboard=await createDashboard({dir,port:o.port===undefined?8765:Number(o.port)});
-   say('Badgr Lab: '+dashboard.url);
+   say('ModelScout: '+dashboard.url);
    await new Promise(resolve=>{abort.signal.addEventListener('abort',resolve,{once:true});if(abort.signal.aborted)resolve();});
    return 0;
   }

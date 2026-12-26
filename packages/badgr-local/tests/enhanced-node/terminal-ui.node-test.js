@@ -59,7 +59,7 @@ test('real run loop handles terminal keyboard events and restores raw mode on qu
  const {ui,input,output}=fixture();let rendered='';output.on('data',x=>rendered+=x.toString());
  const run=ui.run();await new Promise(r=>setTimeout(r,10));assert.equal(input.isRaw,true);
  input.emit('keypress','q',{name:'q'});assert.equal(await run,0);assert.equal(input.isRaw,false);
- assert.match(rendered,/BADGR BENCHMARK/);assert.match(rendered,/LOCAL LLM SHOWDOWN/);
+ assert.match(rendered,/ModelScout/);assert.match(rendered,/LOCAL LLM SHOWDOWN/);
 });
 test('no TTY fails without mutating input',async()=>{
  const {controller,input,output}=fixture();input.isTTY=false;
