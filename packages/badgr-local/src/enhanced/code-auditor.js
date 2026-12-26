@@ -110,6 +110,27 @@ function measuredMetrics(rows){
   latencySeconds:distribution(rows.map(r=>r.elapsedSeconds).filter(x=>Number.isFinite(x)&&x>0)),
   nativeUsage:Object.fromEntries(['promptTokens','generatedTokens','reasoningTokens'].map(k=>{const xs=rows.map(r=>r.usage?.[k]),observed=xs.filter(count);const total=observed.reduce((a,b)=>a+b,0);return [k,{observed:observed.length,total:rows.length&&observed.length===rows.length&&count(total)?total:null}];}))};
 }
+// Coverage includes the entire immutable requested roster, not only returned rows.
+// Nonresponding and unattempted cases remain unavailable; malformed observed
+// model responses are measured strict failures, not inferred finding counts.
+function auditCoverage(cases,rows){
+ const requested=cases.length,attempted=rows.length,measured=rows.filter(r=>r.status==='measured').length;
+ const unattempted=requested-attempted,attemptedUnmeasured=attempted-measured;
+ return {requested,attempted,measured,unmeasured:requested-measured,attemptedUnmeasured,unattempted,
+  infrastructureFailures:rows.filter(r=>r.status==='infrastructure_failure').length,
+  requestTimeouts:rows.filter(r=>r.status==='request_timeout').length,
+  cancelled:rows.filter(r=>r.status==='cancelled').length,complete:measured===requested};
+}
+function cleanControlOutcomes(cases,rows){
+ const controls=cases.filter(c=>!c.defective),ids=new Set(controls.map(c=>c.id));
+ const trials=rows.filter(r=>ids.has(r.id)),coverage=auditCoverage(controls,trials),measured=trials.filter(r=>r.status==='measured');
+ const correct=measured.filter(r=>r.grade?.detection?.correctControl===true).length;
+ const falsePositive=measured.filter(r=>r.grade?.detection?.cleanControl===true&&r.grade.detection.fp>0).length;
+ const invalidFormat=measured.filter(r=>r.grade?.formatValid===false).length;
+ return {coverage,correct,falsePositive,invalidFormat,
+  measuredCorrectRate:coverage.measured?correct/coverage.measured:null,
+  completeCorrectRate:coverage.complete&&coverage.requested?correct/coverage.requested:null};
+}
 export async function runCodeAuditor({adapter,signal,onResult}={}){
  if(!adapter?.complete||typeof adapter.model!=='string'||!adapter.model.trim()||adapter.model.length>180)throw Error('Code Auditor adapter and exact model alias required');
  // No arbitrary caller-provided fixtures, trust markers, budget overrides or partial ranking.
@@ -135,8 +156,8 @@ export async function runCodeAuditor({adapter,signal,onResult}={}){
  }
  const measured=rows.filter(r=>r.status==='measured'),summary=measuredMetrics(measured),complete=measured.length===AUDITOR_CASES.length;
  return {protocol:AUDITOR_PROTOCOL,protocolSha256:AUDITOR_DIGEST,adapter:adapter.kind??null,model:adapter.model??null,
-  coverage:{requested:AUDITOR_CASES.length,attempted:rows.length,measured:measured.length,unmeasured:rows.length-measured.length,complete},
+  coverage:auditCoverage(AUDITOR_CASES,rows),cleanControlOutcomes:cleanControlOutcomes(AUDITOR_CASES,rows),
   auditRating:complete?100*summary.strictSuccessRate:null,fullDetection:complete&&summary.parsed===measured.length?summary.detectionParsedOnly:null,
-  summary,byCategory:Object.fromEntries(AUDITOR_CATEGORIES.map(category=>[category,measuredMetrics(measured.filter(r=>r.category===category))])),
+  summary,byCategory:Object.fromEntries(AUDITOR_CATEGORIES.map(category=>{const cases=AUDITOR_CASES.filter(c=>c.category===category),attempts=rows.filter(r=>r.category===category);return [category,{...measuredMetrics(attempts.filter(r=>r.status==='measured')),coverage:auditCoverage(cases,attempts),cleanControlOutcomes:cleanControlOutcomes(cases,attempts)}];})),
   rankEligible:false,measurementScope:'attached-endpoint; no managed guard or physical residency claim',results:rows};
 }

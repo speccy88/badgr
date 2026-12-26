@@ -76,7 +76,15 @@ relied upon as an arbitrary code isolation/security boundary.
 * Infrastructure/transport failures, timeout without an observed response
   and cancellation, missing/mismatched response alias, malformed transport or oversized response are unmeasured, not zero-quality evidence. Coverage,
   observed strict-rate and fixture-category metrics are descriptive when
-  partial. No partial rating or ranking.
+  partial. No partial rating or ranking. Run and per-category coverage use the
+  entire requested fixture roster: unmeasured includes attempted unavailable
+  outcomes (infrastructure, timeout, cancellation) AND unattempted cases.
+  Clean-control outcomes separately count observed correct empty findings,
+  false positives, and invalid response formats; their measured-only rate
+  includes malformed measured controls as failures. A complete-control rate
+  requires all requested controls measured, otherwise null. These are not
+  population specificity estimates, and parsed-only detection denominators
+  remain explicit. Historical archives have no retroactively invented fields.
 * Measured elapsed seconds describe actual case request + grading, not
   time spent loading the already-running model. Native prompt/generated/
   explicit reasoning token counts are only reported where provided with

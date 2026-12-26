@@ -58,6 +58,26 @@ test('native token counters missing or inconsistent remain null; abort leaves pa
  a.complete=async req=>{const r=await orig(req);if(++calls===2)controller.abort();delete r.usage;return r;};
  const r=await runCodeAuditor({adapter:a,signal:controller.signal});assert.equal(r.auditRating,null);assert.equal(r.coverage.measured,1);assert.equal(r.summary.nativeUsage.generatedTokens.total,null);
 });
+test('coverage reconciles entire requested roster after pre-abort and mid-run cancellation, per category',async()=>{
+ const controller=new AbortController();controller.abort();const pre=await runCodeAuditor({adapter:adapter(),signal:controller.signal});
+ assert.deepEqual(pre.coverage,{requested:21,attempted:0,measured:0,unmeasured:21,attemptedUnmeasured:0,unattempted:21,infrastructureFailures:0,requestTimeouts:0,cancelled:0,complete:false});
+ assert.equal(pre.cleanControlOutcomes.coverage.requested,7);assert.equal(pre.cleanControlOutcomes.completeCorrectRate,null);
+ const mid=new AbortController(),a=adapter(),orig=a.complete;let calls=0;
+ a.complete=async req=>{if(++calls===2)throw Error('fixture transport');const r=await orig(req);if(calls===4)mid.abort();return r;};
+ const r=await runCodeAuditor({adapter:a,signal:mid.signal});
+ assert.deepEqual(r.coverage,{requested:21,attempted:4,measured:2,unmeasured:19,attemptedUnmeasured:2,unattempted:17,infrastructureFailures:1,requestTimeouts:0,cancelled:1,complete:false});
+ for(const k of ['requested','attempted','measured','unmeasured','attemptedUnmeasured','unattempted','infrastructureFailures','requestTimeouts','cancelled'])assert.equal(Object.values(r.byCategory).reduce((n,v)=>n+v.coverage[k],0),r.coverage[k]);
+ assert.equal(r.auditRating,null);assert.equal(r.fullDetection,null);assert.equal(r.rankEligible,false);
+ assert.equal(r.cleanControlOutcomes.coverage.measured,2);assert.equal(r.cleanControlOutcomes.correct,2);assert.equal(r.cleanControlOutcomes.measuredCorrectRate,1);assert.equal(r.cleanControlOutcomes.completeCorrectRate,null);
+});
+test('clean-control outcomes retain malformed, false-positive, and unmeasured controls separately',async()=>{
+ const controls=AUDITOR_CASES.filter(c=>!c.defective);const a=adapter((_,c)=>{if(c.id===controls[0].id)return '{broken';if(c.id===controls[1].id)return JSON.stringify({findings:[[c.lineNumber,c.category,'A']]});if(c.id===controls[2].id)throw Error('fixture infrastructure');return response(c);});
+ const r=await runCodeAuditor({adapter:a});const ctr=r.cleanControlOutcomes;
+ assert.equal(ctr.coverage.requested,7);assert.equal(ctr.coverage.measured,6);assert.equal(ctr.correct,4);assert.equal(ctr.falsePositive,1);assert.equal(ctr.invalidFormat,1);assert.equal(ctr.measuredCorrectRate,4/6);assert.equal(ctr.completeCorrectRate,null);
+ assert.equal(r.summary.detectionParsedOnly.parsedControls,5);assert.equal(r.auditRating,null);assert.equal(r.fullDetection,null);
+ for(const c of controls){const row=r.byCategory[c.category].cleanControlOutcomes;assert.equal(row.coverage.requested,1);assert.equal(row.correct+row.falsePositive+row.invalidFormat,row.coverage.measured);}
+ const malformed=await runCodeAuditor({adapter:adapter((_,c)=>c.defective?response(c):'{broken')});assert.equal(malformed.cleanControlOutcomes.completeCorrectRate,0);assert.equal(malformed.cleanControlOutcomes.invalidFormat,7);assert.equal(malformed.fullDetection,null);assert.equal(malformed.auditRating,100*(14/21));
+});
 test('actual CLI entrypoint: dry preview no archive; explicit loopback scripted HTTP run persisted as distinct plan records',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'audit-cli-')),home=join(dir,'home'),config=join(dir,'config.json'),printed=[];
  const server=createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;const obj=JSON.parse(body);assert.equal(obj.tools,undefined);assert.equal(obj.stream,false);const c=AUDITOR_CASES.find(c=>auditorRequest(c.id).messages[1].content===obj.messages[1].content);assert(c);res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{message:{content:response(c)},finish_reason:'stop'}],usage:{prompt_tokens:10,completion_tokens:2},model:'fixture'}));});
@@ -67,7 +87,7 @@ test('actual CLI entrypoint: dry preview no archive; explicit loopback scripted 
   assert.equal(await enhancedCli(['code-auditor','--config',config,'--home',home,'--dry-run'],io),0);
   assert.equal(printed.at(-1).launch,false);assert.equal(await enhancedCli(['code-auditor','--config',config,'--home',home],io),1);
   assert.equal(await enhancedCli(['code-auditor','--config',config,'--home',home,'--execute'],io),0);
-  assert.equal(printed.at(-1).payload.auditRating,100);assert.equal(printed.at(-1).payload.rankEligible,false);
+  assert.equal(printed.at(-1).payload.auditRating,100);assert.equal(printed.at(-1).payload.rankEligible,false);assert.equal(printed.at(-1).payload.cleanControlOutcomes.completeCorrectRate,1);assert.equal(printed.at(-1).payload.coverage.unattempted,0);
   const store=await openStore(home);try{const rows=store.list({kind:'plan'});assert.equal(rows.filter(r=>r.payload.kind==='code-auditor-trial-v1').length,21);assert.equal(rows.filter(r=>r.payload.kind==='code-auditor-run-v1').length,1);assert.equal(store.list({kind:'agent'}).length,0);}finally{store.close();}
   await writeFile(config,JSON.stringify({model:'fixture',baseUrl:'https://example.org/v1'}));
   assert.equal(await enhancedCli(['code-auditor','--config',config,'--home',home,'--execute'],io),1);
