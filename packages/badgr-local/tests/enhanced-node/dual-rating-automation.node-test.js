@@ -62,7 +62,8 @@ test('actual typed scheduler handoff produces only verified no-child receipts, a
  const args={...f,hardware:f.x.hardware,execute};
  const first=await advanceNaturalDualRating(args);assert(first.attempted,JSON.stringify(first));assert.equal(first.details.find(x=>x.action==='settle')?.lane,'agentic');assert.equal(called.length,1);
  f.advance(1000);const second=await advanceNaturalDualRating(args);assert(second.attempted,JSON.stringify(second));assert.equal(second.details.find(x=>x.action==='settle')?.lane,'general');assert.equal(called.length,2);assert.notEqual(called[0],called[1]);
- f.advance(1000);const retry=await advanceNaturalDualRating(args);assert(retry.attempted,JSON.stringify(retry));assert.equal(retry.details.find(x=>x.action==='settle')?.lane,'agentic');assert.equal(called.length,3);assert.equal(new Set(called).size,3);
+ f.advance(1000);const smaller=await advanceNaturalDualRating({...args,remainingMs:()=>300000});assert.equal(smaller.attempted,false);assert.equal(smaller.reason,'insufficient-bounded-window');assert.equal(called.length,2); // scoreless initial retry must retain the exact original roster
+ const retry=await advanceNaturalDualRating(args);assert(retry.attempted,JSON.stringify(retry));assert.equal(retry.details.find(x=>x.action==='settle')?.lane,'agentic');assert.equal(called.length,3);assert.equal(new Set(called).size,3);
  assert.equal(f.store.list({kind:'plan',payloadKind:'general-attempt'}).length,0);assert.equal(f.store.list({kind:'agent',payloadKind:'coverage-trial'}).length,0);
 }));
 test('natural coordinator drives actual typed scheduler and independently closes 54+54 synthetic native finalized cases without mixing lanes', {skip:process.platform!=='linux'||process.arch!=='x64'},()=>fixture(async f=>{
@@ -77,10 +78,12 @@ test('natural coordinator drives actual typed scheduler and independently closes
   assert.equal(result.results[0].status,'completed',JSON.stringify(result));return result;
  };
  const args={...f,hardware:f.x.hardware,execute};
- for(const lane of ['agentic','general','agentic','general']){const result=await advanceNaturalDualRating(args);assert(result.attempted,JSON.stringify(result));assert.equal(result.details.find(x=>x.action==='settle')?.lane,lane,JSON.stringify(result));f.advance(1000);}
+ // Existing 180s prelaunch and 5s finalization reserve remain mandatory.
+ const tooShort=await advanceNaturalDualRating({...args,remainingMs:()=>214999});assert.equal(tooShort.attempted,false);assert.equal(tooShort.reason,'insufficient-bounded-window');assert.equal(launches,0);
+ for(const [lane,count,remaining] of [['agentic',1,215000],['general',3,290000],['agentic',27,3600000],['general',27,3600000],['agentic',26,3600000],['general',24,3600000]]){const before=inferences,result=await advanceNaturalDualRating({...args,remainingMs:()=>remaining});assert(result.attempted,JSON.stringify(result));assert.equal(result.details.find(x=>x.action==='settle')?.lane,lane,JSON.stringify(result));assert.equal(inferences-before,count);f.advance(1000);}
  const snap=inspectDualObligations({store:f.store,heads:f.state.dualRatingHeads,verify:dualArchiveEvidenceVerifiers}),g=snap.groups.get(a.obligation);
- assert.equal(snap.unknown,false);assert(g.closed);assert.equal(g.lanes.agentic.closed.measuredCases,54);assert.equal(g.lanes.general.closed.measuredCases,54);assert.notEqual(g.lanes.agentic.closed.cohortId,g.lanes.general.closed.cohortId);assert.equal(launches,4);assert.equal(inferences,108);assert.equal(new Set(seen).size,4);
- assert.equal((await advanceNaturalDualRating(args)).action,'idle');assert.equal(launches,4);assert(closedDualOrdinaryEvidence({store:f.store,state:f.state,artifactSha:f.x.artifactSha,scope:f.choice.scope}));
+ assert.equal(snap.unknown,false);assert(g.closed);assert.equal(g.lanes.agentic.closed.measuredCases,54);assert.equal(g.lanes.general.closed.measuredCases,54);assert.notEqual(g.lanes.agentic.closed.cohortId,g.lanes.general.closed.cohortId);assert.equal(launches,6);assert.equal(inferences,108);assert.equal(new Set(seen).size,6);
+ assert.equal((await advanceNaturalDualRating(args)).action,'idle');assert.equal(launches,6);assert(closedDualOrdinaryEvidence({store:f.store,state:f.state,artifactSha:f.x.artifactSha,scope:f.choice.scope}));
 }));
 test('current source drift denies reservation; unknown handoff cannot be replayed',{skip:process.platform!=='linux'||process.arch!=='x64'},()=>fixture(async f=>{
  const a=await openNaturalDualRating(f);assert.equal(a.action,'opened',a.reason);

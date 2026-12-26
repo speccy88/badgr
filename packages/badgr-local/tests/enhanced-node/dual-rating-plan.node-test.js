@@ -9,8 +9,9 @@ test('both independent rosters retain native balanced order, exact missing IDs a
  for(const lane of ['agentic','general']){
   const ids=rosters[lane],per=lane==='agentic'?30000:35000;
   assert.equal(ids.length,54);assert.equal(new Set(ids).size,54);
-  for(const n of [9,18,27])assert.deepEqual(nextRatingBatch(lane,[],n*per+5000),ids.slice(0,n));
-  assert.deepEqual(nextRatingBatch(lane,[],9*per+4999),[]);
+  for(let n=1;n<=27;n++){assert.deepEqual(nextRatingBatch(lane,[],n*per+5000),ids.slice(0,n));assert.deepEqual(nextRatingBatch(lane,[],n*per+4999),ids.slice(0,n-1));}
+  assert.deepEqual(nextRatingBatch(lane,[],10000000),ids.slice(0,27));
+  assert.deepEqual(nextRatingBatch(lane,ids.slice(0,48),3*per+5000),ids.slice(48,51));
   assert.deepEqual(nextRatingBatch(lane,ids.slice(0,27),1000000),ids.slice(27));
   assert.deepEqual(nextRatingBatch(lane,ids.slice(0,53),1000000),ids.slice(53));
   assert.deepEqual(nextRatingBatch(lane,ids,1000000),[]);

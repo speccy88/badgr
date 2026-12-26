@@ -10,7 +10,7 @@ import {DUAL_FAILURE,DUAL_EMPTY_CUTOFF,createDualEmptyCutoffPayload} from './dua
 import {recoverGeneralCohort,loadGeneralCohort} from './general-archive.js';
 import {balancedGeneralPlan} from './general-runtime.js';
 import {buildAgenticCases} from './agentic-rating.js';
-const LANES=['agentic','general'], CAP=[27,18,9], MAX_ZERO_BATCHES=2, MAX_RESERVATIONS=54;
+const LANES=['agentic','general'], MAX_BATCH_CASES=27, MAX_ZERO_BATCHES=2, MAX_RESERVATIONS=54;
 const req=(ok,m)=>{if(!ok)throw Error(m);},eq=(a,b)=>stableHash(a??null)===stableHash(b??null),ref=r=>({id:r.id,digest:stableHash(r)});
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const roster=lane=>lane==='agentic'?buildAgenticCases().map(c=>c.id):balancedGeneralPlan('canonical-reference-roster').map(c=>c.id);
@@ -28,7 +28,10 @@ export function nextRatingBatch(lane,known,remainingMs){
  // Preserve the native minimum per-case admission (Agentic 30 s, General
  // request timeout 30 s + 5 s). Reserve 5 s for orchestration finalization.
  const budget=Math.floor(Math.max(0,remainingMs-5000)/(lane==='general'?35000:30000));
- const cap=CAP.find(n=>n<=budget&&n<=missing.length)??(missing.length<9&&missing.length<=budget?missing.length:0);
+ // The exclusive dual runner already admits an exact 1–27 case roster.
+ // In a short window, retain the canonical prefix rather than discard every
+ // available slot below a full nine-case wave. Ordinary domain waves unchanged.
+ const cap=Math.min(MAX_BATCH_CASES,budget,missing.length);
  return missing.slice(0,cap);
 }
 function uniqueLifecycle(store,dispatchId){
