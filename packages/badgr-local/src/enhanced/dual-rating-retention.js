@@ -11,6 +11,7 @@ import {inspectCompletionOrphan,heldCoverageArtifact} from './coverage-completio
 import {domainReacquisitionBlocks} from './domain-reacquisition.js';
 import {quarantineIdleState} from './domain-quarantine-evidence.js';
 import {pythonCrossWorkStatus} from './python-session-safety.js';
+import {naturalPythonRetentionVeto} from './natural-python-opportunity.js';
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v),obj=v=>v&&typeof v==='object'&&!Array.isArray(v);
 const operations=new Set(['ordinary-retention','terminal-research-retention','cache-eviction','historical-reacquisition-transfer','historical-reacquisition-retention','owner-weight-release','failed-cohort-retirement','domain-quarantine-retirement','ordinary-acquisition']);
 const deny=reason=>({veto:true,reason,mutationAuthorized:false}),clear=()=>({veto:false,reason:'no-additional-hold-veto',mutationAuthorized:false});
@@ -42,11 +43,12 @@ export function freshDualMutationVeto({store,state,artifactSha,operation}={}){
 export function freshManagedMutationVeto(args={}){
  const d=freshDualMutationVeto(args);if(d.veto)return d;
  const python=pythonCrossWorkStatus(args.store);
- return python.blocked?deny(python.reason):clear();
+ if(python.blocked)return deny(python.reason);
+ const natural=naturalPythonRetentionVeto(args);return natural?deny(natural):clear();
 }
 export function assertManagedMutationSafe(args={}){
  const v=freshManagedMutationVeto(args);
- if(v.veto)throw Error((v.reason.startsWith('python-session-')?'Python session cleanup veto: ':'Dual rating retention veto: ')+v.reason);
+ if(v.veto)throw Error((v.reason.startsWith('python-session-')?'Python session cleanup veto: ':v.reason.startsWith('natural-python-')?'Natural Python opportunity retention veto: ':'Dual rating retention veto: ')+v.reason);
  return v;
 }
 /** Union pre-intent gate only. It deliberately does not try to exempt the

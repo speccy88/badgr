@@ -2,6 +2,7 @@ import {effectiveStartupLaunchConfig,startupCooldown,activeStartupCooldown,sanit
 import {openNaturalDualRating,advanceNaturalDualRating,closedDualOrdinaryEvidence,hasDualAutomationEvidence} from './dual-rating-automation.js';
 import {freshDualMutationVeto,freshManagedMutationVeto} from './dual-rating-retention.js';
 import {pythonCrossWorkStatus} from './python-session-safety.js';
+import {hasNaturalPythonEvidence,naturalPythonRetentionVeto,openNaturalPythonOpportunity,advanceNaturalPythonOpportunity,closedNaturalPythonOrdinaryEvidence} from './natural-python-opportunity.js';
 import {nextHistoricalCadence,cadencePointer} from './domain-cadence.js';
 import {planDomainReacquisition,proveDomainArtifactAbsent,prepareReacquisitionIntent,reacquisitionTransferContract,validateReacquisitionTransfer,unresolvedReacquisition,domainReacquisitionBlocks,domainReacquisitionFilter,verifyNewDomainArtifact} from './domain-reacquisition.js';
 import {rotationEvidence,resourceRotationFor,rankResourceRotation} from './resource-rotation.js';
@@ -48,7 +49,7 @@ import {RESEARCH_MODES,RESEARCH_KNOBS,baseLaunchConfig,planConfigurations,select
 const GIB=2**30, HOUR=3600000, HASH=/^[a-f0-9]{64}$/i, REV=/^[a-f0-9]{40,64}$/i, exec=promisify(execFile);
 const RUNTIMES=['auto','llama.cpp-cpu','llama.cpp-cuda','llama.cpp-metal'];
 const RETENTION=['keep-all','delete-after-test','keep-best'];
-const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',ownedCachePolicy:'retain',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,cudaLoadMarginMiB:512,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,maxContextTokens:16384,promotionMode:'off',promotionProtocol:'badgr.synthetic.v1',practicalFollowup:false,practicalFollowupCases:6,promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2,stabilizationSeconds:10,stabilizationWaitSeconds:60,deleteTerminalFailures:false,stagedStudy:false,stagedStudyHours:48,stagedStudyMinutes:15,domainStudy:false,domainStudyPolicy:'promoted',domainCases:27,domainMinutes:30,domainTier:"screen",professionalCases:24,domainResume:false,domainBackfill:false,domainBackfillReacquire:false,dualRatings:false,dualRatingHours:48,dualRatingCutoffAt:0};
+const defaults={schema:1,enabled:false,intervalHours:24,mode:'automatic',retention:'keep-all',ownedCachePolicy:'retain',fitPolicy:'safe-fit',runtime:'auto',binary:'llama-server',modelRoots:[],minModelGiB:0,maxModelGiB:8,maxMemoryGiB:8,cudaLoadMarginMiB:512,ssdMode:'off',maxSsdGiB:1,ssdCachePath:'',maxCandidates:1,maxRunMinutes:60,maxDownloadGiB:8,query:'',sandboxImage:'auto',allowDownloads:false,localOnly:false,allowMissingTemperature:false,benchmarkMode:'agent',contextTokens:4096,discoveryRepos:12,discoveryPages:1,researchMode:'off',researchKnobs:'all',maxResearchConfigs:4,maxContextTokens:16384,promotionMode:'off',promotionProtocol:'badgr.synthetic.v1',practicalFollowup:false,practicalFollowupCases:6,promotionCases:8,promotionMinStrict:.75,promotionMinCorrectPerMinute:1,maxJobMinutes:0,aiResearch:false,aiModel:'gpt-6.2-sol',aiDailyCallLimit:48,aiJudge:false,aiJudgeModel:'gpt-6.3-astra',aiJudgeCases:1,policyMode:'off',policyModel:'gpt-6.3-astra',policyDailyCallLimit:24,maxPendingDownloads:2,stabilizationSeconds:10,stabilizationWaitSeconds:60,deleteTerminalFailures:false,stagedStudy:false,stagedStudyHours:48,stagedStudyMinutes:15,domainStudy:false,domainStudyPolicy:'promoted',domainCases:27,domainMinutes:30,domainTier:"screen",professionalCases:24,domainResume:false,domainBackfill:false,domainBackfillReacquire:false,dualRatings:false,dualRatingHours:48,dualRatingCutoffAt:0,pythonCodingAuto:false,pythonCodingCutoffAt:0};
 const stateFile=home=>path.join(home,'automation-state.json');
 const configFile=home=>path.join(home,'automation-settings.json');
 const emptyState=()=>({schema:1,lastStartedAt:null,lastFinishedAt:null,nextDueAt:null,failures:0,attempts:{},owned:{},best:null,lastCycleId:null});
@@ -57,9 +58,10 @@ function read(file,otherwise,max=64*1024*1024){
 }
 function check(p){
  if(!p||p.schema!==1||Object.keys(p).some(k=>!(k in defaults)))throw Error('Unsupported automation settings');
- for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch','aiJudge','deleteTerminalFailures','stagedStudy','domainStudy','domainResume','domainBackfill','domainBackfillReacquire','practicalFollowup','dualRatings'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
+ for(const k of ['enabled','allowDownloads','localOnly','allowMissingTemperature','aiResearch','aiJudge','deleteTerminalFailures','stagedStudy','domainStudy','domainResume','domainBackfill','domainBackfillReacquire','practicalFollowup','dualRatings','pythonCodingAuto'])if(typeof p[k]!=='boolean')throw Error('Invalid '+k);
  for(const [k,min,max,int] of [['intervalHours',.01,720,false],['minModelGiB',0,128,false],['maxModelGiB',.125,128,false],['maxMemoryGiB',.25,1024,false],['cudaLoadMarginMiB',512,4096,true],['maxSsdGiB',.001,128,false],['maxDownloadGiB',0,128,false],['maxCandidates',1,10,true],['maxRunMinutes',1,720,true],['contextTokens',512,32768,true],['discoveryRepos',1,100,true],['discoveryPages',1,10,true],['maxResearchConfigs',1,12,true],['maxContextTokens',512,32768,true],['promotionCases',1,48,true],['promotionMinStrict',0,1,false],['promotionMinCorrectPerMinute',0,10000,false],['maxJobMinutes',0,120,true],['aiDailyCallLimit',0,10000,true],['aiJudgeCases',1,2,true],['policyDailyCallLimit',0,10000,true],['maxPendingDownloads',1,8,true],['stabilizationSeconds',1,30,true],['stabilizationWaitSeconds',2,180,true],['stagedStudyHours',1,168,true],['stagedStudyMinutes',2,60,true],['domainCases',9,27,true],['domainMinutes',1,60,true],['professionalCases',8,24,true],['dualRatingHours',1,48,true]])if(!Number.isFinite(p[k])||p[k]<min||p[k]>max||(int&&!Number.isInteger(p[k])))throw Error('Invalid '+k);
  if(!Number.isSafeInteger(p.dualRatingCutoffAt)||p.dualRatingCutoffAt<0||p.dualRatings&&p.dualRatingCutoffAt===0)throw Error('Explicit absolute dual rating cutoff required');
+ if(!Number.isSafeInteger(p.pythonCodingCutoffAt)||p.pythonCodingCutoffAt<0||p.pythonCodingAuto&&p.pythonCodingCutoffAt===0)throw Error('Explicit absolute natural Python cutoff required');
  if(!['off','ngram-cache','ngram-dynamic'].includes(p.ssdMode)||typeof p.ssdCachePath!=='string'||p.ssdCachePath.length>4096||(p.ssdCachePath&&!path.isAbsolute(p.ssdCachePath)))throw Error('Invalid SSD cache settings');
  if(p.ssdMode==='ngram-cache'&&!p.ssdCachePath)throw Error('SSD cache requires an explicitly selected existing local cache file');
  if([p.aiModel,p.aiJudgeModel,p.policyModel].some(m=>typeof m!=='string'||!/^gpt-[A-Za-z0-9._-]{1,80}$/.test(m)))throw Error('Invalid OpenAI research model');
@@ -408,7 +410,7 @@ export function getAutomationStatus({home,store,now=Date.now}){
  const settings=readAutomationSettings(home),s=stateAt(home),lock=lockStatus(home);
  const archives=store?.list({kind:'plan',payloadKind:'automation-cycle',limit:30}).map(r=>{
   const p=r.payload;
-  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,hostLoadingDeferrals:p.hostLoadingDeferrals??[],hostLoadingSummary:p.hostLoadingSummary??null,adaptiveHostContention:p.adaptiveHostContention??null,cacheEvictionActions:p.cacheEvictionActions??[],domainReacquisition:p.domainReacquisition??null,historicalDomainCadence:p.historicalDomainCadence??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete,diskBlocked:p.diskBlocked??null,diskDispatchDeferral:p.diskDispatchDeferral??null,coverageCompletion:p.coverageCompletion??null,dualRating:p.dualRating??null,catalogReuse:p.catalogReuse??null};
+  return {id:r.id,at:r.at,kind:p.kind,status:p.status,reason:p.reason??null,runtime:p.runtime,benchmarkMode:p.benchmarkMode??'agent',catalogId:p.catalogId,startedAt:p.startedAt,finishedAt:p.finishedAt,nextDueAt:p.nextDueAt,downloadedBytes:p.downloadedBytes,best:p.best,bestHeldout:p.bestHeldout??[],aiDecision:p.aiDecision??null,policyDecision:p.policyDecision??null,retentionActions:p.retentionActions??[],acquisition:p.acquisition??null,acquisitionAfter:p.acquisitionAfter??null,admissionDecisions:p.admissionDecisions??[],cachePressure:p.cachePressure??null,hostLoadingDeferrals:p.hostLoadingDeferrals??[],hostLoadingSummary:p.hostLoadingSummary??null,adaptiveHostContention:p.adaptiveHostContention??null,cacheEvictionActions:p.cacheEvictionActions??[],domainReacquisition:p.domainReacquisition??null,historicalDomainCadence:p.historicalDomainCadence??null,results:p.results,discoveryErrors:p.discoveryErrors,catalogIncomplete:p.catalogIncomplete,diskBlocked:p.diskBlocked??null,diskDispatchDeferral:p.diskDispatchDeferral??null,coverageCompletion:p.coverageCompletion??null,dualRating:p.dualRating??null,naturalPython:p.naturalPython??null,catalogReuse:p.catalogReuse??null};
  })??[];
  return {schema:1,settings,lock,running:lock.owner==='running-local',lastStartedAt:s.lastStartedAt,lastFinishedAt:s.lastFinishedAt,nextDueAt:s.nextDueAt,due:!s.nextDueAt||Date.parse(s.nextDueAt)<=now(),failures:s.failures,completed:Object.values(s.attempts).filter(x=>x.status==='completed').length,ownedArtifacts:Object.values(s.owned).filter(x=>!x.deletedAt).length,best:s.best,stagedStudy:stagedQueue(s.stagedStudy),coverageCompletion:s.coverageCompletion?.active?{artifactId:'sha256:'+s.coverageCompletion.active.artifactSha,cohortId:s.coverageCompletion.active.cohortId,initialKnown:s.coverageCompletion.active.known,expected:s.coverageCompletion.active.expected,expires:s.coverageCompletion.active.expires,status:s.coverageReuse?.[s.coverageCompletion.active.cohortId]?.status??'held'}:null,studies:studySummaries(s.attempts),aiDaily:s.aiDaily??null,policyDaily:s.policyDaily??null,archives};
 }
@@ -523,8 +525,8 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   // Fresh archive plus durable state under automation then schedule locks.
   // Existing per-operation legacy proof remains mandatory, including its own
   // intent replay; the dual gate is an additional veto, never authorization.
-  const dualVeto=(sha,operation)=>freshDualMutationVeto({store,state:stateAt(home),artifactSha:sha,operation});
-  const assertDual=(sha,operation)=>{const v=freshManagedMutationVeto({store,state:stateAt(home),artifactSha:sha,operation});if(v.veto)throw Object.assign(Error((v.reason.startsWith('python-session-')?'Python session cleanup veto: ':'Dual rating retention veto: ')+v.reason),{retryable:operation.endsWith('acquisition')||operation==='historical-reacquisition-transfer'});};
+  const dualVeto=(sha,operation)=>{const d=freshDualMutationVeto({store,state:stateAt(home),artifactSha:sha,operation});if(d.veto||operation==='ordinary-acquisition'||operation==='historical-reacquisition-transfer')return d;const reason=naturalPythonRetentionVeto({store,artifactSha:sha,operation});return reason?{veto:true,reason,mutationAuthorized:false}:d;};
+  const assertDual=(sha,operation)=>{const v=freshManagedMutationVeto({store,state:stateAt(home),artifactSha:sha,operation});if(v.veto)throw Object.assign(Error((v.reason.startsWith('python-session-')?'Python session cleanup veto: ':v.reason.startsWith('natural-python-')?'Natural Python opportunity retention veto: ':'Dual rating retention veto: ')+v.reason),{retryable:operation.endsWith('acquisition')||operation==='historical-reacquisition-transfer'});};
   const deleteWithDual=async(entry,managed,operation,strictProof=null,verifySupplemental=null)=>{
    const gate=()=>{assertDual(entry.sha256,operation);if(verifySupplemental&&!verifySupplemental())throw Error('Closed dual ordinary proof changed before unlink');};gate();
    return (deps.deleteOwned??deleteOwned)(entry,managed,deadline,{strictProof,assertDual:gate});
@@ -556,6 +558,11 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      if(base.dualRating.attempted)dispatched++;
      base.reason='Independent dual rating opportunity: '+base.dualRating.reason;break ordinaryWork;
     }
+   }
+   if(p.pythonCodingAuto||hasNaturalPythonEvidence(store)){
+    save();
+    base.naturalPython=await advanceNaturalPythonOpportunity({home,state:s,store,settings:p,hardware:previewed.hardware,selectSandbox:()=> (deps.sandboxChoice??sandboxChoice)(p),now,remainingMs:dualRemaining,signal:deadline,verifySource:deps.verifyRunnerSource??verifyRunnerSource,canDispatch:freshDispatchHeadroom,allowDispatch:!manual&&!force});
+    if(base.naturalPython.attempted||base.naturalPython.action==='hold'){if(base.naturalPython.attempted)dispatched++;base.reason='Independent natural Python opportunity: '+base.naturalPython.reason;break ordinaryWork;}
    }
    let candidates=manual?previewed.candidates.filter(c=>c.id===modelId):previewed.candidates;
    const admissionCycle=randomUUID();
@@ -784,7 +791,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
     if(study&&p.retention==='keep-best')return false;
     if(p.retention==='keep-all'||deadline.aborted)return 0;
     const released=Object.keys(s.coverageCompletion?.used??{}).map(key=>validatedReleasedCompletion(s,store,key)).filter(h=>h&&h.scope===previewed.scope);
-    if(!research&&!released.length&&!Object.hasOwn(s,'dualRatingHeads'))return 0;
+    if(!research&&!released.length&&!Object.hasOwn(s,'dualRatingHeads')&&!hasNaturalPythonEvidence(store))return 0;
     if(!study)s.best=bestCurrent();
     if(p.retention==='keep-best'&&!s.best)return 0;
     // Coordinate with the scheduler's owned-runtime lock as well as the
@@ -806,9 +813,9 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
       let report;
       if(research)report=assessTerminalResearchGroup({configurations:configFor(c),planVerified:c.configurationPlanVerified===true,baseScope:previewed.scope,artifactSha:sha,settings:p,hardware:previewed.hardware,runtime:previewed.runtime,attempts:s.attempts,store,now:now(),allowTerminalFailures:p.deleteTerminalFailures===true,ownedDescriptor:entry.sourceVariant});
       else{
-       const prior=released.find(h=>h.artifactSha===sha),legacyGuarded=prior&&guardedCompletionProof(store.findCompletedAutomation(prior.baselineKey),store,{artifactSha:sha,automationIdentity:prior.baselineKey,benchmarkMode:p.benchmarkMode}),dualGuarded=p.benchmarkMode==='agent'?closedDualOrdinaryEvidence({store,state:s,artifactSha:sha,scope:previewed.scope}):null,guarded=legacyGuarded??dualGuarded;
+       const prior=released.find(h=>h.artifactSha===sha),legacyGuarded=prior&&guardedCompletionProof(store.findCompletedAutomation(prior.baselineKey),store,{artifactSha:sha,automationIdentity:prior.baselineKey,benchmarkMode:p.benchmarkMode}),dualGuarded=p.benchmarkMode==='agent'?closedDualOrdinaryEvidence({store,state:s,artifactSha:sha,scope:previewed.scope}):null,pythonGuarded=p.benchmarkMode==='agent'?closedNaturalPythonOrdinaryEvidence({store,state:s,artifactSha:sha,scope:previewed.scope}):null,guarded=legacyGuarded??dualGuarded??pythonGuarded;
        if(!guarded)continue;
-       report={terminal:true,reason:legacyGuarded?'released-completion-hold-guarded-ordinary-baseline':'closed-dual-obligation-guarded-ordinary-baseline',...(!legacyGuarded?{dualBaseline:dualGuarded}:{}),guardedCompleted:1,configurations:[],archiveIds:guarded.archiveIds,failureEvidence:[],supersededTransfers:[]};
+       report={terminal:true,reason:legacyGuarded?'released-completion-hold-guarded-ordinary-baseline':dualGuarded?'closed-dual-obligation-guarded-ordinary-baseline':'closed-natural-python-guarded-ordinary-baseline',...(!legacyGuarded?(dualGuarded?{dualBaseline:dualGuarded}:{pythonBaseline:pythonGuarded}):{}),guardedCompleted:1,configurations:[],archiveIds:guarded.archiveIds,failureEvidence:[],supersededTransfers:[]};
       }
       if(!report.terminal){retentionReports.set(sha,{sha256:sha,status:'retained',reason:report.reason});continue;}
       terminal.push({sha,entry,c,report});
@@ -822,7 +829,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        // record is an intent, not a claim that the file was actually deleted.
        if(liveDomainReacqBlocked(sha)){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'historical-domain-intent-unresolved'});continue;}
        if(report.dualBaseline&&dualTerminalAttempted.has(sha))continue;
-       const verifySupplemental=report.dualBaseline?()=>stableHash(closedDualOrdinaryEvidence({store,state:s,artifactSha:sha,scope:previewed.scope}))===stableHash(report.dualBaseline):null;
+       const verifySupplemental=report.dualBaseline?()=>stableHash(closedDualOrdinaryEvidence({store,state:s,artifactSha:sha,scope:previewed.scope}))===stableHash(report.dualBaseline):report.pythonBaseline?()=>stableHash(closedNaturalPythonOrdinaryEvidence({store,state:s,artifactSha:sha,scope:previewed.scope}))===stableHash(report.pythonBaseline):null;
        if(verifySupplemental&&!verifySupplemental()){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'closed-dual-ordinary-proof-changed'});continue;}
        if(dualVeto(sha,'terminal-research-retention').veto){retentionReports.set(sha,{sha256:sha,status:'retained',reason:'dual-rating-retention-veto'});continue;}
        if(report.dualBaseline)dualTerminalAttempted.add(sha);
@@ -1228,11 +1235,15 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
      Object.assign(result,{status:'completed',sha256:fp.sha256,...metrics});
      s.attempts[key]={...s.attempts[key],...result,scope:attemptScope,workloadScope:previewed.scope,finishedAt:nowISO(now),retryAt:null};
      if(!study)s.best=bestCurrent();save();
+     if(p.pythonCodingAuto&&!manual&&!force&&!study&&!c.installed&&guardedCompletionProof(store.get(run.resultId),store,{artifactSha:fp.sha256,automationIdentity:key,benchmarkMode:p.benchmarkMode})){
+      const opened=await openNaturalPythonOpportunity({home,state:s,store,settings:p,preview:previewed,ordered:selected,candidate:c,choice,ordinaryLifecycleId:run.resultId,now,signal:deadline,verifySource:deps.verifyRunnerSource??verifyRunnerSource});
+      if(opened.action==='opened'||!base.naturalPython||base.naturalPython.action==='idle')base.naturalPython=opened;
+     }
      if(p.dualRatings&&!manual&&!force&&!study&&!c.installed&&guardedCompletionProof(store.get(run.resultId),store,{artifactSha:fp.sha256,automationIdentity:key,benchmarkMode:p.benchmarkMode})){
       const opened=await openNaturalDualRating({home,state:s,store,settings:p,preview:previewed,ordered:selected,candidate:c,choice,ordinaryLifecycleId:run.resultId,sandboxImage:image,now,remainingMs:dualRemaining,signal:deadline,verifySource:deps.verifyRunnerSource??verifyRunnerSource,...(deps.dualCollectNative?{collectNative:deps.dualCollectNative}:{}),...(deps.dualCollectLocal?{collectLocal:deps.dualCollectLocal}:{})});
       if(opened.action==='opened'||!base.dualRating||base.dualRating.action==='idle')base.dualRating=opened;
      }
-     if(base.dualRating?.action!=='opened')await promoteOwned();
+     if(base.dualRating?.action!=='opened'&&base.naturalPython?.action!=='opened')await promoteOwned();
      if(!research&&(p.retention==='delete-after-test'||p.retention==='keep-best'&&s.best)){
       const completeGroup=()=>true;
       const remove=p.retention==='delete-after-test'?(completeGroup(fp.sha256)?[fp.sha256]:[]):Object.keys(s.owned).filter(sha=>sha!==s.best?.sha256&&completeGroup(sha)&&Object.values(s.attempts).some(a=>a.sha256===sha&&(a.scope===previewed.scope||a.workloadScope===previewed.scope)&&a.status==='completed'));
@@ -1252,7 +1263,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
        save();}}
     }
     base.results.push(result);
-    if(base.dualRating?.action==='opened'){base.reason='Exact natural dual rating obligation opened';break ordinaryWork;}
+    if(base.dualRating?.action==='opened'||base.naturalPython?.action==='opened'){base.reason=base.dualRating?.action==='opened'?'Exact natural dual rating obligation opened':'Exact natural Python opportunity opened';break ordinaryWork;}
    }
    // Historical slot reserves the sole domain opportunity before ordinary
    // admission; normal cycles retain existing post-ordinary reuse behavior.
@@ -1388,6 +1399,7 @@ export async function runAutomation({home,store,force=false,modelId,dryRun=false
   if(!failed&&!manual&&!force&&p.dualRatings&&(base.dualRating?.action==='opened'||base.dualRating?.attempted&&base.dualRating.details?.some(x=>x.action==='settle'))){
    s.nextDueAt=new Date(Math.min(Date.parse(s.nextDueAt),now()+15*60000)).toISOString();
   }
+  if(!failed&&!manual&&!force&&p.pythonCodingAuto&&(base.naturalPython?.action==='opened'||base.naturalPython?.attempted||base.naturalPython?.action==='deferred'))s.nextDueAt=new Date(Math.min(Date.parse(s.nextDueAt),now()+15*60000)).toISOString();
   if(!failed&&!manual&&dispatched===0&&base.diskDispatchDeferral)s.nextDueAt=new Date(Math.max(Date.parse(s.nextDueAt),Date.parse(diskBackoffAt(now(),p.intervalHours)))).toISOString();
   if(!failed&&!manual&&dispatched===0&&base.reason?.startsWith('Waiting for an incomplete download')&&base.acquisition?.nextRetryAt&&Date.parse(base.acquisition.nextRetryAt)>Date.parse(s.nextDueAt))s.nextDueAt=base.acquisition.nextRetryAt;
   let diskBlocked=null;
