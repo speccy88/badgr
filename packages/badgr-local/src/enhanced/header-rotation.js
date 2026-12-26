@@ -20,7 +20,7 @@ function validateEntry(e,now){return e&&validDesc(e.descriptor)&&e.key===key(e.d
 function readCache(previous,now){if(previous==null)return {entries:new Map(),invalid:false};try{if(previous.schema!==1||!Array.isArray(previous.entries)||previous.entries.length>MAX_ENTRIES||Buffer.byteLength(JSON.stringify(previous.entries))>MAX_CACHE_BYTES||new Set(previous.entries.map(e=>e.key)).size!==previous.entries.length)return {entries:new Map(),invalid:true};const entries=new Map();for(const e of previous.entries){if(e?.at<=now&&now-e.at>=TTL)continue;if(!validateEntry(e,now))return {entries:new Map(),invalid:true};entries.set(e.key,e);}return {entries,invalid:false};}catch{return {entries:new Map(),invalid:true};}}
 const errReason=e=>/publisher metadata differs/.test(e?.message??'')?'publisher-mismatch':/Range request|truncated GGUF range|response exceeds bound/.test(e?.message??'')?'range-invalid':/redirect/.test(e?.message??'')?'redirect-invalid':/timeout|abort|deadline/i.test((e?.name??'')+' '+(e?.message??''))?'deadline-or-cancel':'probe-error';
 function matchingArchitecture(v,e,digest=null){const d=pinnedHeaderDescriptor(v);return d&&validateModelArchitectureEvidence(e)&&e.repository===d.repo&&e.revision===d.revision&&e.artifactSha256===d.sha256&&(digest===null||digest===stableHash(e))&&headerEvidenceMatchesArtifact(e,d,{requireHeaderDigest:artifactOnlyGguf(v)})&&(!artifactOnlyGguf(v)||headerOnlyArchitectureEvidence(e))?e:null;}
-function applyShape(v,s){const conflicts=comparePinnedShape(v.shape??{},s);if(conflicts.length)return {...presentationSafe(v),headerProbe:{status:'conflict',reason:'pinned-shape-conflict',conflicts}};
+function applyShape(v,s){const conflicts=comparePinnedShape(v.shape??{},s);if(conflicts.length)return {...presentationSafe(v),modelLineage:null,headerProbe:{status:'conflict',reason:'pinned-shape-conflict',conflicts}};
  // Shape is the exact bounded header, never an inherited catalogue count.
  // Reattach only separately validated artifact metadata below.
  const {modelArchitectureEvidence,...base}=v;return {...presentationSafe(base),shape:{...s},totalParameters:null,activeParameters:null,headerProbe:{status:'complete',reason:'exact-immutable-prefix'}};}
@@ -31,7 +31,7 @@ function presentationSafe(v){
  const previous=v.shape?.metadataComplete===true&&v.shape?.metadataSource==='gguf-header'?v.shape:null;
  const shape=previous?Object.fromEntries(Object.entries(previous).filter(([k])=>!['totalParameters','activeParameters'].includes(k))):{metadataSource:'repository-metadata-ambiguous',metadataComplete:false};
  const e=matchingArchitecture(v,modelArchitectureEvidence);
- return attachArchitecture({...base,shape,totalParameters:null,activeParameters:null,baseModel:null,publicEvaluationHints:[],pipeline:null,toolCalling:null,reasoning:null,multimodal:null,chatTemplate:null},e);
+ return attachArchitecture({...base,shape,totalParameters:null,activeParameters:null,baseModel:null,modelLineage:null,publicEvaluationHints:[],pipeline:null,toolCalling:null,reasoning:null,multimodal:null,chatTemplate:null},e);
 }
 
 function candidateOrder(rows,target){
@@ -55,7 +55,7 @@ export async function enrichRotatingHeaders(variants,{previous=null,previousVari
   const prior=entries.get(k);
   if(prior?.status==='complete'){out[i]=applyShape(v,prior.shape);if(out[i].headerProbe.status==='complete'){counts.cacheComplete++;const cached=prior.modelArchitectureEvidence;const e=hex(prior.modelArchitectureEvidenceDigest)&&(prior.metadataScopePolicy===2||headerOnlyArchitectureEvidence(cached))?matchingArchitecture(v,cached,prior.modelArchitectureEvidenceDigest):null;if(e)out[i]=attachArchitecture(out[i],e);}else counts.conflict++;continue;}
   if(excluded.has(d.sha256)){counts.skippedMeasured++;continue;}
-  if(prior?.status==='conflict'&&!(prior.reason==='pinned-shape-conflict'&&prior.metadataScopePolicy!==2&&v.repositoryMetadataScope==='artifact-only'&&v.shape?.metadataComplete!==true)){out[i]={...presentationSafe(v),headerProbe:{status:'conflict',reason:prior.reason}};counts.conflict++;continue;}
+  if(prior?.status==='conflict'&&!(prior.reason==='pinned-shape-conflict'&&prior.metadataScopePolicy!==2&&v.repositoryMetadataScope==='artifact-only'&&v.shape?.metadataComplete!==true)){out[i]={...presentationSafe(v),modelLineage:null,headerProbe:{status:'conflict',reason:prior.reason}};counts.conflict++;continue;}
   if(prior?.status==='error'&&now-prior.at<ERROR_RETRY)continue;
   if(prior?.status==='truncated'&&prior.prefixBytes===PREFIXES.at(-1))continue;
   const next=prior?.status==='truncated'?PREFIXES[PREFIXES.indexOf(prior.prefixBytes)+1]:d.bytes>PREFIXES[1]?PREFIXES[1]:PREFIXES[0];
@@ -77,7 +77,7 @@ export async function enrichRotatingHeaders(variants,{previous=null,previousVari
    if(header.complete===true){shape=fromGguf(header);if(!boundedShape(shape))throw Error('Invalid complete metadata shape');const update=applyShape(r.variant,shape);if(update.headerProbe.status==='conflict'){status='conflict';reason='pinned-shape-conflict';shape=null;out[r.index]=update;}else{status='complete';reason='exact-immutable-prefix';modelArchitectureEvidence=matchingArchitecture(r.variant,header.modelArchitectureEvidence);out[r.index]=attachArchitecture(update,modelArchitectureEvidence);}}
    else if(header.complete===false&&header.warning==='GGUF metadata outside bounded header'){status='truncated';reason='bounded-header-truncated';}
    else reason='metadata-invalid';
-  }catch(e){shape=null;status='error';reason=errReason(e);if(reason==='publisher-mismatch'){status='conflict';out[r.index]={...presentationSafe(r.variant),headerProbe:{status:'conflict',reason}};}}
+  }catch(e){shape=null;status='error';reason=errReason(e);if(reason==='publisher-mismatch'){status='conflict';out[r.index]={...presentationSafe(r.variant),modelLineage:null,headerProbe:{status:'conflict',reason}};}}
   entries.set(r.key,{key:r.key,descriptor:r.descriptor,metadataScopePolicy:2,at:now,prefixBytes:r.next,status,reason,shape,shapeDigest:shape?stableHash(shape):null,...(modelArchitectureEvidence?{modelArchitectureEvidence,modelArchitectureEvidenceDigest:stableHash(modelArchitectureEvidence)}:{})});counts[status]++;reasonCounts[reason]=(reasonCounts[reason]??0)+1;return true;
  }
  // Reserve up to half the cycle for one oldest proven truncation. A 64 MiB

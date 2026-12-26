@@ -2,6 +2,7 @@ import {nominalQuantizationBits} from './quality-hints.js';
 import {enrichRotatingHeaders,pinnedHeaderDescriptor} from './header-rotation.js';
 import {deriveModelArchitectureEvidence} from './architecture-evidence.js';
 import {ggufRepositoryMetadataScope} from './artifact-metadata-scope.js';
+import {deriveModelLineage,groupLineageMetadata,validModelLineageEvidence} from './model-lineage.js';
 import {createHash} from 'node:crypto';
 /** Metadata-only discovery. No model weights are downloaded or executable code imported.
  * HF Hub API and local cache support; custom providers supply normalized rows.
@@ -215,13 +216,13 @@ export async function discoverHfRepo(repo,opts={}){
   }
   enriched.push({...scoped,shape:vshape,...(headerProbe?{headerProbe}:{}),...(architectureEvidence?{modelArchitectureEvidence:architectureEvidence}:{})});
  }
- const unsafeRepo=enriched.some(v=>v.repositoryMetadataScope==='artifact-only');
+ const unsafeRepo=enriched.some(v=>v.repositoryMetadataScope==='artifact-only'),modelLineage=deriveModelLineage(info,{repo,revision,hasReadme:files.some(f=>(f.path??f.rfilename)==='README.md')});
  const repoShape=unsafeRepo?unknownShape():shape,repoClaims=unsafeRepo?[]:qualityHints;
- return {repo,revision,source:'huggingface',publicEvaluationHints:repoClaims,baseModel:unsafeRepo?null:baseOf(info),publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
+ return {repo,revision,source:'huggingface',...(modelLineage?{repositoryLineage:modelLineage}:{}),...(modelLineage&&!unsafeRepo?{modelLineage}:{}),publicEvaluationHints:repoClaims,baseModel:unsafeRepo?null:baseOf(info),publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
   createdAt:info.createdAt??null,modifiedAt:info.lastModified??null,downloads:info.downloads??null,likes:info.likes??null,gated:!!info.gated,private:!!info.private,pipeline:unsafeRepo?null:info.pipeline_tag??null,
   totalParameters:unsafeRepo?null:shape.totalParameters,activeParameters:null,toolCalling:!unsafeRepo&&info.tags?.some(t=>/^(tool-calling|function-calling)$/.test(t))?'declared':null,
   reasoning:!unsafeRepo&&info.tags?.includes('reasoning')?'declared':null,multimodal:!unsafeRepo&&/image-text|any-to-any|audio-text/.test(info.pipeline_tag??'')?'declared':null,chatTemplate:!unsafeRepo&&info.gguf?.chat_template?'declared':null,
-  treeComplete,shape:repoShape,variants:enriched.map(v=>{const artifactOnly=v.repositoryMetadataScope==='artifact-only',exact=v.modelArchitectureEvidence?.parameterScope==='artifact-header',safeRepoScope=!artifactOnly&&v.headerProbe?.status!=='conflict';return {...v,repo,revision,publicEvaluationHints:safeRepoScope?qualityHints:[],baseModel:safeRepoScope?baseOf(info):null,publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
+  treeComplete,shape:repoShape,variants:enriched.map(v=>{const artifactOnly=v.repositoryMetadataScope==='artifact-only',exact=v.modelArchitectureEvidence?.parameterScope==='artifact-header',safeRepoScope=!artifactOnly&&v.headerProbe?.status!=='conflict';return {...v,repo,revision,...(modelLineage&&safeRepoScope?{modelLineage}:{}),publicEvaluationHints:safeRepoScope?qualityHints:[],baseModel:safeRepoScope?baseOf(info):null,publisher:repo.split('/')[0],license:info.cardData?.license??info.tags?.find(t=>t.startsWith('license:'))?.slice(8)??null,
     createdAt:info.createdAt??null,modifiedAt:info.lastModified??null,downloads:info.downloads??null,likes:info.likes??null,pipeline:safeRepoScope?info.pipeline_tag??null:null,
     totalParameters:exact?v.modelArchitectureEvidence.totalParameters:safeRepoScope?shape.totalParameters:null,activeParameters:exact?v.modelArchitectureEvidence.activeParameters:null,toolCalling:safeRepoScope&&info.tags?.some(t=>/^(tool-calling|function-calling)$/.test(t))?'declared':null,
     reasoning:safeRepoScope&&info.tags?.includes('reasoning')?'declared':null,multimodal:safeRepoScope&&/image-text|any-to-any|audio-text/.test(info.pipeline_tag??'')?'declared':null,
@@ -385,14 +386,15 @@ export async function discoverModels(options={}){
  let cache=options.metadataCache??new Map();
  if(options.metadataCachePath){try{const st=await fs.stat(options.metadataCachePath);if(st.size<=16*1024*1024){const a=JSON.parse(await fs.readFile(options.metadataCachePath,'utf8'));if(Array.isArray(a))cache=new Map(a.filter(([k,v])=>typeof k==='string'&&k.startsWith(HUB)&&Number.isFinite(v?.at)).slice(-128));}}catch{}}
  options={...options,metadataCache:cache};
- const variants=[],errors=[],sources=[];let headerRotation=null;
+ const variants=[],errors=[],sources=[];let headerRotation=null,repositoryLineages=[];
  if(options.huggingFace!==false){const h=await discoverHuggingFace(options.rotateHeaders?{...options,enrichGgufHeaders:false}:options);
  if(options.rotateHeaders){headerRotation=await enrichRotatingHeaders(h.variants,{...options.rotateHeaders,headerTargetBytes:options.headerTargetBytes,headerCeilingBytes:options.headerCeilingBytes,signal:options.signal,probe:(v,maxHeaderBytes)=>fetchPinnedGgufHeader(v,{fetchImpl:options.fetchImpl,signal:options.signal,maxHeaderBytes})});variants.push(...headerRotation.variants);}else variants.push(...h.variants);
+ repositoryLineages=h.repositories.filter(r=>validModelLineageEvidence(r.repositoryLineage)).map(r=>({repo:r.repo,revision:r.revision,evidence:r.repositoryLineage,artifactAttribution:false}));
  errors.push(...h.errors);sources.push({source:'huggingface',pagination:h.pagination,incomplete:h.incomplete,repositories:h.discoveredRepositories});}
  if(options.localRoots?.length||options.mlxRoots?.length){const l=await discoverLocalModels([...new Set([...(options.localRoots??[]),...(options.mlxRoots??[])])],options);variants.push(...l.variants);errors.push(...l.errors);sources.push({source:'local',incomplete:l.incomplete});}
  if(options.ollamaRoots?.length){const l=await discoverOllamaManifests(options.ollamaRoots,options);variants.push(...l.variants);errors.push(...l.errors);sources.push({source:'ollama-manifest',incomplete:l.incomplete});}
  if(options.ollama){try{variants.push(...await discoverOllama(options));sources.push({source:'ollama',incomplete:false});}catch(e){errors.push({source:'ollama',error:e.message});}}
  for(const [name,p] of Object.entries(options.providers??{})){try{const rows=await p(options);if(!Array.isArray(rows))throw new Error('invalid provider response');variants.push(...rows.map(v=>({...v,source:name})));sources.push({source:name,incomplete:false});}catch(e){errors.push({source:name,error:e.message});}}
  if(options.metadataCachePath){try{const tmp=options.metadataCachePath+'.tmp-'+process.pid;await fs.mkdir(path.dirname(options.metadataCachePath),{recursive:true});const value=JSON.stringify([...cache]);if(Buffer.byteLength(value)<=16*1024*1024){await fs.writeFile(tmp,value,{mode:0o600});await fs.rename(tmp,options.metadataCachePath);}}catch(e){errors.push({source:'metadata-cache',error:e.code??'cache write failed'});}}
- return {schemaVersion:1,createdAt:new Date().toISOString(),variants,groups:groupVariants(variants),sources,errors,...(headerRotation?{headerRotation:headerRotation.receipt}:{}),incomplete:errors.length>0||sources.some(s=>s.incomplete)};
+ return {schemaVersion:1,createdAt:new Date().toISOString(),variants,groups:groupVariants(variants),lineageGroups:groupLineageMetadata(variants),repositoryLineages,sources,errors,...(headerRotation?{headerRotation:headerRotation.receipt}:{}),incomplete:errors.length>0||sources.some(s=>s.incomplete)};
 }
