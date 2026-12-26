@@ -58,6 +58,8 @@ Usage: badgr enhance <command> [options]
   native-mlx --config FILE      Run native MLX-LM measurements with local model
   tune --config FILE            Bounded measured successive halving
   agent --config FILE           Run synthetic reference-agent suite with isolation
+  code-auditor --config FILE --dry-run|--execute
+                               Independent synthetic code review, attached local endpoint only
   plan --config FILE --dry-run  Build a bounded new-model review queue; no downloads
   schedule --dry-run            Print instructions only; never install a recurring task
   scheduled-run --config FILE [--dry-run]  Explicit guarded installed-GGUF workflow
@@ -124,7 +126,7 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','tune','agent','plan','scheduled-run','general-export','sync-serve','sync-push','framework-probe','calibrate']);
+const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','tune','agent','code-auditor','plan','scheduled-run','general-export','sync-serve','sync-push','framework-probe','calibrate']);
 const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
@@ -167,6 +169,20 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
    store=await openStore(dir);const result=reviewEngineVersion({store,baselineBuild,candidateBuild});say(JSON.stringify(result,null,2));return ['archive-evidence-unverified','archive-bound-exceeded'].includes(result.status)?2:0;
   }
   const c=configFile(o.config),print=x=>say(JSON.stringify(x,null,2));
+  if(command==='code-auditor'){
+   if(!Object.keys(o).every(k=>['home','config','dry-run','execute'].includes(k))||!!o['dry-run']===!!o.execute)throw Error('Select exactly one --dry-run or --execute');
+   if(!c||!Object.keys(c).every(k=>['model','baseUrl','apiKey'].includes(k))||typeof c.model!=='string'||!c.model.trim()||c.model.length>180||typeof c.baseUrl!=='string'||c.apiKey!==undefined&&typeof c.apiKey!=='string')throw Error('Code Auditor config requires exact local model and baseUrl; optional apiKey only');
+   const {createOpenAIAdapter}=await import('./agent.js');
+   const adapter=createOpenAIAdapter({model:c.model,baseUrl:c.baseUrl,apiKey:c.apiKey,allowRemote:false});
+   const {AUDITOR_PROTOCOL,AUDITOR_DIGEST,auditFixtureIntegrity,runCodeAuditor}=await import('./code-auditor.js');
+   if(o['dry-run']){const fixtures=await auditFixtureIntegrity();print({protocol:AUDITOR_PROTOCOL,protocolSha256:AUDITOR_DIGEST,cases:fixtures.length,verifiedSyntheticFixtures:true,launch:false,rankEligible:false});return 0;}
+   release=acquireLock(dir);store=await openStore(dir);
+   const runId=randomUUID();
+   const result=await runCodeAuditor({adapter,signal:abort.signal,onResult:trial=>store.add(envelope('plan',safePayload({kind:'code-auditor-trial-v1',runId,protocolSha256:AUDITOR_DIGEST,trial})))});
+   const {results,...summary}=result;
+   const record=envelope('plan',safePayload({kind:'code-auditor-run-v1',runId,...summary}));
+   store.add(record);print(record);return abort.signal.aborted?130:summary.coverage.complete?0:2;
+  }
   if(lockedCommands.has(command)||(['scheduled-run','download-model'].includes(command)&&!o['dry-run']))release=acquireLock(dir);
   if(command==='engine-discovery-status'||command==='engine-discover'){
    const {engineDiscoveryStatus,runEngineDiscoveryCycle}=await import('./engine-discovery-cycle.js');
