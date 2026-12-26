@@ -55,7 +55,9 @@ Usage: badgr enhance <command> [options]
   probe --config FILE           Check a local runtime without starting/downloading models
   perf --config FILE            Benchmark attached or explicitly configured local runtime
   native-bench --config FILE    Run an installed llama-bench binary (pp512/tg128)
-  native-mlx --config FILE      Run native MLX-LM measurements with local model
+  native-mlx --config FILE      Run legacy native MLX-LM measurements with local model
+  mlx-owned-study --config FILE --home EXTERNAL_HOME --dry-run|--execute
+                               Manual pinned MLX-LM pp512/tg128 under native owned guard
   tune --config FILE            Bounded measured successive halving
   agent --config FILE           Run synthetic reference-agent suite with isolation
   code-auditor --config FILE --dry-run|--execute
@@ -128,7 +130,7 @@ function safePayload(value){
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).filter(([k])=>!secret.test(k)).map(([k,v])=>[k,safePayload(v)]));
  return value;
 }
-const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','tune','agent','code-auditor','plan','scheduled-run','general-export','javascript-coding','sync-serve','sync-push','framework-probe','calibrate']);
+const configCommands=new Set(['discover','download-model','estimate','simulate','probe','perf','native-bench','native-mlx','mlx-owned-study','tune','agent','code-auditor','plan','scheduled-run','general-export','javascript-coding','sync-serve','sync-push','framework-probe','calibrate']);
 const lockedCommands=new Set(['discover','perf','native-bench','native-mlx','tune','agent','plan','import']);
 export async function enhancedCli(args,{say=console.log,err=console.error}={}){
  const command=args[0];
@@ -228,6 +230,12 @@ export async function enhancedCli(args,{say=console.log,err=console.error}={}){
    }
    print(row);
    return abort.signal.aborted?130:row.availability==='probe-verified'?0:2;
+  }
+  if(command==='mlx-owned-study'){
+   if(!Object.keys(o).every(k=>['home','config','dry-run','execute'].includes(k))||!o.home||!!o['dry-run']===!!o.execute)throw Error('Exact existing external automation home and one --dry-run or --execute required');
+   const {previewOwnedMlxStudy,runOwnedMlxStudy}=await import('./mlx-owned-study.js');
+   const result=o['dry-run']?previewOwnedMlxStudy(c,{home:dir}):await runOwnedMlxStudy({config:c,home:dir,signal:abort.signal});
+   print(result);return abort.signal.aborted?130:o['dry-run']?0:result.status==='guarded-inference-observed'&&result.archiveStatus==='written'?0:2;
   }
   if(command==='engine-managed-plan'){
    if(!o.config||!o['dry-run'])throw Error('Managed engine planner requires config and --dry-run; no new live CLI dispatch');
