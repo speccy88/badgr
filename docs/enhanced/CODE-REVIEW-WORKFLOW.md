@@ -11,3 +11,25 @@ Explicit `--execute` contacts already attached local endpoints; it never starts 
 Both arms use three requests (initial generator, either self-review or independent-alias review, generator correction) with the same requested per-stage token cap/seed/timeout and alternating order. The one-pass initial outcomes/cost are separately reported and are **not** an equal-budget baseline. Requests are capped at 42 and stop at the eight-minute overall deadline; actual used budget and all attempted failure durations are recorded. Only strict typed findings are shared, not free-form output or grader feedback. Actual usage counters are recorded when valid; missing totals remain null and observed subtotals expose coverage. Native counts across different roles may use different tokenizers and are not a common-tokenizer throughput measurement. No energy or physical measurements are inferred.
 
 Private plan archive receipts link reservation, pre-request intent, typed terminal stage, arm and run in order by digest. Each write gets readback before any further request. Interrupted intent remains unresolved evidence; there is no auto replay or automatic scheduler integration. Existing home/schedule locks prevent simultaneous managed jobs from this same home; attached servers may have other clients outside those locks. Only all 14 completed arms admit a descriptive paired comparison. Failed or incomplete execution has null comparison; model format failures are measured separately from transport/infrastructure failures. No public rating or rank. Tests are scripted transport fixtures, not physical model results.
+
+### Observed workflow efficiency (descriptive only)
+
+Monotonic wall time includes intent/stage/arm ledger writes and orchestration,
+not just model request and grading. The final run receipt records the observed
+span after fixture integrity checking and through the last durable arm receipt;
+it necessarily excludes its own terminal append. Individual arm wall spans
+include that arm's durable receipt and are summed separately by strategy;
+remaining run-level overhead includes reservation and between-arm work. The
+existing `cost.elapsedSeconds` remains request-and-grading time only. No model
+loading, other server clients, native hardware energy, or cold/warm cache
+comparability is established by this attached-alias experiment.
+
+Each arm now reports successful cases per observed wall-clock hour, plus wall
+time and actual native prompt/generated/processed/reasoning tokens per successful
+case. All attempted requests, including strict model failures, are included in
+cost totals; unknown counter totals stay null (even when an observed subtotal
+exists), and no observed counters means unavailable, not zero tokens. Rates
+require every case in both arms measured and complete; zero successes gives
+zero success/hour but undefined cost per success. Interrupted/partial runs keep
+observed costs and coverage without these rates. Each arm is still unranked;
+there is no cross-tokenizer, hardware or public leaderboard admission.

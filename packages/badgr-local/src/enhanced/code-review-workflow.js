@@ -75,8 +75,20 @@ function complete(e,messages,seed,signal){
  });
 }
 function stats(rows){
- const aggregate=k=>{const ns=rows.map(r=>r.usage?.[k]).filter(count),sum=ns.reduce((a,b)=>a+b,0);return {observed:ns.length,attempted:rows.length,observedSubtotal:count(sum)?sum:null,total:rows.length&&ns.length===rows.length&&count(sum)?sum:null};};
+ const aggregate=k=>{const ns=rows.map(r=>r.usage?.[k]).filter(count),sum=ns.reduce((a,b)=>a+b,0);return {observed:ns.length,attempted:rows.length,observedSubtotal:ns.length&&count(sum)?sum:null,total:rows.length&&ns.length===rows.length&&count(sum)?sum:null};};
  return {attempted:rows.length,measured:rows.filter(r=>r.status==='measured').length,elapsedSeconds:rows.reduce((n,r)=>n+r.elapsedSeconds,0),nativeUsage:Object.fromEntries(['promptTokens','generatedTokens','reasoningTokens'].map(k=>[k,aggregate(k)]))};
+}
+function timing(wallSeconds,requestAndGradingSeconds){
+ return {wallSeconds,requestAndGradingSeconds:wallSeconds===null?null:requestAndGradingSeconds,orchestrationSeconds:wallSeconds===null?null:Math.max(0,wallSeconds-requestAndGradingSeconds),energyJoules:null};
+}
+function armEfficiency(cost,wallSeconds,successes,pairedComplete){
+ const measured=pairedComplete===true&&Number.isFinite(wallSeconds)&&wallSeconds>0;
+ const perSuccess=total=>measured&&successes>0&&count(total)?total/successes:null;
+ const native=cost.nativeUsage,prompt=native.promptTokens.total,generated=native.generatedTokens.total;
+ const processed=count(prompt)&&count(generated)&&count(prompt+generated)?prompt+generated:null;
+ return {schema:'paired-workflow-efficiency-v1',scope:'attached-alias-observation-only',rankEligible:false,completePairedEvidence:measured,
+  timing:timing(wallSeconds,cost.elapsedSeconds),successfulCasesPerHour:measured?successes*3600/wallSeconds:null,
+  perSuccessfulCase:{wallSeconds:measured&&successes>0?wallSeconds/successes:null,promptTokens:perSuccess(prompt),generatedTokens:perSuccess(generated),processedTokens:perSuccess(processed),reasoningTokens:perSuccess(native.reasoningTokens.total),energyJoules:null}};
 }
 function prior(r){return r?.findings===null||r?.findings===undefined?{status:'no-valid-findings'}:{findings:r.findings};}
 export async function runCodeReviewWorkflow({config,signal,append}={}){
@@ -94,7 +106,7 @@ export async function runCodeReviewWorkflow({config,signal,append}={}){
  for(const [i,c] of CASES.entries()){
   for(const arm of (i%2?[...ARMS].reverse():ARMS)){
    if(deadline.aborted)break;
-   const rows=[],links=[];let last=null;
+   const armStart=performance.now(),rows=[],links=[];let last=null;
    for(const [j,stage] of STAGES.entries()){
     if(deadline.aborted)break;
     const e=stage==='review'&&arm===ARMS[1]?p.auditor:p.generator;
@@ -121,12 +133,13 @@ export async function runCodeReviewWorkflow({config,signal,append}={}){
    }
    const completeArm=rows.length===STAGES.length&&rows.every(x=>x.status==='measured');
    const detail={arm,caseId:c.id,stageDigests:links,complete:completeArm,strictSuccess:completeArm?rows.at(-1).grade.strictSuccess:null,initialStrictSuccess:rows[0]?.grade?.strictSuccess??null,cost:stats(rows.filter(r=>r.attempted))};
-   const armDigest=await record('arm',detail);arms.push({...detail,armDigest});
+   const armDigest=await record('arm',detail);arms.push({...detail,armDigest,wallSeconds:(performance.now()-armStart)/1000});
   }
  }
  const completeRun=arms.length===14&&arms.every(x=>x.complete);
- const armStats=Object.fromEntries(ARMS.map(arm=>{const xs=arms.filter(x=>x.arm===arm);return [arm,{completed:xs.filter(x=>x.complete).length,expected:7,strictSuccesses:xs.filter(x=>x.strictSuccess===true).length,strictRate:completeRun?xs.filter(x=>x.strictSuccess===true).length/7:null,initialMeasured:xs.filter(x=>x.initialStrictSuccess!==null).length,initialSuccesses:xs.filter(x=>x.initialStrictSuccess===true).length,cost:stats(all.filter(x=>x.arm===arm)),initialCost:stats(all.filter(x=>x.arm===arm&&x.stage==='initial'))}];}));
+ const armStats=Object.fromEntries(ARMS.map(arm=>{const xs=arms.filter(x=>x.arm===arm),successes=xs.filter(x=>x.strictSuccess===true).length,cost=stats(all.filter(x=>x.arm===arm));return [arm,{completed:xs.filter(x=>x.complete).length,expected:7,strictSuccesses:successes,strictRate:completeRun?successes/7:null,initialMeasured:xs.filter(x=>x.initialStrictSuccess!==null).length,initialSuccesses:xs.filter(x=>x.initialStrictSuccess===true).length,cost,initialCost:stats(all.filter(x=>x.arm===arm&&x.stage==='initial')),efficiency:armEfficiency(cost,xs.length?xs.reduce((n,x)=>n+x.wallSeconds,0):null,successes,completeRun)}];}));
  const comparison=completeRun?{independentMinusSelf:armStats[ARMS[1]].strictRate-armStats[ARMS[0]].strictRate,independentOnly:CASES.filter(c=>arms.find(x=>x.caseId===c.id&&x.arm===ARMS[1]).strictSuccess&&!arms.find(x=>x.caseId===c.id&&x.arm===ARMS[0]).strictSuccess).length,selfOnly:CASES.filter(c=>arms.find(x=>x.caseId===c.id&&x.arm===ARMS[0]).strictSuccess&&!arms.find(x=>x.caseId===c.id&&x.arm===ARMS[1]).strictSuccess).length}:null;
- const result={preview,complete:completeRun,comparison,armStats,cost:stats(all),elapsedSeconds:(performance.now()-runStart)/1000,armDigests:arms.map(x=>x.armDigest),rankEligible:false};
+ const cost=stats(all),elapsedSeconds=(performance.now()-runStart)/1000;
+ const result={preview,complete:completeRun,comparison,armStats,cost,elapsedSeconds,workflowTiming:timing(elapsedSeconds,cost.elapsedSeconds),timingBoundary:'monotonic after fixture check through last durable arm receipt; excludes terminal run receipt append',armDigests:arms.map(x=>x.armDigest),rankEligible:false};
  await record('run',result);return result;
 }

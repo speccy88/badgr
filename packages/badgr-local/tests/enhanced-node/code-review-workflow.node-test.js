@@ -39,6 +39,8 @@ test('real scripted local CLI pipeline, equal requested budgets and linked recei
   const r=JSON.parse(out[1]);assert.equal(r.complete,true);assert.equal(r.rankEligible,false);assert.equal(r.cost.attempted,42);assert.equal(r.cost.nativeUsage.generatedTokens.total,840);assert.equal(f.requests.length,42);
   assert.equal(r.armStats['self-review'].initialSuccesses,0);assert.equal(r.armStats['independent-alias-review'].initialSuccesses,0);
   assert.equal(r.armStats['self-review'].strictSuccesses,7);assert.equal(r.armStats['independent-alias-review'].strictSuccesses,7);
+  for(const arm of Object.values(r.armStats)){const e=arm.efficiency;assert.equal(e.completePairedEvidence,true);assert.equal(e.rankEligible,false);assert.equal(e.successfulCasesPerHour,7*3600/e.timing.wallSeconds);assert.equal(e.perSuccessfulCase.promptTokens,300);assert.equal(e.perSuccessfulCase.generatedTokens,60);assert.equal(e.perSuccessfulCase.processedTokens,360);assert.equal(e.perSuccessfulCase.reasoningTokens,9);assert.equal(e.perSuccessfulCase.energyJoules,null);assert.equal(e.timing.requestAndGradingSeconds,arm.cost.elapsedSeconds);assert.ok(e.timing.wallSeconds>=arm.cost.elapsedSeconds);}
+  assert.equal(r.workflowTiming.wallSeconds,r.elapsedSeconds);assert.ok(r.workflowTiming.wallSeconds>=Object.values(r.armStats).reduce((n,x)=>n+x.efficiency.timing.wallSeconds,0));
   assert(f.requests.every(x=>!x.messages.some(m=>m.content.includes('raw-invalid-DO-NOT-ARCHIVE'))));
   store=await openStore(home);
   const rows=store.list({kind:'plan',limit:1000}).map(x=>x.payload).sort((a,b)=>a.sequence-b.sequence);assert.equal(rows.length,100);
@@ -59,7 +61,7 @@ test('alias mismatch, redirects and over-limit responses cause typed unmeasured 
  });
  const rows=[];
  try{const r=await runCodeReviewWorkflow({config:f.config,append:async row=>rows.push(row)});
-  assert.equal(r.complete,false);assert.equal(r.comparison,null);assert.equal(r.cost.nativeUsage.generatedTokens.total,null);assert.equal(rows.filter(x=>x.kind.endsWith('stage-v1')&&x.status==='infrastructure-failure').length,3);
+  assert.equal(r.complete,false);assert.equal(r.comparison,null);assert.equal(r.cost.nativeUsage.generatedTokens.total,null);for(const a of Object.values(r.armStats)){assert.equal(a.efficiency.successfulCasesPerHour,null);assert.equal(a.efficiency.perSuccessfulCase.generatedTokens,null);assert.equal(a.efficiency.completePairedEvidence,false);}assert.equal(rows.filter(x=>x.kind.endsWith('stage-v1')&&x.status==='infrastructure-failure').length,3);
  }finally{await f.close();}
 });
 test('ledger failure prevents request and abort after intent records no HTTP attempt',async()=>{
@@ -69,9 +71,25 @@ test('ledger failure prevents request and abort after intent records no HTTP att
   assert.equal(f.requests.length,0);
   const controller=new AbortController(),rows=[];
   const out=await runCodeReviewWorkflow({config:f.config,signal:controller.signal,append:async r=>{rows.push(r);if(r.kind.endsWith('stage-intent-v1'))controller.abort();}});
-  assert.equal(f.requests.length,0);assert.equal(out.complete,false);assert.equal(out.cost.attempted,0);
+  assert.equal(f.requests.length,0);assert.equal(out.complete,false);assert.equal(out.cost.attempted,0);assert.equal(out.cost.nativeUsage.generatedTokens.observedSubtotal,null);assert.equal(out.armStats['independent-alias-review'].efficiency.timing.wallSeconds,null);assert.equal(out.armStats['independent-alias-review'].efficiency.timing.requestAndGradingSeconds,null);assert.equal(out.armStats['self-review'].efficiency.successfulCasesPerHour,null);
   assert.equal(rows.find(r=>r.kind.endsWith('stage-v1')).attempted,false);
   await assert.rejects(runCodeReviewWorkflow({config:f.config,append:async r=>{if(r.kind.endsWith('stage-v1'))throw Error('disk');}}),/disk/);
   assert.equal(f.requests.length,1);
+ }finally{await f.close();}
+});
+
+
+test('actual durable append delays are overhead, not request/grade time; all measured failures retain native costs',async()=>{
+ const f=await fixture((res,reply)=>{reply.choices[0].message.content='{}';return false;});const rows=[];
+ try{const r=await runCodeReviewWorkflow({config:f.config,append:async row=>{rows.push(row);if(row.kind.endsWith('stage-intent-v1')||row.kind.endsWith('arm-v1'))await new Promise(resolve=>setTimeout(resolve,5));}});
+  assert.equal(r.complete,true);assert.equal(f.requests.length,42);assert.equal(r.cost.nativeUsage.generatedTokens.total,840);assert.equal(r.rankEligible,false);
+  for(const a of Object.values(r.armStats)){const e=a.efficiency;assert.equal(a.completed,7);assert.equal(a.strictSuccesses,0);assert.equal(e.successfulCasesPerHour,0);assert.ok(e.timing.orchestrationSeconds>=.07);assert.equal(e.perSuccessfulCase.generatedTokens,null);assert.equal(e.perSuccessfulCase.wallSeconds,null);assert.equal(a.cost.nativeUsage.generatedTokens.total,420);}
+  assert.ok(r.workflowTiming.orchestrationSeconds>=.14);assert.equal(rows.at(-1).workflowTiming.wallSeconds,r.workflowTiming.wallSeconds);
+ }finally{await f.close();}
+});
+test('all missing usage remains null and partial native usage keeps observed subtotals without invented token ratios',async()=>{
+ const f=await fixture((res,reply,body,n)=>{if(n!==1)delete reply.usage;else reply.usage.completion_tokens_details.reasoning_tokens=0;return false;});
+ try{const r=await runCodeReviewWorkflow({config:f.config,append:async()=>{}});assert.equal(r.complete,true);assert.equal(r.cost.nativeUsage.generatedTokens.observed,1);assert.equal(r.cost.nativeUsage.generatedTokens.observedSubtotal,20);assert.equal(r.cost.nativeUsage.generatedTokens.total,null);assert.equal(r.cost.nativeUsage.reasoningTokens.observed,1);assert.equal(r.cost.nativeUsage.reasoningTokens.observedSubtotal,0);assert.equal(r.cost.nativeUsage.reasoningTokens.total,null);
+  const a=r.armStats['self-review'],b=r.armStats['independent-alias-review'];assert.equal(b.cost.nativeUsage.generatedTokens.observed,0);assert.equal(b.cost.nativeUsage.generatedTokens.observedSubtotal,null);for(const arm of [a,b]){assert.equal(arm.efficiency.perSuccessfulCase.generatedTokens,null);assert.equal(arm.efficiency.perSuccessfulCase.reasoningTokens,null);assert.ok(arm.efficiency.successfulCasesPerHour>0);}
  }finally{await f.close();}
 });
