@@ -69,3 +69,43 @@ test('runSuite actual entry point and archive recommendation derive same task ef
  const result=recommendRuns(archive,{workload:'all'});
  assert.equal(result.groups[0].rows[0].taskEfficiency.successfulTasksPerMillionGeneratedTokens,500000);
 });
+
+test('successful-only time distribution differs from all-attempt cost per success',()=>{
+ const rows=[trial({elapsedSeconds:10}),trial({id:'b',elapsedSeconds:30}),trial({id:'c',status:'model_failure',elapsedSeconds:40})];
+ for(const t of rows)t.stats.repeatedCalls=t.status==='completed'?0:2;
+ const r=efficiency(rows,{expectedAttempts:5}),s=r.successfulOnlyDurationSeconds;
+ assert.equal(s.expected,2);assert.equal(s.distribution.mean,20);assert.equal(s.distribution.median,20);assert.equal(s.distribution.p95,29);
+ assert.equal(r.perSuccessfulTask.elapsedSeconds,40);assert.equal(r.perSuccessfulTask.generatedTokens,75);
+ assert.equal(r.perSuccessfulTask.processedTokens,225);assert.equal(r.perSuccessfulTask.reasoningTokens,30);
+ assert.equal(r.iterations.total,3);assert.equal(r.repeatedToolCalls.total,2);assert.equal(r.retries,null);
+ assert.deepEqual(r.segmentDurationSeconds,{reasoning:null,finalAnswer:null,toolInput:null,toolOutput:null});
+ assert.equal(r.comparisonAdmission.rankEligible,false);assert.equal(r.coverage.allRequestedRecorded,false);
+});
+test('zero successes, unknown counters and partial success time never fabricate per-success values',()=>{
+ const zero=efficiency([trial({status:'model_failure'})]);
+ for(const [key,value] of Object.entries(zero.perSuccessfulTask))if(key!=='method')assert.equal(value,null);
+ assert.equal(zero.successfulOnlyDurationSeconds.distribution.mean,null);
+ const missing=trial({id:'b',elapsedSeconds:null});delete missing.stats.iterations;
+ const r=efficiency([trial(),missing]);
+ assert.equal(r.successfulOnlyDurationSeconds.observed,1);assert.equal(r.successfulOnlyDurationSeconds.expected,2);
+ assert.equal(r.successfulOnlyDurationSeconds.total,null);assert.equal(r.perSuccessfulTask.elapsedSeconds,null);
+ assert.equal(r.perSuccessfulTask.generatedTokens,null);assert.equal(r.iterations.total,null);
+ assert.equal(r.comparisonAdmission.rankEligible,false);
+});
+test('mixed model scope refuses all pooled cost/rate distributions even when counts are present',()=>{
+ const rows=[trial({model:'a'}),trial({model:'b'})];
+ const supplied=rows.map(t=>({method:'measured-task-energy-v1',boundary:'entire-mission-elapsed-v1',scope:'whole-system',sourceSha256:'b'.repeat(64),meterScopeSha256:'c'.repeat(64),trialSha256:stableHash(t),joules:1800}));
+ const r=efficiency(rows,{verifiedEnergyByIndex:supplied});
+ assert.equal(r.comparisonAdmission.scopeCompatible,false);assert.equal(r.coverage.strictSuccessFraction,null);
+ assert.equal(r.successfulTasksPerHour,null);assert.equal(r.successfulTasksPerKWh,null);
+ assert.equal(r.successfulOnlyDurationSeconds.distribution.mean,null);assert.equal(r.iterations.total,null);
+ for(const [key,value] of Object.entries(r.perSuccessfulTask))if(key!=='method')assert.equal(value,null);
+});
+test('verified joules per success includes failed task energy; zero successes and missing meter refuse',()=>{
+ const rows=[trial(),trial({status:'model_failure'})];
+ const supplied=rows.map(t=>({method:'measured-task-energy-v1',boundary:'entire-mission-elapsed-v1',scope:'single-device',sourceSha256:'b'.repeat(64),meterScopeSha256:'c'.repeat(64),trialSha256:stableHash(t),joules:1800}));
+ const r=efficiency(rows,{verifiedEnergyByIndex:supplied});
+ assert.equal(r.perSuccessfulTask.energyJoules,3600);assert.equal(r.perSuccessfulTask.energyKWh,.001);
+ assert.equal(efficiency(rows,{verifiedEnergyByIndex:[supplied[0],null]}).perSuccessfulTask.energyJoules,null);
+ assert.equal(efficiency([rows[1]],{verifiedEnergyByIndex:[supplied[1]]}).perSuccessfulTask.energyKWh,null);
+});

@@ -70,3 +70,26 @@ scope but cannot validate physical metering or provenance; no existing
 runtime/scheduler call supplies this optional field. Never derive joules
 from TDP, estimated wattage, tokens/s, unrelated performance test energy,
 or peak memory. No estimated energy or pricing is presented as measurement.
+
+## Per-success cost vs successful-only time
+
+`successfulOnlyDurationSeconds` describes elapsed time among actual strict
+successful observations alone, with separate observed/expected success-time
+coverage and mean, median, p95, SD. This is not the operational cost per win.
+`perSuccessfulTask` instead divides total costs across **all** attempts by
+strict successes: elapsed seconds, generated/processed/reasoning tokens, and
+verified joules/kWh. Zero strict successes, unknown outcomes or incomplete
+applicable cost coverage leaves the corresponding ratio null (not infinity
+or zero). Each quantity keeps its own denominator semantics.
+
+The archived `stats.iterations` counts started model-request iterations
+(including failed requests); repeated identical tool calls are a separate
+count. Neither establishes actual provider retries or task retries, so
+`retries` stays null. Reasoning/final/tool-input/tool-output segment times
+are null: whole-request timing cannot reliably be split.
+
+`comparisonAdmission.rankEligible` is always false for this descriptive
+aggregate. Even a complete requested-count receipt is not proof of matched
+fixtures, guard, effective configuration or same measurement scope. A mixed
+adapter/model/protocol/framework/version pool refuses aggregate costs and
+rates rather than producing a pooled figure; coverage remains diagnostic.

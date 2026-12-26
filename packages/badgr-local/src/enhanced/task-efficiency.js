@@ -16,6 +16,8 @@ const observed=(xs,sum=finiteSum)=>{
  const values=xs.filter(x=>x!==null),observedTotal=values.length?sum(values):null;
  return {observed:values.length,expected:xs.length,observedTotal,total:values.length===xs.length?observedTotal:null,distribution:distribution(values)};
 };
+const perSuccess=(cost,n)=>cost!==null&&Number.isFinite(cost)&&Number.isSafeInteger(n)&&n>0&&Number.isFinite(cost/n)?cost/n:null;
+const unpool=data=>{data.total=null;data.observedTotal=null;data.distribution=distribution([]);};
 const rate=(n,d,scale)=>n!==null&&Number.isFinite(d)&&d>0&&Number.isFinite(scale*n/d)?scale*n/d:null;
 
 /** Exact native OpenAI-style counters, archived by runMission. No estimate from characters,
@@ -66,27 +68,44 @@ export function summarizeTaskEfficiency(trials,{expectedAttempts=null,verifiedEn
  // Never combine unknown or different sources to compute a token rate.
  const adapters=new Set(rows.map(t=>typeof t.adapter==='string'&&t.adapter.trim()?t.adapter:null));
  const runScopes=new Set(rows.map(t=>JSON.stringify([t.adapter??null,t.model??null,t.version??null,t.framework??null,t.frameworkVersion??null])));
- const sameCounters=adapters.size===1&&!adapters.has(null)&&runScopes.size===1;
+ const singleRunScope=runScopes.size===1;
+ const sameCounters=adapters.size===1&&!adapters.has(null)&&singleRunScope;
+ const successfulTime=observed(rows.filter(success).map(t=>duration(t.elapsedSeconds)?t.elapsedSeconds:null));
+ const iterations=observed(rows.map(t=>count(t.stats?.iterations)?t.stats.iterations:null),countSum);
+ const repeatedToolCalls=observed(rows.map(t=>count(t.stats?.repeatedCalls)?t.stats.repeatedCalls:null),countSum);
+ if(!singleRunScope)for(const x of [time,successfulTime,iterations,repeatedToolCalls])unpool(x);
  const counters=rows.map(usage);
  const input=observed(counters.map(u=>u.input),countSum),output=observed(counters.map(u=>u.output),countSum);
  const processed=observed(counters.map(u=>u.input===null||u.output===null?null:countSum([u.input,u.output])),countSum);
  const reasoning=observed(counters.map(u=>u.reasoning),countSum);
- if(!sameCounters)for(const x of [input,output,processed,reasoning]){x.total=null;x.observedTotal=null;x.distribution=distribution([]);}
+ if(!sameCounters)for(const x of [input,output,processed,reasoning])unpool(x);
  const energy=observed(attempted.map(({trial,index})=>energyValue(trial,verifiedEnergyByIndex?.[index])));
  const energyScopes=new Set(attempted.map(({index})=>verifiedEnergyByIndex?.[index]?.scope??null));
  const meters=new Set(attempted.map(({index})=>verifiedEnergyByIndex?.[index]?.meterScopeSha256??null));
- const energyScope=meters.size===1&&!meters.has(null)&&energyScopes.size===1&&!energyScopes.has(null)&&energy.total!==null?[...energyScopes][0]:null;
- if(!energyScope){energy.total=null;energy.observedTotal=null;energy.distribution=distribution([]);}
+ const energyScope=singleRunScope&&meters.size===1&&!meters.has(null)&&energyScopes.size===1&&!energyScopes.has(null)&&energy.total!==null?[...energyScopes][0]:null;
+ if(!energyScope)unpool(energy);
  const n=allOutcomes?successes:null;
  return {
   schema:'task-efficiency-v1',scope:'observed-mission-attempts-only',
+  comparisonAdmission:{rankEligible:false,scopeCompatible:singleRunScope,reason:'descriptive-only; exact matched fixture, guard and configuration admission is separate'},
   coverage:{requested:expectedAttempts,recorded:trials.length,attempted:rows.length,notStarted:trials.length-rows.length,
    knownOutcomes:validOutcomes.length,strictSuccesses:n,modelMeasured:modelMeasured.length,
    modelFailures:modelMeasured.filter(t=>!success(t)).length,infrastructureOrCancelled:validOutcomes.filter(t=>OTHER_ATTEMPTS.has(t.status)).length,
-   strictSuccessFraction:allOutcomes?successes/rows.length:null,strictSuccessWilson95:allOutcomes?wilson(successes,rows.length):null,
+   strictSuccessFraction:singleRunScope&&allOutcomes?successes/rows.length:null,strictSuccessWilson95:singleRunScope&&allOutcomes?wilson(successes,rows.length):null,
    // A supplied expected count is not a proof that the requested fixture set matches.
    allRequestedRecorded:expectedAttempts===null?null:expectedAttempts===trials.length},
   durationSeconds:{method:'sum-entire-mission-wall-time-v1',...time},
+  successfulOnlyDurationSeconds:{method:'successful-mission-observations-only-v1',...successfulTime},
+  // Archived model request attempts (including failed) and duplicate tool calls only.
+  // Neither is a count of provider retries or of repeated task attempts.
+  iterations:{method:'archived-model-request-iterations-v1',...iterations},
+  repeatedToolCalls:{method:'archived-identical-tool-call-repetitions-v1',...repeatedToolCalls},
+  retries:null,
+  segmentDurationSeconds:{reasoning:null,finalAnswer:null,toolInput:null,toolOutput:null},
+  perSuccessfulTask:{method:'all-observed-attempt-costs-divided-by-strict-successes-v1',
+   elapsedSeconds:perSuccess(time.total,n),generatedTokens:perSuccess(output.total,n),processedTokens:perSuccess(processed.total,n),
+   reasoningTokens:perSuccess(reasoning.total,n),energyJoules:perSuccess(energy.total,n),
+   energyKWh:perSuccess(energy.total===null?null:energy.total/3.6e6,n)},
   tokens:{method:'native-prompt-completion-usage-per-model-turn-v1',adapter:sameCounters?[...adapters][0]:null,compatibleSource:sameCounters,
    prompt:input,generated:output,processed,reasoning,
    // No native disaggregated counters available in current archive schema.
